@@ -15,16 +15,12 @@ entry, but a working config keeps working.
 
 ### Changed
 
-- **The registrar keys an AoR the way RFC 3261 §10.3 step 5 and §19.1.4 define it.** The port is
-  kept, every port: `sip:bob@example.com:5060` and `sip:bob@example.com` are different AoRs, where
-  `:5060` (and `:5061` on `sips:`) used to be stripped. Scheme and host now compare
-  case-insensitively, `%HH` escapes of unreserved characters in the user part are decoded, and a
-  `;` inside the user part (a telephone-subscriber's `phone-context`) no longer cuts the AoR short.
-  The user part stays case-sensitive. **Upgrade note:** a UA that registers without a port but is
-  called with `:5060` in the Request-URI (or the reverse) no longer matches; a binding stored under
-  a stripped key before the upgrade is found again on the UA's next REGISTER. Contact lookups
-  (`registrar.lookup_contact`, `is_registered_contact`) are unchanged and still treat a missing port
-  as the default one. The SDK mock registrar matches.
+- **The registrar canonicalises an AoR per RFC 3261 §10.3 step 5 and §19.1.4.** Scheme and host
+  now compare case-insensitively (`sip:alice@EXAMPLE.com` finds `sip:alice@example.com`), `%HH`
+  escapes of unreserved characters in the user part are decoded, and a `;` inside the user part (a
+  telephone-subscriber's `phone-context`) no longer cuts the AoR short. The user part stays
+  case-sensitive. The scheme's own default port is still folded (`sip:bob@example.com:5060` finds
+  `sip:bob@example.com`); any other port names a different AoR. The SDK mock registrar matches.
 
 ## [1.21.0] — 2026-11-28
 

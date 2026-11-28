@@ -21,8 +21,12 @@ from siphon_sdk.types import Contact
         ("sips:alice@example.com", "sips:alice@example.com"),
         ("alice@example.com", "sip:alice@example.com"),
         ("<sip:alice@example.com>", "sip:alice@example.com"),
-        ("sip:alice@example.com:5060", "sip:alice@example.com:5060"),
-        ("sips:alice@example.com:5061", "sips:alice@example.com:5061"),
+        ("sip:alice@example.com:5060", "sip:alice@example.com"),
+        ("sips:alice@example.com:5061", "sips:alice@example.com"),
+        ("SIPS:alice@Example.com:5061", "sips:alice@example.com"),
+        ("sip:alice@[2001:DB8::1]:5060", "sip:alice@[2001:db8::1]"),
+        ("sip:alice@example.com:5061", "sip:alice@example.com:5061"),
+        ("sip:alice@example.com:15060", "sip:alice@example.com:15060"),
         ("sip:alice@example.com:5070", "sip:alice@example.com:5070"),
         ("SIP:alice@EXAMPLE.com", "sip:alice@example.com"),
         ("Sips:alice@Example.COM", "sips:alice@example.com"),
@@ -40,7 +44,7 @@ from siphon_sdk.types import Contact
             "sip:+15551234567;phone-context=ims.example.com@ims.example.com",
         ),
         ("sip:alice@example.com;transport=tcp?h=1", "sip:alice@example.com"),
-        ("<sip:alice@example.com:5060;transport=tcp>", "sip:alice@example.com:5060"),
+        ("<sip:alice@example.com:5060;transport=tcp>", "sip:alice@example.com"),
         ("tel:+15551234567", "sip:tel:+15551234567"),
         ("", "sip:"),
     ],
@@ -49,7 +53,7 @@ def test_normalize_aor_matches_the_rust_registrar(raw: str, canonical: str) -> N
     assert MockRegistrar._normalize_aor(raw) == canonical
 
 
-def test_an_explicit_port_does_not_find_a_binding_registered_without_one() -> None:
+def test_only_a_non_default_port_misses_a_binding_registered_without_one() -> None:
     mock_module.install()
     registrar = mock_module.get_registrar()
     registrar.clear()
@@ -60,6 +64,7 @@ def test_an_explicit_port_does_not_find_a_binding_registered_without_one() -> No
 
     assert len(registrar.lookup("SIP:alice@EXAMPLE.COM")) == 1
     assert len(registrar.lookup("sip:%61lice@example.com")) == 1
-    # RFC 3261 §19.1.4: the port is part of the URI, even the default one.
-    assert registrar.lookup("sip:alice@example.com:5060") == []
+    # The scheme's default port names the same user; any other port does not.
+    assert len(registrar.lookup("sip:alice@example.com:5060")) == 1
+    assert registrar.lookup("sip:alice@example.com:5061") == []
     assert registrar.lookup("sip:alice@example.com:5070") == []

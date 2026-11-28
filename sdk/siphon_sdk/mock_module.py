@@ -3450,8 +3450,9 @@ class MockRegistrar:
         Strip angle brackets, prepend ``sip:`` if no scheme, drop the URI
         parameters / headers that follow the host, lowercase scheme and host,
         decode escapes of unreserved characters in the user part (reserved
-        ones stay escaped, hex uppercased) and keep every port: RFC 3261
-        §19.1.4 says ``sip:bob@host`` and ``sip:bob@host:5060`` differ.
+        ones stay escaped, hex uppercased) and drop the scheme's own default
+        port (``:5060`` on ``sip:``, ``:5061`` on ``sips:``). Any other port is
+        kept, even the other scheme's default.
         """
         s = str(uri).strip().lstrip("<").rstrip(">")
         lowered = s.lower()
@@ -3463,6 +3464,9 @@ class MockRegistrar:
             scheme, rest = "sip:", s
         user, at, host = rest.rpartition("@")
         host = host.split(";", 1)[0].split("?", 1)[0].lower()
+        default_port = ":5061" if scheme == "sips:" else ":5060"
+        if host.endswith(default_port):
+            host = host[: -len(default_port)]
         if not at:
             return f"{scheme}{host}"
         return f"{scheme}{_unescape_aor_user(user)}@{host}"
@@ -4056,14 +4060,8 @@ class MockRegistrar:
         def device(text: str) -> str:
             # Mirrors `same_contact` in src/registrar/mod.rs: scheme, user and
             # host (case-insensitively) and port, a missing port equal to the
-            # scheme's default. This matches a device's contact address, which
-            # is looser than the AoR key (RFC 3261 §19.1.4 keeps every port
-            # there), so the default port is folded here explicitly.
-            normalized = self._normalize_aor(text)
-            default = ":5061" if normalized.startswith("sips:") else ":5060"
-            if normalized.endswith(default):
-                normalized = normalized[: -len(default)]
-            return normalized
+            # scheme's default. The AoR key folds exactly those.
+            return self._normalize_aor(text)
 
         target = device(str(uri))
         matches = [
