@@ -43,7 +43,7 @@ struct AnsweredRefer {
 }
 
 /// The identity a request shares with its retransmissions and its responses.
-/// Also the key of [`AnsweredByeStore`](super::bye_answered::AnsweredByeStore).
+/// Also part of the key of [`AnsweredByeStore`](super::bye_answered::AnsweredByeStore).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct RequestIdentity {
     sip_call_id: String,
