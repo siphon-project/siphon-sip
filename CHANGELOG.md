@@ -13,6 +13,15 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Changed
+
+- **The registrar canonicalises an AoR per RFC 3261 §10.3 step 5 and §19.1.4.** Scheme and host
+  now compare case-insensitively (`sip:alice@EXAMPLE.com` finds `sip:alice@example.com`), `%HH`
+  escapes of unreserved characters in the user part are decoded, and a `;` inside the user part (a
+  telephone-subscriber's `phone-context`) no longer cuts the AoR short. The user part stays
+  case-sensitive. The scheme's own default port is still folded (`sip:bob@example.com:5060` finds
+  `sip:bob@example.com`); any other port names a different AoR. The SDK mock registrar matches.
+
 ### Fixed
 
 - B2BUA: a resent BYE is answered with the 200 the original BYE got (RFC 3261 §17.2.2). When that 200 was lost on UDP, the peer's retransmitted BYE was handled as a new request after the call was gone and answered `481`, so a cleanly ended call showed up as a failed hangup at the peer (a few calls per thousand on a link with 0.3 % loss). The encoded 200 is now kept for Timer J (64*T1, UDP only) and sent again to each resend, and the teardown is not run twice. A BYE that matched no call is still answered `481` and is not kept.
