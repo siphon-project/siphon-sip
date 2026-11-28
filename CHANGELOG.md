@@ -13,6 +13,8 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+## [1.21.1] — 2026-11-28
+
 ### Changed
 
 - **The registrar canonicalises an AoR per RFC 3261 §10.3 step 5 and §19.1.4.** Scheme and host
