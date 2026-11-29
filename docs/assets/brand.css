@@ -1,0 +1,91 @@
+/* SIPhon brand: ink primary, orange accent. Fonts are bundled, nothing is
+   loaded from a CDN. Body text uses Inter where it is installed. */
+
+@font-face {
+  font-family: "Space Grotesk";
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  src: url("fonts/SpaceGrotesk-Regular.ttf") format("truetype");
+}
+@font-face {
+  font-family: "Space Grotesk";
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  src: url("fonts/SpaceGrotesk-Bold.ttf") format("truetype");
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+  src: url("fonts/JetBrainsMono-Medium.ttf") format("truetype");
+}
+
+:root {
+  --md-text-font: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --md-code-font: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --siphon-display: "Space Grotesk", system-ui, sans-serif;
+}
+
+/* Light (default) */
+[data-md-color-scheme="default"] {
+  --md-primary-fg-color: #11161c;
+  --md-primary-fg-color--light: #4b5563;
+  --md-primary-fg-color--dark: #11161c;
+  --md-primary-bg-color: #ffffff;
+  --md-primary-bg-color--light: #9ca3af;
+  --md-accent-fg-color: #c2410c;
+  --md-accent-fg-color--transparent: rgba(194, 65, 12, 0.1);
+  --md-accent-bg-color: #e8541e;
+  --md-accent-bg-color--light: rgba(232, 84, 30, 0.7);
+  --md-default-bg-color: #ffffff;
+  --md-default-fg-color: #11161c;
+  --md-default-fg-color--light: #4b5563;
+  --md-typeset-a-color: #c2410c;
+  --md-code-bg-color: #f3f4f6;
+}
+
+/* Dark */
+[data-md-color-scheme="slate"] {
+  --md-hue: 215;
+  --md-primary-fg-color: #11161c;
+  --md-primary-fg-color--light: #9ca3af;
+  --md-primary-fg-color--dark: #0b0f14;
+  --md-primary-bg-color: #ffffff;
+  --md-primary-bg-color--light: #9ca3af;
+  --md-accent-fg-color: #f06a3a;
+  --md-accent-fg-color--transparent: rgba(240, 106, 58, 0.1);
+  --md-accent-bg-color: #e8541e;
+  --md-accent-bg-color--light: rgba(232, 84, 30, 0.7);
+  --md-default-bg-color: #11161c;
+  --md-default-bg-color--light: #1a212a;
+  --md-default-bg-color--lighter: #232b36;
+  --md-default-fg-color: #f3f4f6;
+  --md-default-fg-color--light: #9ca3af;
+  --md-default-fg-color--lighter: #6b7280;
+  --md-typeset-a-color: #f06a3a;
+  --md-code-bg-color: #1a212a;
+  --md-code-fg-color: #f3f4f6;
+}
+
+.md-typeset h1,
+.md-typeset h2,
+.md-typeset h3,
+.md-header__title,
+.md-nav__title {
+  font-family: var(--siphon-display);
+}
+.md-typeset h1,
+.md-typeset h2 {
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.md-typeset h3 { font-weight: 700; }
+
+.md-header__button.md-logo img,
+.md-header__button.md-logo svg {
+  height: 1.6rem;
+  width: auto;
+}

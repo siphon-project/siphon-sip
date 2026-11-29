@@ -14,10 +14,10 @@ export function render(snapshot) {
     [
       // `allocated` is the leak signal: live bytes, independent of allocator
       // retention and fragmentation, which is why RSS alone is not gated on.
-      memoryBar("allocated", toMB(memory.allocated), max, "var(--sky)"),
-      memoryBar("active", toMB(memory.active), max, "var(--indigo)"),
-      memoryBar("resident", toMB(memory.resident), max, "var(--violet)"),
-      memoryBar("mapped", toMB(memory.mapped), max, "var(--cyan)"),
+      memoryBar("allocated", toMB(memory.allocated), max, "var(--accent)"),
+      memoryBar("active", toMB(memory.active), max, "var(--s-ink)"),
+      memoryBar("resident", toMB(memory.resident), max, "var(--s-grey)"),
+      memoryBar("mapped", toMB(memory.mapped), max, "var(--s-tint)"),
       memoryBar("retained", toMB(memory.retained), max, "var(--faint)"),
       memoryBar("metadata", toMB(memory.metadata), max, "var(--faint)"),
     ].join(""),

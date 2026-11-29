@@ -15,7 +15,7 @@ let cache = [];
 let query = "";
 
 const STATE_COLORS = {
-  calling: "var(--cyan)",
+  calling: "var(--s-grey)",
   ringing: "var(--warn)",
   answered: "var(--up)",
   terminated: "var(--faint)",

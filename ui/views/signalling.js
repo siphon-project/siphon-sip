@@ -187,11 +187,11 @@ export function render(snapshot) {
         }),
         metaLine("Watchdog failures", count(watchdog), { color: watchdog > 0 ? "var(--warn)" : undefined }),
         '<div class="subhead" style="margin-top:12px">By reference point</div>',
-        barList(byInterface(commands), { color: "var(--cyan)", empty: "no Diameter traffic yet" }),
+        barList(byInterface(commands), { color: "var(--s-grey)", empty: "no Diameter traffic yet" }),
       ].join(""),
     );
     html("sig-peers", peerRows(diameter.peers));
-    html("sig-commands", barList(commands, { color: "var(--indigo)", empty: "no commands yet" }));
+    html("sig-commands", barList(commands, { color: "var(--accent)", empty: "no commands yet" }));
     html("sig-answers", resultCodeBars(answers));
     html(
       "sig-errors",
@@ -219,7 +219,7 @@ export function render(snapshot) {
               })
             : "",
           '<div class="subhead" style="margin-top:12px">By command</div>',
-          barList(diameter.inbound_requests_by_command, { color: "var(--cyan)" }),
+          barList(diameter.inbound_requests_by_command, { color: "var(--s-grey)" }),
           '<div class="subhead" style="margin-top:12px">Answers sent</div>',
           resultCodeBars(diameter.inbound_answers_by_result_code),
           '<div class="subhead" style="margin-top:12px">Time to answer</div>',

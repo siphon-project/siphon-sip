@@ -8,46 +8,73 @@
  * toggle wins in both directions.
  */
 
+@font-face {
+  font-family: "Space Grotesk";
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  src: url("/fonts/SpaceGrotesk-Regular.ttf") format("truetype");
+}
+@font-face {
+  font-family: "Space Grotesk";
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  src: url("/fonts/SpaceGrotesk-Bold.ttf") format("truetype");
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+  src: url("/fonts/JetBrainsMono-Medium.ttf") format("truetype");
+}
+
+/* Brand tokens: ink plus one orange accent. --accent is for fills, rules and
+ * large marks; --accent-text is the same hue darkened (light) or lightened
+ * (dark) so it clears 4.5:1 as small text. --s-ink, --s-grey and --s-tint are
+ * the neutral chart series, and flip with the theme so they stay apart. */
 :root {
-  --bg: #eef1f8;
+  --bg: #f3f4f6;
   --panel: #ffffff;
-  --panel-2: #f6f8fc;
-  --border: #dfe5f0;
-  --border-soft: #e9edf5;
-  --text: #101828;
-  --muted: #5a6a86;
-  --faint: #94a3b8;
-  --grid: rgba(15, 23, 42, 0.07);
-  --sky: #0284c7;
-  --indigo: #4f46e5;
-  --cyan: #0891b2;
-  --violet: #6366f1;
-  --up: #059669;
+  --panel-2: #f9fafb;
+  --border: #d9dce1;
+  --border-soft: #e5e7eb;
+  --text: #11161c;
+  --muted: #4b5563;
+  --faint: #5f6773;
+  --grid: rgba(17, 22, 28, 0.08);
+  --accent: #e8541e;
+  --accent-text: #c2410c;
+  --s-ink: #11161c;
+  --s-grey: #6b7280;
+  --s-tint: #9ca3af;
+  --up: #047857;
   --warn: #b45309;
-  --crit: #dc2626;
-  --tube: linear-gradient(120deg, var(--sky), var(--indigo));
+  --crit: #c62222;
+  --font-display: "Space Grotesk", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Consolas, monospace;
   --font-sans: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --radius: 10px;
-  --shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 12px 28px -18px rgba(16, 24, 40, 0.25);
+  --shadow: 0 1px 2px rgba(17, 22, 28, 0.05), 0 12px 28px -18px rgba(17, 22, 28, 0.25);
   color-scheme: light;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #0a0f1e;
-    --panel: #111a2e;
-    --panel-2: #16203a;
-    --border: #24304d;
-    --border-soft: #1a2440;
-    --text: #e6ecf5;
-    --muted: #8b9ab4;
-    --faint: #5f6f8c;
-    --grid: rgba(148, 163, 184, 0.1);
-    --sky: #0ea5e9;
-    --indigo: #6366f1;
-    --cyan: #22d3ee;
-    --violet: #818cf8;
+    --bg: #0c1015;
+    --panel: #11161c;
+    --panel-2: #181e26;
+    --border: #262e39;
+    --border-soft: #1c232c;
+    --text: #f3f4f6;
+    --muted: #9ca3af;
+    --faint: #7c8696;
+    --grid: rgba(156, 163, 175, 0.12);
+    --accent-text: #f4723f;
+    --s-ink: #f3f4f6;
+    --s-grey: #9ca3af;
+    --s-tint: #6b7280;
     --up: #10b981;
     --warn: #f59e0b;
     --crit: #f43f5e;
@@ -57,25 +84,34 @@
 }
 
 :root[data-theme="dark"] {
-  --bg: #0a0f1e;
-  --panel: #111a2e;
-  --panel-2: #16203a;
-  --border: #24304d;
-  --border-soft: #1a2440;
-  --text: #e6ecf5;
-  --muted: #8b9ab4;
-  --faint: #5f6f8c;
-  --grid: rgba(148, 163, 184, 0.1);
-  --sky: #0ea5e9;
-  --indigo: #6366f1;
-  --cyan: #22d3ee;
-  --violet: #818cf8;
+  --bg: #0c1015;
+  --panel: #11161c;
+  --panel-2: #181e26;
+  --border: #262e39;
+  --border-soft: #1c232c;
+  --text: #f3f4f6;
+  --muted: #9ca3af;
+  --faint: #7c8696;
+  --grid: rgba(156, 163, 175, 0.12);
+  --accent-text: #f4723f;
+  --s-ink: #f3f4f6;
+  --s-grey: #9ca3af;
+  --s-tint: #6b7280;
   --up: #10b981;
   --warn: #f59e0b;
   --crit: #f43f5e;
   --shadow: 0 1px 0 rgba(255, 255, 255, 0.02) inset, 0 8px 24px -12px rgba(0, 0, 0, 0.6);
   color-scheme: dark;
 }
+
+/* The two kit marks: ink for light grounds, reversed for dark. */
+.mark-dark { display: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .mark-light { display: none; }
+  :root:not([data-theme="light"]) .mark-dark { display: block; }
+}
+:root[data-theme="dark"] .mark-light { display: none; }
+:root[data-theme="dark"] .mark-dark { display: block; }
 
 * { box-sizing: border-box; }
 
@@ -117,14 +153,9 @@ body {
   padding: 18px 18px 16px;
   border-bottom: 1px solid var(--border-soft);
 }
-.brand svg { width: 34px; height: 34px; flex: none; }
-.brand .word { font-weight: 700; font-size: 17px; letter-spacing: -0.02em; }
-.brand .word b {
-  background: var(--tube);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
+.brand svg { width: 31px; height: 32px; flex: none; }
+.brand .word { font-family: var(--font-display); font-weight: 700; font-size: 18px; letter-spacing: -0.04em; }
+.brand .word b { font-weight: 400; }
 .brand .tag {
   display: block;
   font-size: 10.5px;
@@ -159,10 +190,11 @@ nav .lbl {
 .navitem:hover { background: var(--panel-2); color: var(--text); }
 .navitem.active {
   color: var(--text);
-  background: linear-gradient(120deg, rgba(14, 165, 233, 0.16), rgba(99, 102, 241, 0.16));
-  border-color: rgba(99, 102, 241, 0.35);
+  background: var(--panel-2);
+  border-color: var(--border);
+  box-shadow: inset 3px 0 0 var(--accent);
 }
-.navitem.active svg { stroke: var(--cyan); }
+.navitem.active svg { stroke: var(--accent-text); }
 .navitem .count { margin-left: auto; font-family: var(--font-mono); font-size: 11px; color: var(--faint); }
 /* A nav entry for a subsystem this node has not configured: still listed, so
  * the operator knows the capability exists, but visibly not in play. */
@@ -195,7 +227,7 @@ nav .lbl {
   top: 0;
   z-index: 5;
 }
-.crumb { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
+.crumb { font-family: var(--font-display); font-size: 16px; font-weight: 700; letter-spacing: -0.02em; }
 .spacer { flex: 1; }
 
 .content { padding: 22px; display: flex; flex-direction: column; gap: 18px; max-width: 1680px; }
@@ -230,8 +262,8 @@ nav .lbl {
 .badge .led { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
 .badge.ok { color: var(--up); border-color: color-mix(in srgb, var(--up) 40%, var(--border)); }
 .badge.ok .led { background: var(--up); animation: pulse 2.4s infinite; }
-.badge.info { color: var(--cyan); border-color: color-mix(in srgb, var(--cyan) 40%, var(--border)); }
-.badge.info .led { background: var(--cyan); }
+.badge.info { color: var(--text); border-color: var(--s-grey); }
+.badge.info .led { background: var(--s-grey); }
 .badge.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
 .badge.warn .led { background: var(--warn); }
 .badge.bad { color: var(--crit); border-color: color-mix(in srgb, var(--crit) 40%, var(--border)); }
@@ -256,7 +288,7 @@ nav .lbl {
   color: var(--muted);
   cursor: pointer;
 }
-.iconbtn:hover { color: var(--text); border-color: var(--indigo); }
+.iconbtn:hover { color: var(--text); border-color: var(--accent); }
 .iconbtn svg { width: 17px; height: 17px; stroke: currentColor; fill: none; }
 
 .unlock {
@@ -279,7 +311,7 @@ nav .lbl {
   color: var(--up);
 }
 
-:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; border-radius: 6px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
 
 /* ----------------------------------------------------------------- tiles -- */
 
@@ -312,12 +344,7 @@ nav .lbl {
   line-height: 1;
 }
 .tile .v small { font-size: 13px; color: var(--muted); font-weight: 500; margin-left: 3px; }
-.tile.hero .v {
-  background: var(--tube);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
+.tile.hero .v { color: var(--accent-text); }
 .tile .foot { font-family: var(--font-mono); font-size: 11px; color: var(--faint); }
 /* A metric whose subsystem is not configured. Rendered as an em dash, never a
  * zero — the whole point is that "absent" and "zero" are different answers. */
@@ -451,7 +478,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .topsearch input { width: 240px; background: var(--panel-2); border: 1px solid var(--border);
   border-radius: 8px; color: var(--text); font-family: var(--font-mono); font-size: 12px;
   padding: 7px 10px; }
-.topsearch input:focus { outline: none; border-color: var(--sky); }
+.topsearch input:focus { outline: none; border-color: var(--accent); }
 .empty { color: var(--faint); font-family: var(--font-mono); font-size: 12.5px; padding: 24px 12px; text-align: center; }
 
 /* A clickable row that opens the detail drawer. */
@@ -491,14 +518,14 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .spill.up { color: var(--up); border-color: color-mix(in srgb, var(--up) 40%, var(--border)); background: color-mix(in srgb, var(--up) 8%, transparent); }
 .spill.down { color: var(--crit); border-color: color-mix(in srgb, var(--crit) 40%, var(--border)); background: color-mix(in srgb, var(--crit) 8%, transparent); }
 .spill.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, var(--border)); background: color-mix(in srgb, var(--warn) 8%, transparent); }
-.spill.info { color: var(--cyan); border-color: color-mix(in srgb, var(--cyan) 40%, var(--border)); background: color-mix(in srgb, var(--cyan) 8%, transparent); }
+.spill.info { color: var(--text); border-color: color-mix(in srgb, var(--s-grey) 50%, var(--border)); background: color-mix(in srgb, var(--s-grey) 8%, transparent); }
 
 /* Transport chip — same colour mapping everywhere the transport appears. */
 .tp { font-family: var(--font-mono); font-size: 10px; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--border); color: var(--muted); }
-.tp.udp { color: var(--sky); border-color: color-mix(in srgb, var(--sky) 40%, var(--border)); }
-.tp.tcp { color: var(--indigo); border-color: color-mix(in srgb, var(--indigo) 40%, var(--border)); }
-.tp.tls { color: var(--cyan); border-color: color-mix(in srgb, var(--cyan) 40%, var(--border)); }
-.tp.ws, .tp.wss { color: var(--violet); border-color: color-mix(in srgb, var(--violet) 40%, var(--border)); }
+.tp.udp { color: var(--text); border-color: var(--s-ink); }
+.tp.tcp { color: var(--muted); border-color: var(--s-grey); }
+.tp.tls { color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+.tp.ws, .tp.wss { color: var(--muted); border-color: var(--s-tint); border-style: dashed; }
 
 .exp { display: inline-flex; align-items: center; gap: 7px; }
 .exp .bar { width: 46px; height: 5px; border-radius: 3px; background: var(--border); overflow: hidden; flex: none; }
@@ -669,7 +696,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   white-space: nowrap;
 }
 .charttip.show { opacity: 1; transform: none; }
-.charttip b { color: var(--cyan); font-weight: 600; }
+.charttip b { color: var(--accent-text); font-weight: 600; }
 
 .missed {
   font-family: var(--font-mono);

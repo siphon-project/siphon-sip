@@ -13,6 +13,12 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Changed
+
+- **The docs site, README and web UI use the new SIPhon brand.** Ink and a single orange accent replace the
+  blue and indigo palette, and the UI and docs bundle Space Grotesk and JetBrains Mono instead of loading
+  fonts from a CDN. The web UI binary grows by about 0.5 MB for the fonts.
+
 ## [1.21.1] — 2026-11-28
 
 ### Changed

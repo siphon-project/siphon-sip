@@ -11,11 +11,11 @@ import { barList, metaLine, tile } from "../lib/widgets.js";
 import { Chart } from "../lib/chart.js";
 
 const TRANSPORT_COLORS = {
-  udp: "var(--sky)",
-  tcp: "var(--indigo)",
-  tls: "var(--cyan)",
-  ws: "var(--violet)",
-  wss: "var(--violet)",
+  udp: "var(--s-ink)",
+  tcp: "var(--s-grey)",
+  tls: "var(--accent)",
+  ws: "var(--s-tint)",
+  wss: "var(--s-tint)",
   sctp: "var(--warn)",
 };
 
@@ -25,12 +25,12 @@ let previous = null;
 function ensureCharts() {
   if (charts) return charts;
   charts = {
-    requests: new Chart("c-rps", "#22d3ee", {
+    requests: new Chart("c-rps", "var(--accent)", {
       key: "requests_per_sec",
       format: (v) => count(v) + " req/s",
     }),
-    calls: new Chart("c-calls", "#818cf8", { key: "calls_active" }),
-    memory: new Chart("c-mem", "#0ea5e9", { key: "memory_mb", format: (v) => mb(v * 1048576) + " MB" }),
+    calls: new Chart("c-calls", "var(--s-ink)", { key: "calls_active" }),
+    memory: new Chart("c-mem", "var(--s-grey)", { key: "memory_mb", format: (v) => mb(v * 1048576) + " MB" }),
   };
   return charts;
 }
@@ -94,11 +94,11 @@ export function render(snapshot) {
 
   // Method / class mix. This is the part Prometheus cannot show at a glance and
   // the part that was entirely missing before.
-  html("ov-methods", barList(traffic.requests_in, { color: "var(--cyan)", empty: "no requests received yet" }));
+  html("ov-methods", barList(traffic.requests_in, { color: "var(--accent)", empty: "no requests received yet" }));
   html(
     "ov-classes",
     barList(traffic.responses_out, {
-      color: "var(--indigo)",
+      color: "var(--s-ink)",
       keep: ["2xx", "4xx", "5xx"],
       empty: "no responses sent yet",
     }),
@@ -213,17 +213,17 @@ export function markup() {
     <section class="charts">
       <div class="card">
         <div class="head"><span class="t">SIP messages / sec</span>
-          <span class="now"><b id="n-rps" style="color:var(--cyan)">—</b><span class="u">msg/s</span></span></div>
+          <span class="now"><b id="n-rps" style="color:var(--accent-text)">—</b><span class="u">msg/s</span></span></div>
         <div class="chartwrap"><canvas id="c-rps"></canvas></div>
       </div>
       <div class="card">
         <div class="head"><span class="t">Active calls &amp; dialogs</span>
-          <span class="now"><b id="n-calls" style="color:var(--violet)">—</b></span></div>
+          <span class="now"><b id="n-calls" style="color:var(--s-ink)">—</b></span></div>
         <div class="chartwrap"><canvas id="c-calls"></canvas></div>
       </div>
       <div class="card">
         <div class="head"><span class="t">Memory allocated</span>
-          <span class="now"><b id="n-mem" style="color:var(--sky)">—</b><span class="u">MB</span></span></div>
+          <span class="now"><b id="n-mem" style="color:var(--s-grey)">—</b><span class="u">MB</span></span></div>
         <div class="chartwrap"><canvas id="c-mem"></canvas></div>
       </div>
     </section>
