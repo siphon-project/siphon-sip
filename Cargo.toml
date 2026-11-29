@@ -13,6 +13,8 @@ categories = ["network-programming"]
 exclude = [
     "sipp/",
     "fuzz/",
+    # The docs site's copy of the brand fonts; the UI's own copy in ui/fonts/ ships.
+    "docs/assets/fonts/",
     "tests/",
     "scripts/run-tests.sh",
     "scripts/scale_test.sh",

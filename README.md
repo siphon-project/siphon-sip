@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="SIPhon" width="600">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/header/siphon-sip-reversed.svg">
+    <img src="assets/header/siphon-sip.svg" alt="SIPhon /sip" width="800">
+  </picture>
 </p>
 
 <p align="center">
