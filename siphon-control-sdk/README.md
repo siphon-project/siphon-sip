@@ -52,7 +52,8 @@ package's README lists them under its own names.
 - **Transfer:** `refer`; `accept_refer` / `reject_refer` for an inbound REFER,
   carried out by siphon (`terminate`), relayed (`transparent`) or left to the
   application (`controller`, then `complete_refer` to report how it went);
-  `replace_peer` to swap a party with no REFER involved. A transfer target is a
+  `replace_peer` to swap a party with no REFER involved; `adopt_peer` to finish an
+  attended transfer by moving the other party of the consultation call onto this one. A transfer target is a
   URI, `{uri, route}` (the route set the new leg's INVITE carries, topmost first,
   to send it back through the S-CSCF that gave it the Route) or `{aor}`, a
   registered address-of-record, and the leg the transfer dials

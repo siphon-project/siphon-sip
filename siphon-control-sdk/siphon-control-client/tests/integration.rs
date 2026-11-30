@@ -185,6 +185,19 @@ async fn drive_stub(mut socket: WebSocket, stub: Arc<Stub>) {
                 )
                 .await;
             }
+            "adopt_peer" => {
+                send_ok(
+                    &mut socket,
+                    &id,
+                    serde_json::json!({
+                        "channel": frame["target"]["channel"],
+                        "adoption": "offering",
+                        "peer_sip_call_id": "colleague@host",
+                        "echo_args": frame["args"],
+                    }),
+                )
+                .await;
+            }
             "unbridge" => {
                 send_ok(
                     &mut socket,
@@ -508,6 +521,23 @@ async fn stasis_start_dispatches_a_call_and_verbs_round_trip() {
             "uri": "sip:+15550100@ims.example.test",
             "route": ["<sip:term@scscf.example.test;lr;odi=4f1c>"],
         })
+    );
+
+    // adopt_peer names the dialog by the `{call_actor_id, leg}` the
+    // TransferRequested event reported, and nothing else.
+    let hosted = siphon_control_proto::sip::HostedDialog {
+        call_actor_id: "call-7".to_string(),
+        channel: Some("ch7".to_string()),
+        leg: "a".to_string(),
+        bridged_with: None,
+        peer: None,
+    };
+    let adopting = call.adopt_peer(&hosted).await.expect("adopt_peer ok");
+    assert_eq!(adopting["adoption"], "offering");
+    assert_eq!(adopting["peer_sip_call_id"], "colleague@host");
+    assert_eq!(
+        adopting["echo_args"],
+        serde_json::json!({ "from": { "call_actor_id": "call-7", "leg": "a" } })
     );
 
     // A backend-gated verb (ws_tee is siphon-rtp-only) surfaces the server's

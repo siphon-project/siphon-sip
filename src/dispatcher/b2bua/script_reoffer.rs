@@ -260,7 +260,9 @@ pub fn reoffer_leg_with(
         .or(leg.dialog.last_sent_sdp)
         .ok_or(ReofferRefusal::NoSession)?;
     // Test-and-set, as a relayed re-INVITE does: one INVITE toward a party at a
-    // time. Cleared by the final response, or below when nothing went out.
+    // time, and none on a call a colleague is being moved onto or off
+    // (`adopt_peer`). Cleared by the final response, or below when nothing
+    // went out.
     if state
         .call_actors
         .set_pending_reinvite(internal_call_id, on_a_leg, true)

@@ -81,6 +81,7 @@ describe("SipVerb wire tokens + event names", () => {
     expect(SipVerb.Bridge).toBe("bridge");
     expect(SipVerb.Unbridge).toBe("unbridge");
     expect(SipVerb.ReplacePeer).toBe("replace_peer");
+    expect(SipVerb.AdoptPeer).toBe("adopt_peer");
     expect(SipVerb.Play).toBe("play");
     expect(SipVerb.Stop).toBe("stop");
     expect(SipVerb.Dtmf).toBe("dtmf");
@@ -808,6 +809,21 @@ describe("Call verbs map to the in-process-mirrored wire verbs", () => {
       ["accept_refer", { target: "sip:204@198.51.100.7", format: "national" }],
       ["replace_peer", { target: "sip:204@198.51.100.7", number_policy: "carrier_e164" }],
       ["replace_peer", { target: { aor: "sip:204@example.com" }, format: "plain" }],
+    ]);
+  });
+
+  it("adopt_peer names the consultation dialog by call and leg only", async () => {
+    const transport = new RecordingTransport();
+    const call = makeCall(transport);
+    await call.adoptPeer({
+      call_actor_id: "call-7",
+      channel: "ch7",
+      leg: "b",
+      bridged_with: null,
+      peer: { leg: "a", sip_call_id: "colleague@host", leg_id: "leg-3", channel: null },
+    });
+    expect(transport.calls.map((recorded) => [recorded.verb, recorded.args])).toEqual([
+      ["adopt_peer", { from: { call_actor_id: "call-7", leg: "b" } }],
     ]);
   });
 

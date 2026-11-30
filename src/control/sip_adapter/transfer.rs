@@ -303,6 +303,88 @@ pub(super) fn replace_peer(channel: &ChannelRef, args: &serde_json::Value) -> Co
     }
 }
 
+/// `adopt_peer {from: {call_actor_id, leg}}`, finish an attended transfer by
+/// moving the other party of the consultation call onto this channel's call.
+///
+/// `from` names, as `TransferRequested.replaces.local` reported it, the dialog
+/// the referrer's `Replaces` named: the referrer's own dialog on the
+/// consultation call. The reply says only that the colleague's re-INVITE is on
+/// the wire; `PeerReplaced` / `ReplaceFailed` carry the outcome.
+pub(super) fn adopt_peer(channel: &ChannelRef, command: &AdapterCommand) -> ControlResult {
+    let bad_request = |message: &str| ControlResult::error(ControlErrorCode::BadRequest, message);
+    let Some(from) = command.args.get("from").filter(|from| from.is_object()) else {
+        return bad_request(
+            "adopt_peer requires args.from: {call_actor_id, leg}, as replaces.local",
+        );
+    };
+    let Some(from_call_id) = from
+        .get("call_actor_id")
+        .and_then(|value| value.as_str())
+        .filter(|value| !value.is_empty())
+    else {
+        return bad_request("adopt_peer args.from.call_actor_id must be a non-empty string");
+    };
+    let from_on_a_leg = match from.get("leg").and_then(|value| value.as_str()) {
+        Some("a") => true,
+        Some("b") => false,
+        _ => return bad_request("adopt_peer args.from.leg must be \"a\" or \"b\""),
+    };
+    if from_call_id == channel.call_actor_id {
+        return bad_request(
+            "adopt_peer args.from names this channel's own call: it moves the other party of another call",
+        );
+    }
+    let Some((bus, dispatcher)) = super::dial_bridge::rail(&command.origin.app) else {
+        return ControlResult::error(
+            ControlErrorCode::Unavailable,
+            "control plane is not installed",
+        );
+    };
+    let (Some(state), Some(runtime)) = (dispatcher.state(), dispatcher.runtime()) else {
+        return ControlResult::error(
+            ControlErrorCode::Unavailable,
+            "b2bua is not running, nothing to adopt",
+        );
+    };
+    // The re-INVITE and the engine calls may open a connection or block.
+    let _enter = runtime.enter();
+    let request = crate::dispatcher::AdoptPeerRequest {
+        target_call_id: &channel.call_actor_id,
+        app: &command.origin.app,
+        from_call_id,
+        from_on_a_leg,
+    };
+    match crate::dispatcher::b2bua_adopt_peer_with_state(state, &bus, &request) {
+        Ok(started) => ControlResult::Ok(serde_json::json!({
+            "channel": channel.channel_id,
+            "adoption": "offering",
+            "peer_sip_call_id": started.peer_sip_call_id,
+        })),
+        Err(refusal) => adopt_peer_error(refusal),
+    }
+}
+
+/// An `adopt_peer` that did nothing, as the code a controller branches on and
+/// the `details.token` that says which refusal it was.
+fn adopt_peer_error(refusal: crate::dispatcher::PeerAdoptionRefusal) -> ControlResult {
+    use crate::dispatcher::PeerAdoptionRefusal;
+    match refusal {
+        PeerAdoptionRefusal::UnknownCall(call_id) => ControlResult::error(
+            ControlErrorCode::NotFound,
+            format!("adopt_peer: no call {call_id}"),
+        ),
+        PeerAdoptionRefusal::OtherApp => ControlResult::error(
+            ControlErrorCode::Forbidden,
+            "adopt_peer: the call named by args.from belongs to another control app",
+        ),
+        PeerAdoptionRefusal::InvalidState { token, detail } => ControlResult::error_with_details(
+            ControlErrorCode::InvalidState,
+            format!("adopt_peer: {detail}"),
+            serde_json::json!({ "verb": "adopt_peer", "token": token }),
+        ),
+    }
+}
+
 /// `accept_refer` — accept a *controlled* call's pending inbound REFER (surfaced
 /// as a `TransferRequested` event). Drives siphon's shipped transfer machinery in
 /// the resolved mode. Optional `target` overrides the Refer-To URI, `next_hop`

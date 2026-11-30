@@ -1,0 +1,51 @@
+# siphon config for the `control-adopt-peer` interop case on rtpproxy
+# (sipp/control/adopt_peer_app.py + adopt_peer_routes.py + adopt_peer_phones.py,
+# run by sipp/control/run_adopt_peer_case.sh). The three engine configs differ
+# only in the media connection: the case and its profile are the same.
+
+listen:
+  udp:
+    - "0.0.0.0:5060"
+
+domain:
+  local:
+    - "adopt.test"
+    - "172.20.0.240"
+
+advertised_address: "172.20.0.240"
+
+script:
+  path: "/etc/siphon/scripts/adopt_peer_routes.py"
+
+media:
+  backend: rtpproxy
+  rtpproxy:
+    address: "172.20.0.144:22222"
+    timeout_ms: 2000
+    retries: 2
+
+  profiles:
+    # Plain RTP, no ICE and no DTLS: the parties are a bare UDP user agent.
+    adopt_relay:
+      offer: &adopt_flags
+        transport_protocol: "RTP/AVP"
+        ice: "remove"
+        dtls: "off"
+        replace: ["origin"]
+      answer: *adopt_flags
+
+control:
+  listen: "0.0.0.0:9092"
+  apps:
+    - name: "adopt-peer-app"
+      token: "adopt-peer-app-token"
+      per_call_connect: false
+      on_lost: "hangup"
+  limits:
+    event_queue_depth: 256
+    slow_consumer: drop_oldest
+    reattach_grace_secs: 10
+    handoff_deadline_ms: 20000
+
+log:
+  level: debug

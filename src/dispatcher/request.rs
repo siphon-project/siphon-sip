@@ -584,6 +584,7 @@ pub(super) fn handle_request_after_queue(
             // a dialog to that caller (RFC 3261 §15), so its BYE is the B2BUA's.
             if state.call_actors.find_by_sip_call_id(sip_call_id).is_some()
                 || state.held_byes.contains_key(sip_call_id)
+                || state.released_referrers.contains(sip_call_id)
             {
                 drop(engine_state);
                 handle_b2bua_bye(inbound, message, state);

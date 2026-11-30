@@ -100,12 +100,7 @@ impl CallActorStore {
         if call.state != CallState::Answered || call.winner.is_none() || call.teardown_claimed {
             return Err(AdoptRefusal::NoDialog);
         }
-        if call.adoption.is_some()
-            || call.transfer.is_some()
-            || call.bridge.is_some()
-            || call.deferred_takeover.is_some()
-            || call.pending_replaces.is_some()
-        {
+        if call.busy_for_repair().is_some() {
             return Err(AdoptRefusal::Busy);
         }
         call.adoption = Some(Adoption {

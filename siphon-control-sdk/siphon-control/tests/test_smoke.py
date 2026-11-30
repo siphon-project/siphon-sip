@@ -637,6 +637,16 @@ def test_media_header_refer_verbs_roundtrip():
                     timeout=45,
                 )
                 await call.replace_peer("sip:agent@pbx")
+                # adopt_peer: the dialog is named by the `replaces["local"]`
+                # TransferRequested reported, by call and leg only; one that
+                # lacks either is refused locally, before the server is asked.
+                await call.adopt_peer(
+                    {"call_actor_id": "call-7", "channel": "ch7", "leg": "b"}
+                )
+                with pytest.raises(ValueError):
+                    await call.adopt_peer({"call_actor_id": "call-7"})
+                with pytest.raises(ValueError):
+                    await call.adopt_peer({"call_actor_id": "call-7", "leg": "c"})
                 # answer_anchored: `anchor` is always on the wire, so calling
                 # it with no arguments still means "answer through the media
                 # engine on its default profile" rather than a plain answer.
@@ -709,6 +719,8 @@ def test_media_header_refer_verbs_roundtrip():
                 "timeout": 45,
             }
             assert replace_args[1] == {"target": "sip:agent@pbx"}
+            adopt_args = [f["args"] for f in recorded if f["verb"] == "adopt_peer"]
+            assert adopt_args == [{"from": {"call_actor_id": "call-7", "leg": "b"}}]
             answer_args = [f["args"] for f in recorded if f["verb"] == "answer"]
             assert answer_args[0] == {"anchor": True}
             assert answer_args[1] == {

@@ -112,6 +112,11 @@ impl BridgeRelayStore {
         Self::default()
     }
 
+    /// Whether a relay is waiting on the receiving leg `call_id`.
+    pub fn is_pending_for(&self, call_id: &str) -> bool {
+        self.pending.contains_key(call_id)
+    }
+
     /// Relays in flight. Drains with the relays — the leak gate.
     #[cfg(test)]
     pub fn len(&self) -> usize {

@@ -480,6 +480,8 @@ pub fn forward_reinvite_response_from(
             );
             // The survivor of an unanchored takeover answered the new party's offer.
             settle_deferred_takeover(call_id, &snapshot.branch, status_code, message, state);
+            // The colleague another call is adopting answered that call's offer.
+            settle_adoption(state, call_id, branch, message, response_source);
         } else if is_a2b {
             // A→B re-INVITE: the response goes to the A-leg — pin its arrival socket.
             send_message_from(
@@ -576,6 +578,8 @@ pub fn rewrite_reinvite_answer_sdp(
         && !message.body.is_empty()
         && !is_script_reoffer(&snapshot.branch)
         && !is_seated_adoption(state, call_id)
+        // A colleague another call is adopting answers on that call's engine call.
+        && !state.call_actors.is_peer_adoption_branch(call_id, &snapshot.branch)
     {
         if let (Some(ref rtpengine_set), Some(ref media_sessions), Some(ref profiles)) = (
             &state.rtpengine_set,

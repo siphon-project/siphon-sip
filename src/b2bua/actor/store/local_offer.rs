@@ -1,8 +1,40 @@
-//! The engine's offer held on a call until the caller's ACK answers it.
+//! The engine's offer held on a call until the caller's ACK answers it, and
+//! the pending re-INVITE guard it and every other INVITE on a dialog take.
 
 use super::*;
 
 impl CallActorStore {
+    /// Set the `pending_reinvite` flag on the A-leg or the winning B-leg.
+    ///
+    /// Returns the previous value so callers can implement the RFC 3261
+    /// §14.1 glare check in one step: take-and-check if there was already
+    /// a pending re-INVITE toward this leg.
+    pub fn set_pending_reinvite(&self, call_id: &str, on_a_leg: bool, pending: bool) -> bool {
+        let Some(mut call) = self.calls.get_mut(call_id) else {
+            return false;
+        };
+        // A colleague is being moved onto or off the call (`adopt_peer`): no
+        // new INVITE is reserved on it until the move is over, read under the
+        // same lock as the claim so a reservation cannot slip in after it.
+        // Reported as already pending, which every caller treats as glare.
+        if pending && call.peer_adoption.is_some() {
+            return true;
+        }
+        let leg = if on_a_leg {
+            Some(&mut call.a_leg)
+        } else {
+            call.winner.and_then(|idx| call.b_legs.get_mut(idx))
+        };
+        match leg {
+            Some(leg) => {
+                let previous = leg.pending_reinvite;
+                leg.pending_reinvite = pending;
+                previous
+            }
+            None => false,
+        }
+    }
+
     /// Hold the engine's offer a 2xx carried for a caller that sent none, until
     /// its ACK answers it.
     pub fn set_pending_local_offer(&self, call_id: &str, pending: PendingLocalOffer) {

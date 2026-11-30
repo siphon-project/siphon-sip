@@ -49,6 +49,8 @@ pub struct BridgeLegSnapshot {
     pub call_state: CallState,
     /// Whether the leg is already half of a bridge.
     pub already_bridged: bool,
+    /// A colleague is being moved onto or off the call (`adopt_peer`).
+    pub adopting: bool,
     /// Whether siphon placed this call (it then never sees an inbound ACK).
     pub originated: bool,
     /// Whether the initial INVITE's ACK has arrived (RFC 3261 §14.1).
@@ -89,6 +91,7 @@ pub fn bridge_leg_snapshot(
         .ok_or_else(unknown)?;
     let call_state = call.state.clone();
     let already_bridged = call.bridge.is_some();
+    let adopting = call.peer_adoption.is_some();
     let originated = call.originated;
     let initial_acked = call.a_leg.initial_acked;
     let last_sdp = call.a_leg.last_sdp.clone().unwrap_or_default();
@@ -140,6 +143,7 @@ pub fn bridge_leg_snapshot(
         sip_call_id: sip_call_id.to_string(),
         call_state,
         already_bridged,
+        adopting,
         originated,
         initial_acked,
         last_sdp,
@@ -198,7 +202,9 @@ pub fn bridge_leg_validate(
     // offer/answer is still in flight. A leg siphon *placed* never sees an
     // inbound ACK (siphon sends it), so `initial_acked` only means anything on
     // a leg that answered an INVITE we received.
-    if !leg.originated && !leg.initial_acked {
+    // A colleague being moved onto the call re-points its media: a bridge now
+    // would cross that, as an outstanding re-INVITE would.
+    if leg.adopting || (!leg.originated && !leg.initial_acked) {
         return Err(BridgeError::Glare {
             id: leg.sip_call_id.clone(),
         });

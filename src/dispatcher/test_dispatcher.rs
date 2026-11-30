@@ -173,6 +173,8 @@ pub(super) fn test_dispatcher_with_uac_mtu(
         answered_refers: Arc::new(AnsweredReferStore::default()),
         answered_byes: Arc::new(AnsweredByeStore::default()),
         controller_refers: Arc::new(ControllerReferStore::default()),
+        released_referrers: Arc::new(ReleasedReferrerStore::default()),
+        peer_adoptions: Arc::new(PeerAdoptionStore::default()),
         deferred_referrer_bye: Arc::new(DeferredReferrerByeStore::default()),
         parse_error_log: Arc::new(ParseErrorLimiter::default()),
         li_manager: None,

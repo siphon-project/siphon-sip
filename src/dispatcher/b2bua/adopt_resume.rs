@@ -182,7 +182,7 @@ pub fn resume_outcome(status: u16, before: Option<&[u8]>, after: Option<&[u8]>) 
 
 /// Whether `after` puts a stream somewhere `before` did not: another
 /// connection address, port or first codec.
-fn media_moved(before: &SdpBody, after: &SdpBody) -> bool {
+pub fn media_moved(before: &SdpBody, after: &SdpBody) -> bool {
     if before.media_sections.len() != after.media_sections.len() {
         return true;
     }

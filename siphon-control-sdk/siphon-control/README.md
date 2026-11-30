@@ -235,6 +235,14 @@ reported as a failure. That is damage control, not a substitute for closing.
   rings. Exactly one of `target` and `aor=` (`ValueError` otherwise); `route=` is the
   route set of a `target` URI, as for `accept_refer`. The reply says
   the INVITE is on the wire; `PeerReplaced` / `ReplaceFailed` is the outcome.
+- `await call.adopt_peer(from_dialog)` finishes an attended transfer: `from_dialog` is the
+  `replaces["local"]` of the `TransferRequested` event (its `call_actor_id` and `leg`
+  are read, `ValueError` for a missing one), the referrer's dialog on its consultation
+  call. The server re-INVITEs the other party of that call onto this call's media and
+  puts it where the referrer was. The reply says the re-INVITE is on the wire
+  (`adoption`, `peer_sip_call_id`); `PeerReplaced` (`origin == "adopt"`) /
+  `ReplaceFailed` is the outcome, then `complete_refer` and `hangup` of the
+  consultation call. For a REFER accepted in mode `controller`.
 - `await call.bridge(with_channel, on_peer_hangup=None)` joins this call to another
   leg the app owns, and `await call.unbridge(reason=None)` parts them, both legs
   staying answered and held. The outcome arrives as `ChannelBridged` / `BridgeFailed`.

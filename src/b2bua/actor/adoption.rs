@@ -67,7 +67,15 @@ impl DialogParty {
             source: leg.transport.remote_addr,
             transport: leg.transport.transport,
             connection_id: leg.transport.connection_id,
-            uri: leg.dialog.remote_to_uri.clone(),
+            // A dialog siphon placed is the user it rang: the To it sent
+            // carries the number the caller dialled (a group, a reception
+            // line), which the handset that answered never was. An inbound
+            // dialog has no target, and its party is the From it arrived with.
+            uri: leg
+                .dialog
+                .target_uri
+                .clone()
+                .or_else(|| leg.dialog.remote_to_uri.clone()),
             auth_user: if on_a_leg {
                 call.auth_user.clone()
             } else {
@@ -283,6 +291,58 @@ mod tests {
             "<sip:1001@example.com>",
         );
         assert!(same_party(&referrer, &stranger).is_err());
+    }
+
+    fn handset() -> TransportInfo {
+        TransportInfo {
+            remote_addr: "192.0.2.20:5072".parse().expect("a literal address"),
+            connection_id: ConnectionId::default(),
+            transport: Transport::Udp,
+            local_addr: None,
+        }
+    }
+
+    /// A handset siphon rang for a call to a group number calls a colleague
+    /// itself, from the same socket. The leg siphon placed is the user it rang
+    /// (the Request-URI), not the number the caller dialled (its To).
+    #[test]
+    fn a_rung_leg_is_the_user_siphon_rang_not_the_number_dialled() {
+        let mut caller = Leg::new_a_leg(
+            "x@198.51.100.7".into(),
+            "caller-tag".into(),
+            "z9hG4bK-x".into(),
+            TransportInfo {
+                remote_addr: "198.51.100.7:5060".parse().expect("a literal address"),
+                ..handset()
+            },
+        );
+        caller.dialog.remote_to_uri = Some("<sip:caller@example.com>;tag=caller-tag".into());
+        let mut rung = Leg::new_b_leg(
+            "b2b-x".into(),
+            "siphon-tag".into(),
+            "sip:bob@192.0.2.20:5072".into(),
+            "z9hG4bK-b".into(),
+            handset(),
+        );
+        rung.dialog.remote_to_uri = Some("<sip:reception@example.com>;tag=bob-tag".into());
+        let held = CallActor::new(caller);
+
+        let mut consulting = Leg::new_a_leg(
+            "y@192.0.2.20".into(),
+            "bob-y-tag".into(),
+            "z9hG4bK-y".into(),
+            handset(),
+        );
+        consulting.dialog.remote_to_uri = Some("<sip:bob@example.com>;tag=bob-y-tag".into());
+        let consultation = CallActor::new(consulting.clone());
+
+        let referrer = DialogParty::on_leg(&held, &rung, false);
+        let named = DialogParty::on_leg(&consultation, &consulting, true);
+        assert_eq!(referrer.user().as_deref(), Some("bob"));
+        assert_eq!(
+            same_party(&referrer, &named),
+            Ok(SamePartyBy::SourceAndUser)
+        );
     }
 
     #[test]

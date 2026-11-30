@@ -302,6 +302,7 @@ what lets a refused verb be lined up against a capture, a CDR and HEP.
 | `bridge` | sip | `{with, on_peer_hangup?, profile?}` | join this channel to another the app owns; the reply says the media was negotiated, `ChannelBridged` says the audio meets. `profile` names one media profile for the pair — see [`bridge`](#joining-two-legs-bridge) |
 | `unbridge` | sip | `{reason?}` | break a bridge — both legs stay answered, owned and held |
 | `replace_peer` | sip | `{target, next_hop?, replace_a_leg?, profile?, number_policy?, format?, timeout?, from?, from_display?, p_asserted_identity?, privacy?, headers?}` | swap one party of this answered call for a freshly dialed target, no REFER involved; the replaced leg stays up while the target rings, `PeerReplaced` says the swap landed. `target` is a URI, `{uri, route?}` or `{aor}` as for `accept_refer`: `route` is the route set the new leg's INVITE carries, topmost first |
+| `adopt_peer` | sip | `{from: {call_actor_id, leg}}` | finish an attended transfer a handset made with a consultation call: take the other party of the call `from` names (as `replaces.local` reported it), re-INVITE it onto this channel's anchored media and, once it answers, put it where the referrer was. For a REFER accepted with `accept_refer {mode: "controller"}`; the reply is `{channel, adoption: "offering", peer_sip_call_id}` and `PeerReplaced` / `ReplaceFailed` carry the outcome, see [adopting the consultation call's party](#a-transfer-the-application-carries-out) |
 | `dial` | sip | `{targets, strategy?, timeout?, headers?, profile?, from?, from_display?, p_asserted_identity?, privacy?, on_answer?, ringback?, offer?}` (identity fields, `profile?` and `offer?` also per target, as is the called party `to?`) | ring B-legs while the caller stays **unanswered** and the app keeps the channel; refused (`invalid_state`) on an answered call with `error.details: {verb: "dial", reason: "already_answered", call_state}` — see [`dial`](#dial--ring-while-the-caller-waits). With `on_answer: "bridge"`, ring phones for a caller the app already **answered** and anchored, play `ringback` while they alert, and bridge the one that picks up — see [`on_answer`](#dial-on_answer-bridge--ring-phones-for-an-answered-caller) |
 | `cancel_dial` | sip | `{reason?}` | give up on the dial ringing for this channel's caller and leave the caller alone: the phones are CANCELled and the dial ends in `DialFailed` with code 487 — see [`cancel_dial`](#cancel_dial--stop-a-dial-and-keep-the-caller) |
 | `route` | sip | `{targets, strategy?, headers?}` | return control to siphon: un-park the call and dial the B-leg via LCR sequential failover. Refused (`invalid_state`, `error.details: {verb: "route", reason: "dial_in_progress"}`) while a `dial` still rings for the call, since `route` releases the channel the dial reports on: `cancel_dial` first |
@@ -1065,11 +1066,21 @@ of its own, on a Call-ID siphon generated, so `referrer_sip_call_id` is the
 
 `replaces` is present for an attended transfer: `{call_id, from_tag, to_tag,
 early_only, local}`. `local` is set when this node hosts the dialog named:
-`{call_actor_id, channel, leg, bridged_with}` — the call it belongs to, the
-channel controlling that call, which leg of it the dialog is, and the channel
-that call is bridged with. A `Replaces` carries a Call-ID and two tags, none of
+`{call_actor_id, channel, leg, bridged_with, peer}`, the call it belongs to, the
+channel controlling that call, which leg of it the dialog is, the channel
+that call is bridged with, and the party that stays when the named dialog is
+replaced. A `Replaces` carries a Call-ID and two tags, none of
 which an application ever sees; `local` is the same dialog in the terms it
 works in. It is `null` for a dialog hosted elsewhere.
+
+`peer` is `{leg, sip_call_id, leg_id, channel}` and is set for every hosted
+dialog, not only a bridged one: the call's winning B-leg when the named dialog
+is its A-leg (the colleague a connecting `dial` rang, which has no channel of
+its own, so `channel` is `null`), the A-leg when the named dialog is the winning
+B-leg, and the bridge peer's caller when the call is bridged, in which case
+`peer.channel` equals `bridged_with`. `leg_id` is the id a `DialBranch` named
+the leg by. `peer` is `null` for a dialog nobody is connected to (a fork
+loser). `StasisStart.replaces` carries the same shape.
 
 One decision is pending per call. A retransmission of the held REFER is
 absorbed; a second REFER on the same call while the first is undecided is
@@ -1272,6 +1283,65 @@ Rules:
 
 A worked attended transfer between two bridged calls is in the
 [call transfer cookbook](../cookbook/call-transfer.md#attended-transfer-between-calls-a-controller-bridged).
+
+##### Adopting the consultation call's party: `adopt_peer`
+
+An attended transfer in an office is one call with a colleague on the end of
+a second call the handset made through siphon: one call, two legs, no bridge,
+and the colleague has no channel of its own (a connecting `dial` made it).
+There is nothing for `bridge` to join. `adopt_peer` is the verb that does:
+
+```json
+{"verb": "adopt_peer", "target": {"channel": "x"},
+ "args": {"from": {"call_actor_id": "call-y", "leg": "a"}}}
+```
+
+`x` is the channel of the call the REFER arrived on, accepted with
+`accept_refer {mode: "controller"}`. `from` is the `replaces.local` of its
+`TransferRequested`: the referrer's own dialog on the consultation call, of
+which only `call_actor_id` and `leg` are read. siphon moves the **other** party
+of that call, the colleague:
+
+1. The media engine re-offers the held call's caller in place, shaped for the
+   colleague (the colleague's own profile where the consultation call was
+   anchored), forced `sendrecv`: the caller was told its ports and keeps them.
+   An engine that refuses (siphon-rtp changing the codec of a live call) is
+   `invalid_state` `media-refused`, with nothing sent.
+2. The colleague is re-INVITEd with that offer. Timer B, the ACK and a `491` are
+   the ordinary re-INVITE's.
+3. On its `2xx` the engine takes the answer under the tag the referrer's dialog
+   had, and the colleague takes the referrer's slot on the held call. The
+   caller is re-INVITEd only if its media moved or it was held, and only now.
+   The consultation call's engine call is deleted; its channel keeps the
+   handset alone. `PeerReplaced {origin: "adopt", target_sip_call_id,
+   replaced_leg_released: false, from: {call_actor_id, channel}}` arrives on `x`.
+4. The application then reports with `complete_refer {code: 200}` on `x` and
+   `hangup`s the consultation call's channel.
+
+The referrer's dialog on the held call is **not** ended. It is parked, the
+final NOTIFY still goes to it, and it BYEs itself (RFC 5589 §7.3); a BYE from it
+is answered `200` and touches neither call. One that never comes is sent by
+siphon 32 s after the final NOTIFY. After a refusal, a timeout (`ReplaceFailed`
+with `status: 408`) or the colleague's `4xx`, the engine is put back and both
+calls are as they were. While the adoption runs both calls are claimed:
+a re-INVITE of either party is answered `491`.
+
+| `invalid_state` `details.token` | when |
+|---|---|
+| `no-attended-transfer` | no REFER with a `Replaces` is accepted in mode `controller` on this channel |
+| `not-the-replaced-dialog` | `from` is not the dialog that REFER's `Replaces` named |
+| `replaces-not-referrers` | that dialog is not the referrer's own (RFC 3891 §3: same digest identity, else the same connection, else the same source and user) |
+| `early-only` | the `Replaces` is `early-only` and the dialog is confirmed |
+| `not-answered` | either call is not answered |
+| `busy` | something is in flight on either call: a transfer, a bridge, a merge, a dial, an unanswered re-INVITE, a relayed refresh, a REFER subscription, a stream, or the calls differ on `li.record` |
+| `unanchored` | the held call's media is not anchored, so there is nothing to re-point the colleague at |
+| `media-refused` | the media engine refused the re-offer |
+
+`not_found` is a call that does not exist; `forbidden`, a consultation call
+another app owns; `bad_request`, a `from` that is missing, not a
+`{call_actor_id, leg}` with `leg` `"a"` or `"b"`, or names this channel's own
+call. The held call's CDR names the colleague as the callee; the consultation
+call's ends when the application hangs it up.
 
 ## Recording sessions (SIPREC)
 
@@ -2588,15 +2658,15 @@ ringing. The verdict arrives as an event:
 
 | event | payload | when |
 |---|---|---|
-| `PeerReplaced` | `{target_sip_call_id, replaced_leg_released, origin}` | the target answered, was promoted into the pair, and the replaced leg was released |
+| `PeerReplaced` | `{target_sip_call_id, replaced_leg_released, origin, from?}` | the target answered, was promoted into the pair, and the replaced leg was released. For `origin: "adopt"` the colleague was moved in from another call (`from: {call_actor_id, channel}`) and the referrer's dialog is parked, not released (`replaced_leg_released: false`) |
 | `ReplaceFailed` | `{status, call_kept, origin}` | the target refused, or never answered (`status: 408`). With several contacts ringing: once, when none of them is left, with the best of their responses. For an accepted REFER also when no INVITE could be sent to any target (`status: 503`) |
 
 Branch on `ReplaceFailed.call_kept`: normally the original call is intact and
 still has both parties, so another target can be tried on the same channel. It
 is `false` only when the leg being replaced had already hung up while the target
 was ringing, which leaves the survivor with nobody and the call released.
-`origin` is `"siphon"` for this verb and `"refer"` when the same events describe
-a REFER-driven transfer.
+`origin` is `"siphon"` for this verb, `"refer"` when the same events describe
+a REFER-driven transfer and `"adopt"` for [`adopt_peer`](#a-transfer-the-application-carries-out).
 
 Refusals are typed the same way as `bridge`'s:
 

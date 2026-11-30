@@ -5121,6 +5121,7 @@ services:
       - b2bua-rtpengine-reoffer
       - b2bua-replaces-srtp-rtpengine
       - rtpengine-real
+      - control-adopt-peer
 
   siphon-b2bua-rtpengine-refer:
     image: sipp-siphon   # reuse the siphon image (built by the `siphon` service)
@@ -7027,7 +7028,8 @@ services:
   #   docker compose -f sipp/docker-compose.yaml --profile siphon-rtp-native \
   #     up --abort-on-container-exit sipp-rtp-native-uac
   siphon-rtp-engine:
-    image: ghcr.io/siphon-project/siphon-rtp:0.15.0
+    # Overridable so an interop run can name the engine release under test.
+    image: ${SIPHON_RTP_IMAGE:-ghcr.io/siphon-project/siphon-rtp:0.15.0}
     container_name: siphon-rtp-engine
     command:
       - "--control"
@@ -7061,6 +7063,7 @@ services:
       - control-transfer
       - b2bua-replaces-srtp-siphon-rtp
       - b2bua-early-dial
+      - control-adopt-peer
 
   # Readiness gate for the distroless engine: exits 0 once /readyz answers.
   siphon-rtp-engine-ready:
@@ -7095,6 +7098,7 @@ services:
       - control-transfer
       - b2bua-replaces-srtp-siphon-rtp
       - b2bua-early-dial
+      - control-adopt-peer
 
   # ── Native JSON control plane (media.backend: siphon-rtp) ─────────────────
   siphon-rtp-native:
@@ -7527,6 +7531,7 @@ services:
       start_period: 3s
     profiles:
       - rtpproxy-real
+      - control-adopt-peer
 
   siphon-rtpproxy-real:
     image: sipp-siphon   # reuse the siphon image (built by the `siphon` service)
@@ -10559,6 +10564,94 @@ services:
       - ./srs_check_control.py:/check.py:ro
     profiles:
       - srs-check
+
+  # ── control-adopt-peer: an attended transfer finished with `adopt_peer` ───
+  # One case, run once per media engine by sipp/control/run_adopt_peer_case.sh:
+  # ADOPT_PEER_ENGINE picks siphon's config (siphon-rtp, rtpengine or
+  # rtpproxy); all three engines are up, only the named one is used. Shares
+  # .240-.242 with control-transfer: the two profiles never run together.
+  #         .240 siphon  .241 the control application  .242 Alice, Bob, Carol
+  siphon-control-adopt-peer:
+    image: sipp-siphon   # reuse the siphon image (built by the `siphon` service)
+    build:
+      context: ..
+    container_name: sipp-siphon-control-adopt-peer
+    depends_on:
+      siphon-rtp-engine-ready:
+        condition: service_completed_successfully
+      rtpengine-real:
+        condition: service_started
+      rtpproxy-real:
+        condition: service_started
+    volumes:
+      - ./control/siphon-adopt-peer-${ADOPT_PEER_ENGINE:-siphon-rtp}.yaml:/etc/siphon/siphon.yaml:ro
+      - ./control:/etc/siphon/scripts:ro
+    networks:
+      sipnet:
+        ipv4_address: 172.20.0.240
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import socket; t=socket.create_connection(('127.0.0.1',9092),2); t.close(); s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(2); s.sendto(b'OPTIONS sip:adopt.test SIP/2.0\\r\\nVia: SIP/2.0/UDP 127.0.0.1:15060;branch=z9hG4bK-hc\\r\\nFrom: <sip:hc@adopt.test>;tag=hc\\r\\nTo: <sip:adopt.test>\\r\\nCall-ID: hc@check\\r\\nCSeq: 1 OPTIONS\\r\\nMax-Forwards: 1\\r\\nContent-Length: 0\\r\\n\\r\\n', ('127.0.0.1',5060)); s.recv(1024); s.close()\""]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+    profiles:
+      - control-adopt-peer
+
+  control-adopt-peer-app:
+    image: python:3.12-slim
+    container_name: sipp-control-adopt-peer-app
+    depends_on:
+      siphon-control-adopt-peer:
+        condition: service_healthy
+    working_dir: /app
+    volumes:
+      - ./control:/app:ro
+    environment:
+      CONTROL_MODE: "inbound"
+      CONTROL_APP: "adopt-peer-app"
+      CONTROL_TOKEN: "adopt-peer-app-token"
+      CONTROL_URL: "ws://172.20.0.240:9092/control/ws"
+      CONTROL_READY_FILE: "/tmp/control-app-ready"
+      ADOPT_PEER_BOB: "sip:bob@172.20.0.242:5072"
+      ADOPT_PEER_CAROL: "sip:carol@172.20.0.242:5073"
+    networks:
+      sipnet:
+        ipv4_address: 172.20.0.241
+    command:
+      - sh
+      - -c
+      - "pip install --quiet --no-cache-dir websockets && exec python3 adopt_peer_app.py"
+    healthcheck:
+      test: ["CMD-SHELL", "test -n \"$$(find /tmp/control-app-ready -newermt '-10 seconds' 2>/dev/null)\""]
+      interval: 2s
+      timeout: 3s
+      retries: 6
+      start_period: 25s
+    profiles:
+      - control-adopt-peer
+
+  # Alice, Bob and Carol: one UDP user agent each, with real RTP sockets.
+  control-adopt-peer-phones:
+    image: python:3.12-slim
+    container_name: sipp-control-adopt-peer-phones
+    depends_on:
+      siphon-control-adopt-peer:
+        condition: service_healthy
+      control-adopt-peer-app:
+        condition: service_healthy
+    working_dir: /app
+    volumes:
+      - ./control:/app:ro
+    environment:
+      ADOPT_PEER_SIPHON: "172.20.0.240"
+      ADOPT_PEER_LOCAL_IP: "172.20.0.242"
+    networks:
+      sipnet:
+        ipv4_address: 172.20.0.242
+    command: ["python3", "-I", "adopt_peer_phones.py"]
+    profiles:
+      - control-adopt-peer
 
 # ── Volumes ────────────────────────────────────────────────────────────────
 volumes:

@@ -535,6 +535,20 @@ pub fn build_refer_final_notify(
         .call_actors
         .reserve_leg_cseq(call_id, referrer_on_a_leg)?;
     let referrer_leg = state.call_actors.clone_leg(call_id, referrer_on_a_leg)?;
+    build_refer_final_notify_for_leg(&referrer_leg, cseq, event_id, code, reason, state)
+}
+
+/// [`build_refer_final_notify`] on a referrer's dialog in hand, with the CSeq
+/// already taken: the leg is wherever it is found, on the call or parked off
+/// it, and the NOTIFY goes on that dialog whatever slot it was accepted in.
+pub fn build_refer_final_notify_for_leg(
+    referrer_leg: &Leg,
+    cseq: u32,
+    event_id: u32,
+    code: u16,
+    reason: &str,
+    state: &DispatcherState,
+) -> Option<ReferNotify> {
     let outcome = if (200..300).contains(&code) {
         crate::b2bua::transfer::TransferState::Succeeded
     } else {
@@ -554,7 +568,7 @@ pub fn build_refer_final_notify(
         ),
     ];
     let message = build_b2bua_in_dialog_request(
-        &referrer_leg,
+        referrer_leg,
         state,
         Method::Notify,
         cseq,
@@ -680,8 +694,8 @@ pub fn control_channel_follows_a_leg(state: &DispatcherState, call_id: &str, pre
 
 /// What a controller needs to know about a dialog this node hosts, when a
 /// `Replaces` names it: the call it belongs to, the channel controlling that
-/// call, which leg of it the dialog is, and the channel that call is bridged
-/// with — the party that stays when the named one is replaced.
+/// call, which leg of it the dialog is, the channel that call is bridged with
+/// and the party that stays when the named one is replaced (`peer`).
 ///
 /// A `Replaces` carries a Call-ID and two tags, none of which a controller
 /// ever sees: it addresses calls by channel. This is the translation.
@@ -690,7 +704,7 @@ pub fn hosted_dialog(
     state: &DispatcherState,
     matched: &crate::b2bua::actor::ReplacesMatch,
 ) -> serde_json::Value {
-    let (channel, bridged_with) = state
+    let (channel, bridged_with, peer) = state
         .call_actors
         .get_call(&matched.call_id)
         .map(|call| {
@@ -699,6 +713,7 @@ pub fn hosted_dialog(
                 call.bridge
                     .as_ref()
                     .and_then(|bridge| bus.channel_id_for_sip_call_id(&bridge.peer_sip_call_id)),
+                hosted_peer(bus, state, &call, matched),
             )
         })
         .unwrap_or_default();
@@ -707,7 +722,48 @@ pub fn hosted_dialog(
         "channel": channel,
         "leg": if matched.on_a_leg { "a" } else { "b" },
         "bridged_with": bridged_with,
+        "peer": peer,
     })
+}
+
+/// The party that stays when the dialog `matched` names is replaced, as
+/// `{leg, sip_call_id, leg_id, channel}`; `null` when nobody is connected to it.
+///
+/// - A bridged call: the bridge peer's caller, whose channel is `bridged_with`.
+/// - Otherwise the A-leg's peer is the call's winning B-leg (a dialled leg has
+///   no channel), and the winning B-leg's peer is the A-leg.
+/// - A fork loser, or a call with no winner and no bridge, has none.
+fn hosted_peer(
+    bus: &crate::control::ControlBus,
+    state: &DispatcherState,
+    call: &crate::b2bua::actor::CallActor,
+    matched: &crate::b2bua::actor::ReplacesMatch,
+) -> serde_json::Value {
+    let describe = |leg_side: &str, leg: &crate::b2bua::actor::Leg| {
+        serde_json::json!({
+            "leg": leg_side,
+            "sip_call_id": leg.dialog.call_id,
+            "leg_id": leg.id.to_string(),
+            "channel": bus.channel_id_for_sip_call_id(&leg.dialog.call_id),
+        })
+    };
+    if let Some(bridge) = call.bridge.as_ref() {
+        return state
+            .call_actors
+            .get_call(&bridge.peer_call_id)
+            .map(|peer_call| describe("a", &peer_call.a_leg))
+            .unwrap_or(serde_json::Value::Null);
+    }
+    let winner = call.winning_b_leg();
+    if matched.on_a_leg {
+        return winner
+            .map(|leg| describe("b", leg))
+            .unwrap_or(serde_json::Value::Null);
+    }
+    match winner {
+        Some(leg) if leg.id.to_string() == matched.leg_id => describe("a", &call.a_leg),
+        _ => serde_json::Value::Null,
+    }
 }
 
 /// Hold a REFER on a controlled call for its owning app, and tell the app.

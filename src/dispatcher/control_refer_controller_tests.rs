@@ -148,8 +148,11 @@ fn controller_refer_store_drains_to_baseline() {
     assert_eq!(baseline, 0);
 
     let now = std::time::Instant::now();
-    let record = |deadline, referrer_on_a_leg| ControllerRefer {
+    let record = |deadline, referrer_on_a_leg: bool| ControllerRefer {
         referrer_on_a_leg,
+        referrer_leg_id: format!("leg-{referrer_on_a_leg}"),
+        referrer_sip_call_id: format!("dialog-{referrer_on_a_leg}@192.0.2.9"),
+        replaces: None,
         event_id: 2,
         deadline,
     };
@@ -168,14 +171,14 @@ fn controller_refer_store_drains_to_baseline() {
 
         // One subscription per call: a second does not displace the first.
         assert!(!store.insert(&reported, record(past, false)));
-        assert_eq!(store.open_for(&reported), Some((true, 2)));
+        assert_eq!(store.open_for(&reported), Some(("leg-true".to_string(), 2)));
         assert_eq!(store.len(), baseline + 3);
 
         assert!(store.take(&reported).is_some());
         assert!(store.take(&reported).is_none(), "taken once");
         // A BYE from the other party is not the referrer leaving.
-        assert!(store.take_for_leg(&hung_up, true).is_none());
-        assert!(store.take_for_leg(&hung_up, false).is_some());
+        assert!(store.take_for_leg(&hung_up, "leg-true").is_none());
+        assert!(store.take_for_leg(&hung_up, "leg-false").is_some());
         let expired = store.take_expired(now);
         assert_eq!(expired.len(), 1);
         assert_eq!(expired[0].0, timed_out);
@@ -392,6 +395,9 @@ async fn an_unreported_transfer_is_failed_at_its_deadline() {
         "a-call-that-is-gone",
         ControllerRefer {
             referrer_on_a_leg: false,
+            referrer_leg_id: "a-leg-that-is-gone".to_string(),
+            referrer_sip_call_id: "gone@192.0.2.9".to_string(),
+            replaces: None,
             event_id: 7,
             deadline: past,
         },
@@ -885,4 +891,117 @@ async fn a_callee_that_hangs_up_mid_transfer_is_not_notified() {
         "nothing is notified in a dialog that is over"
     );
     assert_eq!(state.controller_refers.len(), 0);
+}
+
+/// The subscription is the referrer's dialog's, wherever that dialog sits on
+/// the call: a leg that changes slot (a rotated call after a party was moved
+/// onto it) is still the one its NOTIFY goes to, not whichever leg holds the
+/// slot it had.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_report_reaches_the_referrer_after_its_leg_changes_slot() {
+    let call = establish(9460, "terminate");
+    let state = &call.dispatcher.state;
+    let internal_call_id = call.call_id();
+    let (bus, connection) = control_plane("transfer-9460");
+    bus.register_channel(
+        "channel-9460",
+        &connection,
+        &internal_call_id,
+        &call.a_call_id,
+        "hangup",
+        std::collections::HashMap::new(),
+    );
+    let b_call_id = header(&call.to_b, "Call-ID");
+    callee_refers(&call, &bus, &internal_call_id, 2);
+    assert_eq!(
+        tokio::task::block_in_place(|| {
+            b2bua_accept_refer_controller_with_state(state, &call.a_call_id, None)
+        }),
+        Ok(60)
+    );
+    let _ = wire(&call.dispatcher);
+
+    // The callee's dialog and the caller's trade slots.
+    {
+        let mut held = state
+            .call_actors
+            .get_call_mut(&internal_call_id)
+            .expect("the call");
+        let held = &mut *held;
+        std::mem::swap(&mut held.a_leg, &mut held.b_legs[0]);
+    }
+
+    let reported = tokio::task::block_in_place(|| {
+        b2bua_complete_refer_with_state(state, &call.a_call_id, 200, None)
+    });
+    assert_eq!(reported, Ok(()));
+    let sent = wire(&call.dispatcher);
+    assert_eq!(sent.len(), 1, "exactly the terminating NOTIFY");
+    assert_eq!(
+        sent[0].destination, call.b.1,
+        "to the referrer, not the caller"
+    );
+    assert_eq!(header(&sent[0].message, "Call-ID"), b_call_id);
+    assert_eq!(state.controller_refers.len(), 0);
+}
+
+/// A referrer that has been parked off its call (released, awaiting its own
+/// BYE) is still notified, on its own dialog, from the record the park left.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parked_referrer_is_notified_on_its_own_dialog() {
+    let call = establish(9470, "terminate");
+    let state = &call.dispatcher.state;
+    let internal_call_id = call.call_id();
+    let (bus, connection) = control_plane("transfer-9470");
+    bus.register_channel(
+        "channel-9470",
+        &connection,
+        &internal_call_id,
+        &call.a_call_id,
+        "hangup",
+        std::collections::HashMap::new(),
+    );
+    let b_call_id = header(&call.to_b, "Call-ID");
+    callee_refers(&call, &bus, &internal_call_id, 2);
+    assert_eq!(
+        tokio::task::block_in_place(|| {
+            b2bua_accept_refer_controller_with_state(state, &call.a_call_id, None)
+        }),
+        Ok(60)
+    );
+    let _ = wire(&call.dispatcher);
+
+    let parked = {
+        let mut held = state
+            .call_actors
+            .get_call_mut(&internal_call_id)
+            .expect("the call");
+        held.winner = None;
+        held.b_leg_status.remove(0);
+        held.b_leg_handles.remove(0);
+        held.b_legs.remove(0)
+    };
+    state.released_referrers.park(
+        parked,
+        &internal_call_id,
+        std::time::Instant::now() + std::time::Duration::from_secs(120),
+    );
+    assert_eq!(state.released_referrers.len(), 1);
+
+    let reported = tokio::task::block_in_place(|| {
+        b2bua_complete_refer_with_state(state, &call.a_call_id, 200, None)
+    });
+    assert_eq!(reported, Ok(()));
+    let sent = wire(&call.dispatcher);
+    assert_eq!(sent.len(), 1, "exactly the terminating NOTIFY");
+    assert_eq!(sent[0].destination, call.b.1);
+    assert_eq!(header(&sent[0].message, "Call-ID"), b_call_id);
+    assert!(header(&sent[0].message, "Subscription-State").starts_with("terminated"));
+    assert_eq!(body(&sent[0].message), "SIP/2.0 200 OK\r\n");
+    assert_eq!(state.controller_refers.len(), 0);
+    assert_eq!(
+        state.released_referrers.len(),
+        1,
+        "the parked dialog stays until its own BYE"
+    );
 }

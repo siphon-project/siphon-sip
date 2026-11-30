@@ -136,6 +136,10 @@ impl CallActorStore {
                 };
                 match timer.due(now) {
                     SessionTimerDue::Nothing => {}
+                    // A colleague is being moved onto or off the call
+                    // (`adopt_peer`): a refresh would cross the re-INVITE that
+                    // moves it (RFC 3261 §14.1). It goes out on a later sweep.
+                    SessionTimerDue::Refresh if call.peer_adoption.is_some() => {}
                     what => due.push((call.id.clone(), on_a_leg, what)),
                 }
             }

@@ -183,11 +183,15 @@ impl CallActor {
     ///
     /// A call is re-paired once at a time. A second replacement would race the
     /// first for the same promotion: its target's 2xx would promote against a
-    /// pair the first had already changed.
+    /// pair the first had already changed. A colleague being moved onto or off
+    /// the call (`adopt_peer`) is a re-pairing too: the move would drain the
+    /// replacement's leg.
     pub fn replacement_in_flight(&self) -> bool {
-        self.refer_subscriptions
-            .iter()
-            .any(|subscription| subscription.siphon_notifies)
+        self.peer_adoption.is_some()
+            || self
+                .refer_subscriptions
+                .iter()
+                .any(|subscription| subscription.siphon_notifies)
     }
 }
 

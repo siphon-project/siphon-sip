@@ -112,6 +112,11 @@ Every verb the server's `sip` adapter describes has a typed method:
 - **Replacing a party:** `replace_peer` swaps one leg of an answered call for a
   freshly dialled target with no REFER involved, and `replace_peer_dialling`
   takes the same `TransferTarget` and `TransferDial`.
+- **Finishing an attended transfer:** `adopt_peer(&HostedDialog)` moves the party
+  on the other end of the consultation call a REFER's `Replaces` named (the
+  `replaces.local` of `TransferRequested`, whose `peer` already says who that is)
+  onto this call, in the referrer's place; `PeerReplaced` with `origin` `"adopt"`
+  (`PeerReplacedPayload::from`) says it landed.
 - **Bridging:** `bridge`, `unbridge`.
 - **Media:** `play(PlaySource, PlayOptions)`, `play_file`, `stop`, `dtmf`,
   `hold`, `unhold`. A `PlaySource` is a `file`, a `db_id`, a `blob`, a `tone`

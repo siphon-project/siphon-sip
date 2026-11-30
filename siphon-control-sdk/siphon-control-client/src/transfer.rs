@@ -13,7 +13,7 @@
 
 use serde_json::json;
 
-use siphon_control_proto::sip::{SipEvent, SipVerb, TransferTimedOutPayload};
+use siphon_control_proto::sip::{HostedDialog, SipEvent, SipVerb, TransferTimedOutPayload};
 
 use crate::error::ControlError;
 use crate::originate::OriginatePrivacy;
@@ -238,6 +238,31 @@ impl Call {
             .map(drop)
     }
 
+    /// Finish an attended transfer: move the party on the other end of the
+    /// consultation call `from` onto this call, in the place of the referrer.
+    ///
+    /// For a REFER whose `Replaces` named a call this server hosts and that was
+    /// accepted with [`Call::accept_refer_controller`]. `from` is the
+    /// `replaces.local` of the `TransferRequested` event
+    /// ([`HostedDialog`]): the referrer's own dialog on the consultation call.
+    /// The server re-INVITEs the *other* party of that call (the colleague)
+    /// onto this call's media and, once it answers, puts it where the referrer
+    /// was. The reply says the re-INVITE is on the wire; wait for
+    /// `PeerReplaced` (`origin` `"adopt"`, [`CallEvent::peer_replaced`]) or
+    /// `ReplaceFailed`, then report with [`Call::complete_refer`] and hang up
+    /// the consultation call. Neither of the referrer's dialogs is hung up for
+    /// you: it BYEs its dialog here itself after the final NOTIFY.
+    ///
+    /// Resolves to [`ControlError::Command`] with `invalid_state` and a
+    /// `details.token` (`replaces-not-referrers`, `early-only`,
+    /// `no-attended-transfer`, `not-the-replaced-dialog`, `not-answered`,
+    /// `busy`, `media-refused`, `unanchored`) when the calls are not in a state
+    /// it can act on, `not_found` for a call that is not there and `forbidden`
+    /// for another app's.
+    pub async fn adopt_peer(&self, from: &HostedDialog) -> Result<serde_json::Value, ControlError> {
+        self.sip(SipVerb::AdoptPeer, adopt_peer_args(from)).await
+    }
+
     /// [`Call::replace_peer`], naming who the replacement dials and how.
     pub async fn replace_peer_dialling(
         &self,
@@ -298,9 +323,30 @@ fn complete_refer_args(code: u16, reason: Option<&str>) -> serde_json::Value {
     }
 }
 
+/// The `adopt_peer` arguments: the dialog named by the pair `TransferRequested`
+/// reported, and nothing else of it.
+fn adopt_peer_args(from: &HostedDialog) -> serde_json::Value {
+    json!({ "from": { "call_actor_id": from.call_actor_id, "leg": from.leg } })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_adoption_names_the_dialog_by_call_and_leg_only() {
+        let hosted = HostedDialog {
+            call_actor_id: "call-3".to_string(),
+            channel: Some("ch3".to_string()),
+            leg: "b".to_string(),
+            bridged_with: Some("ch4".to_string()),
+            peer: None,
+        };
+        assert_eq!(
+            adopt_peer_args(&hosted),
+            json!({ "from": { "call_actor_id": "call-3", "leg": "b" } })
+        );
+    }
 
     #[test]
     fn a_controller_accept_names_its_mode_and_only_a_given_timeout() {

@@ -517,7 +517,7 @@ state (RFC 3891 §3). On this path siphon carries the flag through to the target
 whose match it is; on an INVITE that names one of siphon's own dialogs siphon
 does the matching, and declines `486` when the dialog is confirmed.
 
-Two cases this does not cover, so they are not read into the above:
+Two cases this does not cover, so they are not read into the above (the second has a recipe of its own, [below](#attended-transfer-through-a-connecting-dial)):
 
 - A call a controller **bridged** from two legs (`bridge`, or
   `dial {on_answer: "bridge"}`) is two calls joined at the media engine, and the
@@ -595,6 +595,44 @@ referrer_leg}`), after which `complete_refer` is refused. If Bob hangs up before
 report, the subscription ends with his call and there is nothing to
 report. Full rules are in the
 [control plane reference](../reference/control-plane.md#a-transfer-the-application-carries-out).
+
+### Attended transfer through a connecting dial
+
+The usual office shape has no bridge. Alice called Bob's desk phone and the
+application connected them with a `dial`; Bob put her on hold and called
+Carol, which the application also connected with a `dial`. Bob's consultation
+call has two legs, Bob and Carol, and Carol has no channel of her own. Bob's
+phone sends a `REFER` on Alice's call whose `Replaces` names his dialog on the
+consultation call, and the application finishes the transfer with `adopt_peer`:
+
+```text
+<- event   TransferRequested  channel=alice-call
+           replaces.local = {call_actor_id: "call-bob-carol", leg: "a",
+                             peer: {leg: "b", channel: null, ...}}
+-> command accept_refer  channel=alice-call  {"mode": "controller"}
+-> command adopt_peer    channel=alice-call
+           {"from": {"call_actor_id": "call-bob-carol", "leg": "a"}}
+<- reply   {adoption: "offering", peer_sip_call_id: "<Carol's Call-ID>"}
+<- event   PeerReplaced  channel=alice-call  {origin: "adopt",
+           from: {call_actor_id: "call-bob-carol", channel: "bob-carol"}}
+-> command complete_refer  channel=alice-call  {"code": 200}
+-> command hangup          channel=bob-carol
+```
+
+`replaces.local.peer` already says who is on the other end of Bob's
+consultation dialog (Carol, with no channel) before the application decides.
+siphon re-INVITEs Carol onto the media Alice is anchored on and, when she
+answers, puts her where Bob was on Alice's call; Alice is re-INVITEd only if her
+media moved or Bob had her on hold. Bob's dialog on Alice's call is not hung
+up: his phone sends its own BYE after the final NOTIFY, and siphon sends one
+32 s after that if it does not. `hangup` on the consultation call ends Bob's leg
+of it and nothing else. If Carol refuses or does not answer, `ReplaceFailed`
+(`origin: "adopt"`) arrives, both calls are as they were, and the application
+can report a failure with `complete_refer` instead. Refusals and the
+rules are in the
+[control plane reference](../reference/control-plane.md#adopting-the-consultation-calls-party-adopt_peer).
+Alice's call must be media-anchored: an unanchored one is refused
+(`unanchored`).
 
 ## 3. Inbound transparent transfer
 
