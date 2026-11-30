@@ -94,6 +94,13 @@ export class Chart {
     return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   }
 
+  // A series colour may be a theme token ("var(--accent)"), resolved at draw
+  // time so a theme switch recolours the line on the next frame.
+  seriesColor() {
+    const match = /^var\((--[\w-]+)\)$/.exec(this.color);
+    return match ? this.cssVar(match[1]) : this.color;
+  }
+
   // Axis bounds plus a symmetric margin, so the printed labels are the true
   // top/bottom edges of the plot and the line floats inside with matching
   // headroom.
@@ -141,23 +148,23 @@ export class Chart {
     if (!geo) return;
     const { x, y } = geo;
     const data = this.data;
+    const color = this.seriesColor();
 
-    const gradient = ctx.createLinearGradient(0, pad, 0, this.height);
-    gradient.addColorStop(0, this.color + "55");
-    gradient.addColorStop(1, this.color + "00");
     ctx.beginPath();
     ctx.moveTo(x(0), y(data[0]));
     for (let i = 1; i < data.length; i++) ctx.lineTo(x(i), y(data[i]));
     ctx.lineTo(x(data.length - 1), this.height - pad);
     ctx.lineTo(x(0), this.height - pad);
     ctx.closePath();
-    ctx.fillStyle = gradient;
+    ctx.fillStyle = color;
+    ctx.globalAlpha = 0.12;
     ctx.fill();
+    ctx.globalAlpha = 1;
 
     ctx.beginPath();
     ctx.moveTo(x(0), y(data[0]));
     for (let i = 1; i < data.length; i++) ctx.lineTo(x(i), y(data[i]));
-    ctx.strokeStyle = this.color;
+    ctx.strokeStyle = color;
     ctx.lineWidth = 2;
     ctx.lineJoin = "round";
     ctx.stroke();
@@ -174,7 +181,7 @@ export class Chart {
       ctx.setLineDash([]);
       ctx.beginPath();
       ctx.arc(hx, y(data[this.hoverIndex]), 3.4, 0, 7);
-      ctx.fillStyle = this.color;
+      ctx.fillStyle = color;
       ctx.fill();
       ctx.lineWidth = 1.5;
       ctx.strokeStyle = this.cssVar("--panel");
@@ -183,7 +190,7 @@ export class Chart {
 
     ctx.beginPath();
     ctx.arc(x(data.length - 1), y(data[data.length - 1]), 3.2, 0, 7);
-    ctx.fillStyle = this.color;
+    ctx.fillStyle = color;
     ctx.fill();
 
     this.label(geo.high, pad + 2, "top");

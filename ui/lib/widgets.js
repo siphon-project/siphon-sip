@@ -24,7 +24,7 @@ export function barList(map, options = {}) {
 
   entries.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   const max = Math.max(...entries.map(([, value]) => value), 1);
-  const color = options.color || "var(--indigo)";
+  const color = options.color || "var(--accent)";
 
   return (
     '<div class="bars">' +

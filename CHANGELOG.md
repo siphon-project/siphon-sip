@@ -27,6 +27,11 @@ entry, but a working config keeps working.
 ### Fixed
 
 - The same-party check behind a `Replaces` (RFC 3891 §3) read a dialog siphon placed as the `To` it sent, the number the caller dialled, rather than the user it rang. A handset that answered a call to a group or reception number was therefore never the same party as the handset calling out from that socket, and its attended transfer was refused (`adopt_peer`: `replaces-not-referrers`; `b2bua.adopt_replaced`: 403). A dialed leg is now the Request-URI siphon sent.
+### Changed
+
+- **The docs site, README and web UI use the new SIPhon brand.** Ink and a single orange accent replace the
+  blue and indigo palette, and the UI and docs bundle Space Grotesk and JetBrains Mono instead of loading
+  fonts from a CDN. The web UI binary grows by about 0.5 MB for the fonts.
 
 ## [1.21.1] — 2026-11-28
 

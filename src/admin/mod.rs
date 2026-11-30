@@ -2937,6 +2937,40 @@ mod tests {
 
     #[cfg(feature = "ui")]
     #[tokio::test]
+    async fn ui_serves_bundled_fonts_with_a_font_content_type() {
+        let app = router(test_state(), None, true);
+
+        for name in [
+            "SpaceGrotesk-Regular.ttf",
+            "SpaceGrotesk-Bold.ttf",
+            "JetBrainsMono-Medium.ttf",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::get(format!("/fonts/{name}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(response.status(), StatusCode::OK, "{name}");
+            let content_type = response
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_owned();
+            assert!(
+                content_type.starts_with("font/ttf"),
+                "{name}: {content_type}"
+            );
+        }
+    }
+
+    #[cfg(feature = "ui")]
+    #[tokio::test]
     async fn ui_absent_when_disabled() {
         // Feature is on but the operator left admin.ui.enabled off.
         let app = router(test_state(), None, false);
