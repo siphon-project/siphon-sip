@@ -242,6 +242,8 @@ pub(crate) fn spawn_timer_sweep(
                             check_answered_refer_expiry(state);
                             expire_answered_byes(state);
                             check_controller_refer_timeouts(state);
+                            check_peer_adoptions(state);
+                            check_released_referrers(state);
                             check_orphaned_adoptions(state);
                             check_orphaned_ro_sessions(state);
                             check_deferred_referrer_byes(state);

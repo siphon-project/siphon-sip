@@ -429,6 +429,13 @@ pub struct DispatcherState {
     /// open until it reports with `complete_refer` — see
     /// [`ControllerReferStore`]. Empty except between those two verbs.
     pub controller_refers: Arc<ControllerReferStore>,
+    /// Transfer referrers whose dialog `adopt_peer` took off its call and that
+    /// have not ended it yet, see [`ReleasedReferrerStore`]. Empty except
+    /// between that verb and the referrer's own BYE.
+    pub released_referrers: Arc<ReleasedReferrerStore>,
+    /// `adopt_peer` adoptions waiting on their colleague's answer, see
+    /// [`PeerAdoptionStore`]. Empty except for the moment one is in flight.
+    pub peer_adoptions: Arc<PeerAdoptionStore>,
     /// `BYE`s owed to a transfer referrer, held until the terminating `NOTIFY`
     /// sharing their dialog has been answered — see [`DeferredReferrerByeStore`].
     /// Empty except while a siphon-terminated transfer is completing.

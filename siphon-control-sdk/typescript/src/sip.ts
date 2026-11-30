@@ -29,6 +29,7 @@ import type {
   ChannelSnapshot,
   DialBranchPayload,
   EventFrame,
+  HostedDialog,
   OutboundRegistrationsReply,
   PeerHangupPolicy,
   RegistrationsReply,
@@ -2015,6 +2016,37 @@ export class Call {
     if (options.timeout !== undefined) args.timeout = options.timeout;
     insertTransferIdentity(args, options);
     return this.sip(SipVerb.ReplacePeer, args);
+  }
+
+  /**
+   * Finish an attended transfer: move the party on the other end of the
+   * consultation call `from` onto this call, in the place of the referrer.
+   *
+   * For a REFER whose `Replaces` named a call the server hosts, accepted with
+   * `acceptRefer({ mode: "controller" })`. `from` is the `replaces.local` of the
+   * `TransferRequested` event ({@link import("./protocol").HostedDialog}; only
+   * its `call_actor_id` and `leg` are sent): the referrer's own dialog on the
+   * consultation call. The server re-INVITEs the other party of that call (the
+   * colleague) onto this call's media and, once it answers, puts it where the
+   * referrer was.
+   *
+   * Resolves as soon as the re-INVITE is on the wire
+   * (`{channel, adoption: "offering", peer_sip_call_id}`). Wait for
+   * `PeerReplaced` (`origin: "adopt"`) or `ReplaceFailed`, then report with
+   * `completeRefer` and hang up the consultation call. The referrer's dialog
+   * here is not hung up for you: it BYEs it itself after the final NOTIFY, and
+   * the server BYEs it 32 s after that if it does not.
+   *
+   * Rejects with `code === "invalid_state"` and `details.token` one of
+   * `replaces-not-referrers`, `early-only`, `no-attended-transfer`,
+   * `not-the-replaced-dialog`, `not-answered`, `busy`, `media-refused` or
+   * `unanchored`; `"not_found"` for a call that is not there and
+   * `"forbidden"` for another app's.
+   */
+  async adoptPeer(from: HostedDialog): Promise<unknown> {
+    return this.sip(SipVerb.AdoptPeer, {
+      from: { call_actor_id: from.call_actor_id, leg: from.leg },
+    });
   }
 
   /** Set a header on the stored A-leg INVITE. */

@@ -2019,6 +2019,7 @@ fn find_call_by_replaces_reports_a_b_leg_match() {
     b_leg.dialog.remote_tag = Some("tag-callee".to_string());
     let b_call_id = b_leg.dialog.call_id.clone();
     let b_local_tag = b_leg.dialog.local_tag.clone();
+    let b_leg_id = b_leg.id.to_string();
     store.add_b_leg(&call_id, b_leg);
     store.set_winner(&call_id, 0);
 
@@ -2027,8 +2028,54 @@ fn find_call_by_replaces_reports_a_b_leg_match() {
         matched,
         Some(ReplacesMatch {
             call_id,
-            on_a_leg: false
+            on_a_leg: false,
+            leg_id: b_leg_id,
         })
+    );
+}
+
+/// A match names the leg too, by the id a `dial` branch carries, so a caller
+/// can tell the winner from a fork loser.
+#[test]
+fn find_call_by_replaces_dialog_names_the_matched_leg() {
+    let store = CallActorStore::new();
+    let a_leg = make_a_leg();
+    let a_call_id = a_leg.dialog.call_id.clone();
+    let a_local = a_leg.dialog.local_tag.clone();
+    let a_remote = a_leg.dialog.remote_tag.clone().unwrap();
+    let a_leg_id = a_leg.id.to_string();
+    let call_id = store.create_call(a_leg);
+    let mut winner = make_b_leg(0);
+    winner.dialog.remote_tag = Some("tag-winner".to_string());
+    let winner_id = winner.id.to_string();
+    let winner_call_id = winner.dialog.call_id.clone();
+    let winner_local = winner.dialog.local_tag.clone();
+    let mut loser = make_b_leg(1);
+    loser.dialog.remote_tag = Some("tag-loser".to_string());
+    let loser_id = loser.id.to_string();
+    let loser_call_id = loser.dialog.call_id.clone();
+    let loser_local = loser.dialog.local_tag.clone();
+    store.add_b_leg(&call_id, winner);
+    store.add_b_leg(&call_id, loser);
+    store.set_winner(&call_id, 0);
+
+    let leg_of = |sip_call_id: &str, from_tag: &str, to_tag: &str| {
+        store
+            .find_call_by_replaces_dialog(sip_call_id, from_tag, to_tag)
+            .map(|matched| (matched.on_a_leg, matched.leg_id))
+    };
+    assert_eq!(
+        leg_of(&a_call_id, &a_remote, &a_local),
+        Some((true, a_leg_id))
+    );
+    assert_eq!(
+        leg_of(&winner_call_id, "tag-winner", &winner_local),
+        Some((false, winner_id))
+    );
+    assert_eq!(
+        leg_of(&loser_call_id, "tag-loser", &loser_local),
+        Some((false, loser_id)),
+        "the loser is found too, under its own id"
     );
 }
 
@@ -2041,11 +2088,13 @@ fn find_call_by_hosted_dialog_takes_siphons_tag_first_on_either_leg() {
     let a_call_id = a_leg.dialog.call_id.clone();
     let a_local = a_leg.dialog.local_tag.clone();
     let a_remote = a_leg.dialog.remote_tag.clone().unwrap();
+    let a_leg_id = a_leg.id.to_string();
     let call_id = store.create_call(a_leg);
     let mut b_leg = make_b_leg(0);
     b_leg.dialog.remote_tag = Some("tag-callee".to_string());
     let b_call_id = b_leg.dialog.call_id.clone();
     let b_local = b_leg.dialog.local_tag.clone();
+    let b_leg_id = b_leg.id.to_string();
     store.add_b_leg(&call_id, b_leg);
     store.set_winner(&call_id, 0);
 
@@ -2053,14 +2102,16 @@ fn find_call_by_hosted_dialog_takes_siphons_tag_first_on_either_leg() {
         store.find_call_by_hosted_dialog(&a_call_id, &a_local, &a_remote),
         Some(ReplacesMatch {
             call_id: call_id.clone(),
-            on_a_leg: true
+            on_a_leg: true,
+            leg_id: a_leg_id,
         })
     );
     assert_eq!(
         store.find_call_by_hosted_dialog(&b_call_id, &b_local, "tag-callee"),
         Some(ReplacesMatch {
             call_id,
-            on_a_leg: false
+            on_a_leg: false,
+            leg_id: b_leg_id,
         })
     );
     assert_eq!(
@@ -2237,6 +2288,7 @@ fn find_call_by_replaces_matches_a_leg() {
     let dialog_call_id = a_leg.dialog.call_id.clone();
     let our_tag = a_leg.dialog.local_tag.clone();
     let their_tag = a_leg.dialog.remote_tag.clone().unwrap();
+    let a_leg_id = a_leg.id.to_string();
     let call_id = store.create_call(a_leg);
 
     // Replaces says: "the dialog you (siphon) have where YOU are tagged
@@ -2246,7 +2298,8 @@ fn find_call_by_replaces_matches_a_leg() {
         matched,
         Some(ReplacesMatch {
             call_id,
-            on_a_leg: true
+            on_a_leg: true,
+            leg_id: a_leg_id,
         })
     );
 }

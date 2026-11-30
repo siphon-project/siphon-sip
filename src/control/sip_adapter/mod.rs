@@ -47,7 +47,9 @@ use originate::originate;
 #[cfg(test)]
 pub(crate) use originate::staged;
 use routing::{cancel_dial, dial, dial_concluded, route_unless_dialling, watch_dial_to_cancel};
-use transfer::{accept_refer_command, complete_refer, refer, reject_refer, replace_peer};
+use transfer::{
+    accept_refer_command, adopt_peer, complete_refer, refer, reject_refer, replace_peer,
+};
 
 /// Run a synchronous verb on the Python executor rather than this tokio
 /// worker.
@@ -144,6 +146,7 @@ impl ControlAdapter for SipControlAdapter {
                 verb("reject_refer", "Reject a pending inbound REFER with a final non-2xx (args: code, reason)"),
                 verb("complete_refer", "Report how a transfer accepted with accept_refer mode controller went: siphon sends the referrer the sipfrag NOTIFY that ends its subscription, with this status (a 2xx says the transfer succeeded) and reason phrase, and touches nothing else (args: code 200-699, reason). Report before releasing the referrer's leg, since the NOTIFY travels on its dialog: afterwards the answer is not_found. Refused invalid_state with reason no_transfer_pending when no such transfer is open on the call — already reported, past its deadline, or its referrer hung up"),
                 verb("replace_peer", "Replace one leg of this answered call with a freshly dialed target, with no REFER involved: the replaced leg stays up while the target rings and is BYE'd only once it answers. The reply says the INVITE is on the wire, PeerReplaced says the new party is bridged and the old one released (args: target, next_hop, replace_a_leg, profile, number_policy, format, timeout, from, from_display, p_asserted_identity, privacy, headers). target is a URI string, {uri, route} or {aor}, and the identity arguments shape the new leg, both as for accept_refer (route is the route set the new leg's INVITE carries, as for dial)"),
+                verb("adopt_peer", "Finish an attended transfer a handset started with a REFER whose Replaces names its consultation call, on a channel whose REFER was accepted with accept_refer mode controller (args: from {call_actor_id, leg}). from is replaces.local as TransferRequested reported it: the handset's own dialog on the consultation call. siphon takes the other party of that call (the colleague), re-INVITEs it onto the media this channel's caller is anchored on and, once it answers, puts it in the handset's place on this call; the consultation call is left with the handset alone, which the application hangs up, and the handset is sent no BYE (it ends its own dialog after the final NOTIFY, and siphon BYEs it 32 s after that NOTIFY if it does not). Report the transfer with complete_refer once PeerReplaced arrives. The reply says the colleague's re-INVITE is on the wire (adoption offering, peer_sip_call_id); PeerReplaced (origin adopt, from {call_actor_id, channel}) says the move happened, ReplaceFailed (origin adopt) that nothing did. Refused invalid_state with details.token replaces-not-referrers (the named dialog is not the referrer's, RFC 3891 section 3), early-only, no-attended-transfer (no controller REFER with a Replaces is open here), not-the-replaced-dialog, not-answered, busy, media-refused or unanchored (this call's media is not anchored); not_found for a call that does not exist and forbidden for one another app owns"),
                 verb("bridge", "Join this channel to another the app owns, so the two parties hear each other; the reply says the media was re-pointed and the first re-INVITE is on the wire, ChannelBridged says the audio meets (args: with, on_peer_hangup)"),
                 verb("unbridge", "Break a bridge — both legs stay answered, owned and held; the reply says the hold offers went out, ChannelUnbridged on each leg says it is parted and safe to bridge again (args: reason)"),
                 verb("route", "Return control to siphon with a routing decision: un-park the call and dial the B-leg via LCR sequential failover (args: targets, strategy, headers, caller_contact_host, caller_contact_user). caller_contact_host and caller_contact_user are the host and user part of siphon's Contact toward the caller, as contact_host and contact_user are on answer. A target is a URI string or {uri, next_hop, headers, timeout, reroute_after_progress, route, contact_host, contact_user}; contact_host and contact_user are the host and user part siphon presents in its own Contact on the attempt, as for dial; route is the route set the attempt carries, topmost first, and the attempt goes to its topmost entry unless next_hop pins it. Refused invalid_state with reason dial_in_progress while a dial is still ringing for the call: cancel_dial first"),
@@ -239,7 +242,8 @@ impl ControlAdapter for SipControlAdapter {
                 // re-INVITE and whether the replaced leg was released all
                 // happen afterwards, so a controller that acts on the reply
                 // alone would tear down a call whose replacement is still
-                // ringing. Exactly one PeerReplaced / ReplaceFailed.
+                // ringing. Exactly one PeerReplaced / ReplaceFailed. An
+                // `adopt_peer` reports the same way, with origin "adopt".
                 "PeerReplaced".to_string(),
                 "ReplaceFailed".to_string(),
                 // The lifecycle of a `stream_start` with `mode: bridge`. A
@@ -329,7 +333,7 @@ const MODULE_VERB: &str = "originate";
 /// The guard reads these tables rather than a list of its own, and sends every
 /// verb in them through `apply`: a name here with no arm in [`apply_sip`], or an
 /// arm there with no name here, is answered `unsupported_verb` and fails it.
-const SIP_VERBS: [&str; 18] = [
+const SIP_VERBS: [&str; 19] = [
     "accept",
     "answer",
     "ring",
@@ -342,6 +346,7 @@ const SIP_VERBS: [&str; 18] = [
     "reject_refer",
     "complete_refer",
     "replace_peer",
+    "adopt_peer",
     "route",
     "dial",
     "cancel_dial",
@@ -445,6 +450,7 @@ fn apply_sip(command: AdapterCommand) -> ControlResult {
         "reject_refer" => reject_refer(&channel, &command.args),
         "complete_refer" => complete_refer(&channel, &command),
         "replace_peer" => replace_peer(&channel, &command.args),
+        "adopt_peer" => adopt_peer(&channel, &command),
         "route" => route_unless_dialling(&channel, &command),
         "dial" => dial(&channel, &command),
         "cancel_dial" => cancel_dial(&channel, &command),

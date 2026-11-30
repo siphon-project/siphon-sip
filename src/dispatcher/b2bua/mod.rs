@@ -12,6 +12,7 @@
 //! enforces that direction.
 
 mod ack;
+mod adopt_peer;
 mod adopt_replaced;
 mod adopt_resume;
 mod b_leg;
@@ -60,6 +61,7 @@ mod refer_answered;
 mod refer_controller;
 mod refer_outbound;
 mod refresh_answer;
+mod released_referrer;
 #[cfg(test)]
 pub(crate) use refresh_answer::on_marker_published;
 mod refresh_offer_relay;
@@ -85,6 +87,7 @@ mod update;
 mod update_media;
 
 pub use ack::*;
+pub use adopt_peer::*;
 pub use adopt_replaced::*;
 pub use adopt_resume::*;
 pub use b_leg::*;
@@ -136,6 +139,7 @@ pub use refresh_offer_relay::*;
 pub use reinvite_in::*;
 pub use reinvite_out::*;
 pub use reinvite_timeout::*;
+pub use released_referrer::*;
 pub use reliable::*;
 pub use reoffer_hook::*;
 pub use response::*;

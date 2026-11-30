@@ -90,6 +90,14 @@ pub fn handle_b2bua_update(inbound: InboundMessage, message: SipMessage, state: 
         return;
     }
 
+    // An offer that crosses a colleague being moved onto or off this call
+    // (`adopt_peer`) would renegotiate the media under it: glare (RFC 3311 §5.2).
+    if description_given(&message).is_some()
+        && refuse_during_peer_adoption(&inbound, &message, &call_id, state)
+    {
+        return;
+    }
+
     // Flow refresh (RFC 5626 / RFC 3261 §12.2.2): re-anchor the originating leg
     // on the arrival flow so later in-dialog requests reach the live connection.
     // Done before the snapshot so the clones carry it. Not while the leg's

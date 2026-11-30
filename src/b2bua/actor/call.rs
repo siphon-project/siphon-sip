@@ -136,9 +136,12 @@ pub struct ReplacesDialog {
 pub struct ReplacesMatch {
     /// Internal id of the call holding the named dialog.
     pub call_id: String,
-    /// True when the named dialog is that call's A-leg; false for its winning
-    /// B-leg. Determines which party survives the takeover — the *other* one.
+    /// True when the named dialog is that call's A-leg; false for one of its
+    /// B-legs. Determines which party survives the takeover, the *other* one.
     pub on_a_leg: bool,
+    /// The matched leg's id ([`LegId`]), the id a `dial` branch names its B-leg
+    /// by, so a caller can tell the winner from a fork loser.
+    pub leg_id: String,
 }
 /// Per-call supervisor managing A-leg + B-leg(s).
 ///
@@ -269,6 +272,8 @@ pub struct CallActor {
     /// A takeover of this call waiting on its survivor's answer to the
     /// newcomer's offer (see [`DeferredTakeover`]).
     pub deferred_takeover: Option<Box<DeferredTakeover>>,
+    /// The peer adoption this call is a party to (`adopt_peer`), if any.
+    pub peer_adoption: Option<PeerAdoptionClaim>,
     /// The dialled legs' best final failure so far (RFC 3261 §16.7 step 6), as
     /// sent: `call.failure_response` in `@b2bua.on_failure`. Taken when the
     /// failure is concluded, so a call routed again starts without one.
@@ -589,6 +594,7 @@ impl CallActor {
             transfer: None,
             pending_replaces: None,
             deferred_takeover: None,
+            peer_adoption: None,
             failure_response: None,
             refer_subscriptions: Vec::new(),
             outbound_credentials: None,

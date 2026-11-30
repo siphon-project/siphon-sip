@@ -90,6 +90,27 @@ pub enum SipVerb {
     /// The reply says the INVITE is on the wire; the outcome arrives as
     /// [`SipEvent::PeerReplaced`] / [`SipEvent::ReplaceFailed`].
     ReplacePeer,
+    /// Finish an attended transfer a handset started with a REFER whose
+    /// `Replaces` names its consultation call, on a channel whose REFER was
+    /// accepted with [`SipVerb::AcceptRefer`] in mode `controller`.
+    ///
+    /// `from` is the `replaces.local` of `TransferRequested`: the handset's own
+    /// dialog on the consultation call. The server takes the *other* party of
+    /// that call (the colleague), re-INVITEs it onto the media this channel's
+    /// caller is anchored on and, once it answers, puts it in the handset's
+    /// place here. The consultation call is left with the handset alone, which
+    /// the application hangs up; the handset is sent no BYE (it ends its own
+    /// dialog after the final NOTIFY, and the server BYEs it 32 s after that
+    /// NOTIFY if it does not). The reply says the colleague's re-INVITE is on
+    /// the wire; the outcome arrives as [`SipEvent::PeerReplaced`] (`origin`
+    /// `"adopt"`) or [`SipEvent::ReplaceFailed`], and the application then
+    /// reports with [`SipVerb::CompleteRefer`].
+    ///
+    /// Refused `invalid_state` with `details.token` `replaces-not-referrers`,
+    /// `early-only`, `no-attended-transfer`, `not-the-replaced-dialog`,
+    /// `not-answered`, `busy`, `media-refused` or `unanchored`; `not_found` and
+    /// `forbidden` for a call that is not there or another app's.
+    AdoptPeer,
     /// Un-park the call and dial the B-leg via LCR sequential failover.
     Route,
     /// Ring one or more targets as B-legs while the caller stays **unanswered**
@@ -169,6 +190,7 @@ impl SipVerb {
             SipVerb::Bridge => "bridge",
             SipVerb::Unbridge => "unbridge",
             SipVerb::ReplacePeer => "replace_peer",
+            SipVerb::AdoptPeer => "adopt_peer",
             SipVerb::Route => "route",
             SipVerb::Dial => "dial",
             SipVerb::CancelDial => "cancel_dial",
@@ -525,6 +547,30 @@ pub struct HostedDialog {
     /// named one is replaced. `None` when it is not a bridge.
     #[serde(default)]
     pub bridged_with: Option<String>,
+    /// The party that stays when the named dialog is replaced, on any hosted
+    /// dialog and not only a bridged one: the other leg of the call, or the
+    /// bridge peer's caller. `None` for a dialog nobody is connected to (a
+    /// fork loser) and from a server that predates it.
+    #[serde(default)]
+    pub peer: Option<HostedPeer>,
+}
+
+/// The party on the other end of a [`HostedDialog`]: a leg of the hosted call,
+/// or of the call it is bridged with. [`SipVerb::AdoptPeer`] moves it onto
+/// another call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostedPeer {
+    /// `"a"` or `"b"`: which leg of its call the party is.
+    pub leg: String,
+    /// The SIP `Call-ID` of its dialog.
+    pub sip_call_id: String,
+    /// Its leg id, the one a `dial` branch (`DialBranch.leg_id`) names it by.
+    pub leg_id: String,
+    /// The channel controlling it, when it has one: `None` for a leg a
+    /// connecting `dial` rang. Equal to [`HostedDialog::bridged_with`] when the
+    /// call is bridged.
+    #[serde(default)]
+    pub channel: Option<String>,
 }
 
 /// The `payload` of a [`SipEvent::TransferRequested`] event: an inbound REFER on
@@ -1127,9 +1173,27 @@ pub struct PeerReplacedPayload {
     #[serde(default)]
     pub replaced_leg_released: bool,
     /// `"refer"` when a remote party asked for this (an inbound REFER siphon
-    /// terminated), `"siphon"` when a script or a controller decided.
+    /// terminated), `"siphon"` when a script or a controller decided, and
+    /// `"adopt"` when [`SipVerb::AdoptPeer`] moved a party over from another
+    /// call (`replaced_leg_released` is `false` then: the referrer's dialog is
+    /// parked until it BYEs it itself).
     #[serde(default)]
     pub origin: String,
+    /// For `origin` `"adopt"`: the call the party came from, and its channel
+    /// once it has one. `None` for every other origin.
+    #[serde(default)]
+    pub from: Option<AdoptedFrom>,
+}
+
+/// Where the party of a `PeerReplaced` with `origin` `"adopt"` came from: the
+/// consultation call, which the application now hangs up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdoptedFrom {
+    /// The consultation call.
+    pub call_actor_id: String,
+    /// The channel controlling it, when one does.
+    #[serde(default)]
+    pub channel: Option<String>,
 }
 
 /// The `payload` of a [`SipEvent::ReplaceFailed`] event: a leg replacement did
@@ -1148,7 +1212,7 @@ pub struct ReplaceFailedPayload {
     /// Whether the original call survives.
     #[serde(default)]
     pub call_kept: bool,
-    /// `"refer"` or `"siphon"`, as on [`PeerReplacedPayload`].
+    /// `"refer"`, `"siphon"` or `"adopt"`, as on [`PeerReplacedPayload`].
     #[serde(default)]
     pub origin: String,
 }
@@ -1393,6 +1457,7 @@ mod tests {
         assert_eq!(SipVerb::Bridge.as_str(), "bridge");
         assert_eq!(SipVerb::Unbridge.to_string(), "unbridge");
         assert_eq!(SipVerb::ReplacePeer.as_str(), "replace_peer");
+        assert_eq!(SipVerb::AdoptPeer.as_str(), "adopt_peer");
         assert_eq!(SipVerb::Play.as_str(), "play");
         assert_eq!(SipVerb::Stop.as_str(), "stop");
         assert_eq!(SipVerb::Dtmf.as_str(), "dtmf");
@@ -1622,7 +1687,9 @@ mod tests {
             "replaces": {
                 "call_id": "abc", "from_tag": "ft", "to_tag": "tt", "early_only": false,
                 "local": { "call_actor_id": "call-2", "channel": "ch2", "leg": "a",
-                           "bridged_with": "ch3" }
+                           "bridged_with": "ch3",
+                           "peer": { "leg": "b", "sip_call_id": "peer-cid",
+                                     "leg_id": "leg-9", "channel": null } }
             }
         });
         let hosted: TransferRequestedPayload = serde_json::from_value(hosted).unwrap();
@@ -1634,7 +1701,19 @@ mod tests {
         assert_eq!(local.channel.as_deref(), Some("ch2"));
         assert_eq!(local.leg, "a");
         assert_eq!(local.bridged_with.as_deref(), Some("ch3"));
+        let peer = local.peer.expect("the surviving party");
+        assert_eq!(peer.leg, "b");
+        assert_eq!(peer.sip_call_id, "peer-cid");
+        assert_eq!(peer.leg_id, "leg-9");
+        assert_eq!(peer.channel, None, "a dialled leg has no channel");
         assert_eq!(parsed.from_tag.as_deref(), Some("referrer-tag"));
+
+        // An older server names no peer, and a fork loser has none.
+        let older = serde_json::json!({
+            "call_actor_id": "call-2", "leg": "a", "bridged_with": null
+        });
+        let older: HostedDialog = serde_json::from_value(older).unwrap();
+        assert!(older.peer.is_none());
     }
 
     #[test]
@@ -2103,6 +2182,20 @@ mod tests {
         .expect("ReplaceFailed payload");
         assert_eq!(failed.status, 486);
         assert!(failed.call_kept);
+
+        // An adoption names the call the party came from.
+        let adopted: PeerReplacedPayload = serde_json::from_value(serde_json::json!({
+            "target_sip_call_id": "colleague@host",
+            "replaced_leg_released": false,
+            "origin": "adopt",
+            "from": { "call_actor_id": "call-9", "channel": "y" },
+        }))
+        .expect("PeerReplaced adopt payload");
+        assert_eq!(adopted.origin, "adopt");
+        let from = adopted.from.expect("where it came from");
+        assert_eq!(from.call_actor_id, "call-9");
+        assert_eq!(from.channel.as_deref(), Some("y"));
+        assert!(replaced.from.is_none(), "no `from` unless it was adopted");
 
         // Every field defaults, so an older siphon that omits one does not make
         // the whole event unreadable to a newer client.

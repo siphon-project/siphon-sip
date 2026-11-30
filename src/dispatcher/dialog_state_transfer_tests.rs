@@ -1162,6 +1162,18 @@ async fn an_attended_refer_names_the_hosted_dialog_it_replaces() {
     assert_eq!(local["channel"], "channel-9100");
     assert_eq!(local["leg"], "b");
     assert!(local["bridged_with"].is_null(), "this call is not a bridge");
+    // The party that stays on the callee's dialog is the caller, whose leg is
+    // the call's channel.
+    let a_leg = state
+        .call_actors
+        .get_call(&internal_call_id)
+        .expect("the call")
+        .a_leg
+        .clone();
+    assert_eq!(local["peer"]["leg"], "a");
+    assert_eq!(local["peer"]["sip_call_id"], call.a_call_id);
+    assert_eq!(local["peer"]["leg_id"], a_leg.id.to_string());
+    assert_eq!(local["peer"]["channel"], "channel-9100");
     assert!(take_held_refer(state, &call.a_call_id).is_some());
 
     // A dialog this node does not host.
@@ -1191,6 +1203,226 @@ async fn an_attended_refer_names_the_hosted_dialog_it_replaces() {
     assert_eq!(replaces["early_only"], true);
     assert!(replaces["local"].is_null());
     assert!(take_held_refer(state, &call.a_call_id).is_some());
+}
+
+/// Hold a REFER whose `Replaces` names `call_id` with the tags given, and
+/// return the `replaces.local` the controller is told.
+async fn replaces_local_for(
+    call: &Established,
+    bus: &crate::control::ControlBus,
+    connection: &crate::control::ConnHandle,
+    named: (&str, &str, &str),
+    cseq: u32,
+) -> serde_json::Value {
+    let internal_call_id = call.call_id();
+    let referrer = Referrer {
+        call_id: &internal_call_id,
+        from_a_leg: true,
+        from_tag: Some("a-tag"),
+    };
+    let (raw, message) = in_dialog(
+        "REFER",
+        call.a.1,
+        &format!("<{}>;tag=a-tag", call.a.0),
+        &header(&call.answer_to_a, "To"),
+        &call.a_call_id,
+        cseq,
+        &format!("Refer-To: <{}>\r\n", call.c_uri()),
+    );
+    let refer_to = crate::sip::headers::refer::ReferTo {
+        uri: call.c_uri(),
+        replaces: Some(crate::sip::headers::refer::Replaces {
+            call_id: named.0.to_string(),
+            from_tag: named.1.to_string(),
+            to_tag: named.2.to_string(),
+            early_only: false,
+        }),
+    };
+    assert!(hold_controlled_refer(
+        bus,
+        inbound(call.a.1, &raw),
+        message,
+        &refer_to,
+        &referrer,
+        &call.dispatcher.state
+    )
+    .is_none());
+    let events = queued(connection).await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    let local = events[0].payload["replaces"]["local"].clone();
+    assert!(take_held_refer(&call.dispatcher.state, &call.a_call_id).is_some());
+    local
+}
+
+/// The everyday attended transfer: the handset is the caller of a call whose
+/// only B-leg is the colleague a connecting `dial` rang, a leg with no channel
+/// of its own. A `Replaces` naming the handset's dialog says who is on the
+/// other end, though that party is no channel.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attended_refer_names_the_dialled_peer_of_a_connecting_dial() {
+    let call = establish(9110, "controller");
+    let internal_call_id = call.call_id();
+    let (bus, connection) = control_plane("transfer-9110");
+    bus.register_channel(
+        "channel-9110",
+        &connection,
+        &internal_call_id,
+        &call.a_call_id,
+        "hangup",
+        std::collections::HashMap::new(),
+    );
+    let b_leg = call
+        .dispatcher
+        .state
+        .call_actors
+        .get_call(&internal_call_id)
+        .and_then(|actor| actor.winning_b_leg().cloned())
+        .expect("the winning B-leg");
+    let local = replaces_local_for(
+        &call,
+        &bus,
+        &connection,
+        (
+            &call.a_call_id,
+            "a-tag",
+            &tag_of(&header(&call.answer_to_a, "To")),
+        ),
+        2,
+    )
+    .await;
+    assert_eq!(local["call_actor_id"], internal_call_id);
+    assert_eq!(local["leg"], "a");
+    assert_eq!(local["peer"]["leg"], "b");
+    assert_eq!(local["peer"]["sip_call_id"], b_leg.dialog.call_id);
+    assert_eq!(local["peer"]["leg_id"], b_leg.id.to_string());
+    assert!(
+        local["peer"]["channel"].is_null(),
+        "a dialled leg has no channel"
+    );
+    assert!(local["bridged_with"].is_null());
+}
+
+/// A bridged call's surviving party is the bridge peer's caller, which is the
+/// channel `bridged_with` already names.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bridged_dialogs_peer_is_the_bridged_channel() {
+    let call = establish(9120, "controller");
+    let state = &call.dispatcher.state;
+    let internal_call_id = call.call_id();
+    let (bus, connection) = control_plane("transfer-9120");
+    bus.register_channel(
+        "channel-9120",
+        &connection,
+        &internal_call_id,
+        &call.a_call_id,
+        "hangup",
+        std::collections::HashMap::new(),
+    );
+    let peer_leg = crate::b2bua::actor::Leg::new_a_leg(
+        "bridged-peer@192.0.2.77".to_string(),
+        "peer-tag".to_string(),
+        "z9hG4bK-peer".to_string(),
+        crate::b2bua::actor::TransportInfo {
+            remote_addr: "192.0.2.77:5060".parse().expect("an address"),
+            connection_id: Default::default(),
+            transport: crate::transport::Transport::Udp,
+            local_addr: None,
+        },
+    );
+    let peer_leg_id = peer_leg.id.to_string();
+    let peer_internal = state.call_actors.create_call(peer_leg);
+    bus.register_channel(
+        "channel-peer",
+        &connection,
+        &peer_internal,
+        "bridged-peer@192.0.2.77",
+        "hangup",
+        std::collections::HashMap::new(),
+    );
+    let context =
+        |peer_call_id: &str, peer_sip_call_id: &str| crate::b2bua::bridge::BridgeContext {
+            peer_call_id: peer_call_id.to_string(),
+            peer_sip_call_id: peer_sip_call_id.to_string(),
+            role: crate::b2bua::bridge::BridgeRole::Anchor,
+            stage: crate::b2bua::bridge::BridgeStage::Bridged,
+            on_peer_hangup: crate::b2bua::bridge::PeerHangupPolicy::default(),
+            media_call_id: None,
+            media_from_tag: None,
+            media_profile: None,
+            media_peer_profile: None,
+            media_anchor_ingress: None,
+            media_peer_ingress: None,
+            media_pending_adoption: false,
+            last_local_offer: Vec::new(),
+            release_reason: None,
+        };
+    state.call_actors.set_bridge(
+        &internal_call_id,
+        context(&peer_internal, "bridged-peer@192.0.2.77"),
+    );
+    state
+        .call_actors
+        .set_bridge(&peer_internal, context(&internal_call_id, &call.a_call_id));
+    let local = replaces_local_for(
+        &call,
+        &bus,
+        &connection,
+        (
+            &call.a_call_id,
+            "a-tag",
+            &tag_of(&header(&call.answer_to_a, "To")),
+        ),
+        2,
+    )
+    .await;
+    assert_eq!(local["bridged_with"], "channel-peer");
+    assert_eq!(local["peer"]["channel"], local["bridged_with"]);
+    assert_eq!(local["peer"]["leg"], "a");
+    assert_eq!(local["peer"]["sip_call_id"], "bridged-peer@192.0.2.77");
+    assert_eq!(local["peer"]["leg_id"], peer_leg_id);
+}
+
+/// A dialog that is a fork loser has no surviving party: nobody was ever
+/// connected to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_losers_dialog_reports_no_peer() {
+    let call = establish(9130, "controller");
+    let state = &call.dispatcher.state;
+    let internal_call_id = call.call_id();
+    let (bus, connection) = control_plane("transfer-9130");
+    bus.register_channel(
+        "channel-9130",
+        &connection,
+        &internal_call_id,
+        &call.a_call_id,
+        "hangup",
+        std::collections::HashMap::new(),
+    );
+    let mut loser = crate::b2bua::actor::Leg::new_b_leg(
+        "fork-loser@192.0.2.78".to_string(),
+        "loser-local".to_string(),
+        "sip:loser@192.0.2.78".to_string(),
+        "z9hG4bK-loser".to_string(),
+        crate::b2bua::actor::TransportInfo {
+            remote_addr: "192.0.2.78:5060".parse().expect("an address"),
+            connection_id: Default::default(),
+            transport: crate::transport::Transport::Udp,
+            local_addr: None,
+        },
+    );
+    loser.dialog.remote_tag = Some("loser-remote".to_string());
+    assert!(state.call_actors.add_b_leg(&internal_call_id, loser));
+    let local = replaces_local_for(
+        &call,
+        &bus,
+        &connection,
+        ("fork-loser@192.0.2.78", "loser-remote", "loser-local"),
+        2,
+    )
+    .await;
+    assert_eq!(local["call_actor_id"], internal_call_id);
+    assert_eq!(local["leg"], "b");
+    assert!(local["peer"].is_null(), "{local}");
 }
 
 /// A call whose INVITE carried a `Replaces` naming a hosted dialog tells the

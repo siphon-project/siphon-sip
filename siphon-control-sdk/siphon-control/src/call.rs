@@ -771,6 +771,64 @@ impl Call {
         })
     }
 
+    /// Finish an attended transfer: move the party on the other end of the
+    /// consultation call `from_dialog` names onto this call, in the place of
+    /// the referrer.
+    ///
+    /// For a REFER whose `Replaces` named a call the server hosts, accepted
+    /// with `accept_refer_controller()`. `from_dialog` is the `replaces["local"]`
+    /// dict of the `TransferRequested` event (only its `call_actor_id` and
+    /// `leg` are used): the referrer's own dialog on the consultation call.
+    /// The server re-INVITEs the *other* party of that call (the colleague)
+    /// onto this call's media and, once it answers, puts it where the referrer
+    /// was. The reply says the re-INVITE is on the wire (`adoption`:
+    /// `"offering"`, `peer_sip_call_id`); the outcome arrives as `PeerReplaced`
+    /// (`origin == "adopt"`) or `ReplaceFailed`. Then report with
+    /// `complete_refer()` and hang up the consultation call; the referrer's
+    /// dialog on this call is not hung up for you (it BYEs it itself after the
+    /// final NOTIFY, and the server BYEs it 32 s after that if it does not).
+    ///
+    /// Raises `ControlError` with `code == "invalid_state"` and
+    /// `details["token"]` one of `replaces-not-referrers`, `early-only`,
+    /// `no-attended-transfer`, `not-the-replaced-dialog`, `not-answered`,
+    /// `busy`, `media-refused` or `unanchored`; `"not_found"` for a call that is
+    /// not there and `"forbidden"` for another app's. `ValueError` when
+    /// `from_dialog` lacks a `call_actor_id` string or a `leg` of `"a"`/`"b"`.
+    fn adopt_peer<'py>(
+        &self,
+        py: Python<'py>,
+        from_dialog: Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let field = |name: &str| -> PyResult<String> {
+            from_dialog
+                .get_item(name)
+                .and_then(|value| value.extract::<String>())
+                .map_err(|_| {
+                    pyo3::exceptions::PyValueError::new_err(format!(
+                        "adopt_peer from_dialog needs a str `{name}`, as replaces[\"local\"] has"
+                    ))
+                })
+        };
+        let hosted = siphon_control_proto::sip::HostedDialog {
+            call_actor_id: field("call_actor_id")?,
+            channel: None,
+            leg: field("leg")?,
+            bridged_with: None,
+            peer: None,
+        };
+        if hosted.leg != "a" && hosted.leg != "b" {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "adopt_peer from_dialog `leg` must be \"a\" or \"b\"",
+            ));
+        }
+        let call = self.inner.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            let value = call.adopt_peer(&hosted).await.map_err(to_pyerr)?;
+            attach_if_running(|py| json_to_py(py, &value))
+                .unwrap_or_else(|| Err(interpreter_gone()))
+        })
+    }
+
     /// Un-park this controlled call and dial the B-leg via siphon's LCR
     /// sequential-failover engine, returning control to siphon.
     ///

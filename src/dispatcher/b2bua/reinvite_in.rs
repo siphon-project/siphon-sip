@@ -79,6 +79,12 @@ pub fn handle_b2bua_reinvite(
         return;
     }
 
+    // A colleague is being moved onto or off this call (`adopt_peer`): its
+    // media is being re-pointed, and a re-INVITE crossing that is glare.
+    if refuse_during_peer_adoption(&inbound, &message, &call_id, state) {
+        return;
+    }
+
     // An offer of the caller's own refresh is still outstanding: nothing else
     // from the caller is an exchange until its answer has been applied.
     if from_a_leg

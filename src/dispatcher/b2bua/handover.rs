@@ -557,12 +557,26 @@ pub fn pending_replaces_payload(
         .call_actors
         .get_call(call_id)
         .and_then(|call| call.pending_replaces.clone())?;
+    // The named leg is the A-leg or the winner: a takeover only ever names the
+    // dialog a call is carried on.
+    let leg_id = state
+        .call_actors
+        .get_call(&pending.replaced_call_id)
+        .and_then(|replaced| {
+            if pending.replaced_on_a_leg {
+                Some(replaced.a_leg.id.to_string())
+            } else {
+                replaced.winning_b_leg().map(|leg| leg.id.to_string())
+            }
+        })
+        .unwrap_or_default();
     let mut hosted = hosted_dialog(
         bus,
         state,
         &crate::b2bua::actor::ReplacesMatch {
             call_id: pending.replaced_call_id,
             on_a_leg: pending.replaced_on_a_leg,
+            leg_id,
         },
     );
     if let Some(fields) = hosted.as_object_mut() {

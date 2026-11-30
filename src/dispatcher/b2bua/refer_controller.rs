@@ -27,8 +27,18 @@ pub const CONTROLLER_REFER_MAX_SECS: u32 = 180;
 
 /// A REFER subscription whose outcome the application reports.
 pub struct ControllerRefer {
-    /// Whether the referrer is the call's A-leg: the dialog the NOTIFYs go on.
+    /// Whether the referrer was the call's A-leg when the REFER was accepted.
+    /// Where the referrer's dialog sits on the call can change under the
+    /// subscription ([`adopt_peer`](crate::control) moves a party into a
+    /// slot), so the NOTIFYs go to the dialog named below, not to this slot.
     pub referrer_on_a_leg: bool,
+    /// The referrer's leg id: the dialog the NOTIFYs go on, found by this
+    /// wherever it sits on the call, or among the released referrers.
+    pub referrer_leg_id: String,
+    /// The SIP Call-ID of that dialog, which finds it once it has left the call.
+    pub referrer_sip_call_id: String,
+    /// The dialog the REFER's `Replaces` named, when it carried one.
+    pub replaces: Option<crate::sip::headers::refer::Replaces>,
     /// The subscription's `id`: the REFER's CSeq number (RFC 3515 §2.4.6).
     pub event_id: u32,
     /// When the sweep ends the subscription for an application that has not.
@@ -68,16 +78,32 @@ impl ControllerReferStore {
         }
     }
 
-    /// The referrer's leg and subscription `id` of the call's open
+    /// The referrer's leg id and subscription `id` of the call's open
     /// subscription, if it has one. Asked for every REFER on a controlled
     /// call, so it stays cheap when nothing is open — the steady state.
-    pub fn open_for(&self, call_id: &str) -> Option<(bool, u32)> {
+    pub fn open_for(&self, call_id: &str) -> Option<(String, u32)> {
         if self.entries.is_empty() {
             return None;
         }
         self.entries
             .get(call_id)
-            .map(|record| (record.referrer_on_a_leg, record.event_id))
+            .map(|record| (record.referrer_leg_id.clone(), record.event_id))
+    }
+
+    /// The `Replaces` the call's open subscription's REFER carried, if it
+    /// carried one: what `adopt_peer` checks the consultation call against.
+    pub fn replaces_of(&self, call_id: &str) -> Option<crate::sip::headers::refer::Replaces> {
+        if self.entries.is_empty() {
+            return None;
+        }
+        self.entries
+            .get(call_id)
+            .and_then(|record| record.replaces.clone())
+    }
+
+    /// The referrer's leg id of the call's open subscription, when it has one.
+    pub fn referrer_leg_id(&self, call_id: &str) -> Option<String> {
+        self.open_for(call_id).map(|(leg_id, _)| leg_id)
     }
 
     /// Remove + return the call's subscription (the `complete_refer` path).
@@ -85,16 +111,31 @@ impl ControllerReferStore {
         self.entries.remove(call_id).map(|(_, record)| record)
     }
 
-    /// Remove + return the call's subscription when its referrer is the given
-    /// leg (the BYE path). Asked for every BYE, so it stays cheap when nothing
-    /// is open.
-    pub fn take_for_leg(&self, call_id: &str, on_a_leg: bool) -> Option<ControllerRefer> {
+    /// Remove + return the call's subscription when its referrer is the leg
+    /// `leg_id` (the BYE path). Asked for every BYE, so it stays cheap when
+    /// nothing is open.
+    pub fn take_for_leg(&self, call_id: &str, leg_id: &str) -> Option<ControllerRefer> {
         if self.entries.is_empty() {
             return None;
         }
         self.entries
-            .remove_if(call_id, |_, record| record.referrer_on_a_leg == on_a_leg)
+            .remove_if(call_id, |_, record| record.referrer_leg_id == leg_id)
             .map(|(_, record)| record)
+    }
+
+    /// Remove + return the open subscription of whichever call it is on whose
+    /// referrer's dialog has the SIP Call-ID `sip_call_id`: the BYE of a
+    /// released referrer, which is on no call any more.
+    pub fn take_for_dialog(&self, sip_call_id: &str) -> Option<(String, ControllerRefer)> {
+        if self.entries.is_empty() {
+            return None;
+        }
+        let call_id = self
+            .entries
+            .iter()
+            .find(|entry| entry.value().referrer_sip_call_id == sip_call_id)
+            .map(|entry| entry.key().clone())?;
+        self.entries.remove(&call_id)
     }
 
     /// Drain every subscription whose deadline has passed, with its call.
@@ -269,12 +310,30 @@ fn open_reported_refer(
         .unwrap_or(CONTROLLER_REFER_DEFAULT_SECS)
         .clamp(1, CONTROLLER_REFER_MAX_SECS);
     let event_id = refer_subscription_id(&pending.message);
+    // The dialog the subscription belongs to is named by identity, not by the
+    // slot it is in: the slot can change under it.
+    let Some((referrer_leg_id, referrer_sip_call_id)) =
+        state.call_actors.leg_identity(call_id, referrer_on_a_leg)
+    else {
+        warn!(call_id = %call_id, "B2BUA REFER: the referrer's leg left the call as its transfer was accepted, 481");
+        b2bua_refer_send_final(
+            &pending.inbound,
+            &pending.message,
+            481,
+            "Call/Transaction Does Not Exist",
+            state,
+        );
+        return Err(ControllerReferRefusal::ReferrerGone);
+    };
     // Recorded before the 202 goes out: the referrer may send another REFER
     // the moment it has it, and that one has to find this one open.
     let opened = state.controller_refers.insert(
         call_id,
         ControllerRefer {
             referrer_on_a_leg,
+            referrer_leg_id,
+            referrer_sip_call_id,
+            replaces: pending.refer_to.replaces.clone(),
             event_id,
             deadline: std::time::Instant::now() + std::time::Duration::from_secs(expires.into()),
         },
@@ -354,14 +413,8 @@ pub fn b2bua_complete_refer_with_state(
         .take(&call_id)
         .ok_or(ControllerReferRefusal::NoTransferPending)?;
     let reason = reason.map_or_else(|| default_report_reason(code), str::to_string);
-    let Some(notify) = build_refer_final_notify(
-        &call_id,
-        record.referrer_on_a_leg,
-        record.event_id,
-        code,
-        &reason,
-        state,
-    ) else {
+    let Some(notify) = build_controller_refer_notify(&call_id, &record, code, &reason, state)
+    else {
         warn!(
             call_id = %call_id,
             code,
@@ -376,6 +429,12 @@ pub fn b2bua_complete_refer_with_state(
         notify.connection_id,
         notify.local_addr,
         state,
+    );
+    // A referrer parked off its call BYEs itself once it has the final NOTIFY;
+    // one that does not is sent a BYE when the wait ends.
+    state.released_referrers.arm_backstop(
+        &record.referrer_sip_call_id,
+        std::time::Instant::now() + RELEASED_REFERRER_BYE_WAIT,
     );
     info!(
         call_id = %call_id,
@@ -419,14 +478,13 @@ pub fn expire_controller_refers(bus: Option<&crate::control::ControlBus>, state:
             debug!(call_id = %call_id, "control plane: a transfer awaiting its report outlived its call — dropped");
             continue;
         };
-        let notify = build_refer_final_notify(
-            &call_id,
-            record.referrer_on_a_leg,
-            record.event_id,
-            code,
-            reason,
-            state,
-        );
+        let notify = build_controller_refer_notify(&call_id, &record, code, reason, state);
+        if notify.is_some() {
+            state.released_referrers.arm_backstop(
+                &record.referrer_sip_call_id,
+                std::time::Instant::now() + RELEASED_REFERRER_BYE_WAIT,
+            );
+        }
         // What the referrer was told, or `None` when its leg has left a call
         // that goes on: the application is owed the news either way.
         let reported = notify.is_some().then_some(code);
@@ -456,14 +514,38 @@ pub fn expire_controller_refers(bus: Option<&crate::control::ControlBus>, state:
     }
 }
 
+/// The final NOTIFY of a controller transfer, on the referrer's own dialog:
+/// found by its leg id on the call, wherever it sits now, or among the
+/// released referrers once it has left the call. `None` when it is neither.
+pub fn build_controller_refer_notify(
+    call_id: &str,
+    record: &ControllerRefer,
+    code: u16,
+    reason: &str,
+    state: &DispatcherState,
+) -> Option<ReferNotify> {
+    let (leg, cseq) = state
+        .call_actors
+        .reserve_cseq_for_leg_id(call_id, &record.referrer_leg_id)
+        .or_else(|| {
+            state
+                .released_referrers
+                .reserve_cseq(&record.referrer_sip_call_id)
+        })?;
+    build_refer_final_notify_for_leg(&leg, cseq, record.event_id, code, reason, state)
+}
+
 /// The party on one leg of a call hung up: if it was the referrer of a
 /// subscription awaiting its application's report, the subscription went with
 /// its dialog. Nothing is sent — a NOTIFY would arrive in a dialog that is
 /// over.
 pub fn controller_refer_referrer_left(state: &DispatcherState, call_id: &str, from_a_leg: bool) {
+    let Some((leg_id, _)) = state.call_actors.leg_identity(call_id, from_a_leg) else {
+        return;
+    };
     if state
         .controller_refers
-        .take_for_leg(call_id, from_a_leg)
+        .take_for_leg(call_id, &leg_id)
         .is_some()
     {
         debug!(
@@ -487,11 +569,15 @@ pub fn answer_refer_during_controller_transfer(
     referrer: &Referrer<'_>,
     state: &DispatcherState,
 ) -> bool {
-    let Some((referrer_on_a_leg, event_id)) = state.controller_refers.open_for(referrer.call_id)
+    let Some((referrer_leg_id, event_id)) = state.controller_refers.open_for(referrer.call_id)
     else {
         return false;
     };
-    if referrer_on_a_leg == referrer.from_a_leg && event_id == refer_subscription_id(message) {
+    let from_referrer = state
+        .call_actors
+        .leg_identity(referrer.call_id, referrer.from_a_leg)
+        .is_some_and(|(leg_id, _)| leg_id == referrer_leg_id);
+    if from_referrer && event_id == refer_subscription_id(message) {
         debug!(call_id = %referrer.call_id, "B2BUA REFER: retransmit of a REFER its controller is carrying out — 202 again");
         let leg = state
             .call_actors

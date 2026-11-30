@@ -29,11 +29,13 @@ pub use failure::FailureConclusion;
 mod final_answer;
 mod fork;
 mod local_offer;
+mod peer_adoption;
+#[cfg(test)]
+pub(crate) use peer_adoption::move_race;
 mod replacement;
 mod reserved_id;
 mod route_progress;
 mod session_timer;
-
 pub use dial_branch::SettledDialBranches;
 
 /// How long a torn-down call's SIP Call-IDs stay answerable with 481.
@@ -299,7 +301,8 @@ impl CallActorStore {
     /// our perspective); `to_tag` is *our* tag for that dialog.
     /// Reports which leg matched as well as which call, because the party that
     /// survives a takeover is the *peer* of the named dialog and the caller
-    /// cannot work that out from the call id alone.
+    /// cannot work that out from the call id alone. Any B-leg matches, not only
+    /// the winner: a fork loser's dialog is one a `Replaces` can name too.
     pub fn find_call_by_replaces_dialog(
         &self,
         call_id: &str,
@@ -317,12 +320,14 @@ impl CallActorStore {
                 return Some(ReplacesMatch {
                     call_id: entry.key().clone(),
                     on_a_leg: true,
+                    leg_id: call.a_leg.id.to_string(),
                 });
             }
-            if call.b_legs.iter().any(leg_matches) {
+            if let Some(leg) = call.b_legs.iter().find(|leg| leg_matches(leg)) {
                 return Some(ReplacesMatch {
                     call_id: entry.key().clone(),
                     on_a_leg: false,
+                    leg_id: leg.id.to_string(),
                 });
             }
         }
@@ -668,30 +673,6 @@ impl CallActorStore {
                 call.auth_retry_count
             }
             None => 0,
-        }
-    }
-
-    /// Set the `pending_reinvite` flag on the A-leg or the winning B-leg.
-    ///
-    /// Returns the previous value so callers can implement the RFC 3261
-    /// §14.1 glare check in one step: take-and-check if there was already
-    /// a pending re-INVITE toward this leg.
-    pub fn set_pending_reinvite(&self, call_id: &str, on_a_leg: bool, pending: bool) -> bool {
-        let Some(mut call) = self.calls.get_mut(call_id) else {
-            return false;
-        };
-        let leg = if on_a_leg {
-            Some(&mut call.a_leg)
-        } else {
-            call.winner.and_then(|idx| call.b_legs.get_mut(idx))
-        };
-        match leg {
-            Some(leg) => {
-                let previous = leg.pending_reinvite;
-                leg.pending_reinvite = pending;
-                previous
-            }
-            None => false,
         }
     }
 

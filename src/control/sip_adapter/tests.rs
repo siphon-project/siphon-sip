@@ -4141,3 +4141,43 @@ fn a_caller_contact_user_the_caller_already_holds_otherwise_is_invalid_state() {
         assert_eq!(details["argument"], "contact_user");
     }
 }
+
+/// `adopt_peer` names the dialog whose other party is to move by the
+/// `{call_actor_id, leg}` pair `TransferRequested` reported, and refuses
+/// anything else before it touches a call.
+#[test]
+fn adopt_peer_requires_from_with_call_actor_id_and_leg() {
+    let refused = |args: serde_json::Value| {
+        let result = sip_command("adopt_peer", args);
+        assert_eq!(
+            error_code(&result),
+            Some(ControlErrorCode::BadRequest),
+            "{result:?}"
+        );
+    };
+    refused(serde_json::json!({}));
+    refused(serde_json::json!({ "from": "other-call" }));
+    refused(serde_json::json!({ "from": {} }));
+    refused(serde_json::json!({ "from": { "leg": "a" } }));
+    refused(serde_json::json!({ "from": { "call_actor_id": "", "leg": "a" } }));
+    refused(serde_json::json!({ "from": { "call_actor_id": 7, "leg": "a" } }));
+    refused(serde_json::json!({ "from": { "call_actor_id": "other-call" } }));
+    refused(serde_json::json!({ "from": { "call_actor_id": "other-call", "leg": "c" } }));
+    refused(serde_json::json!({ "from": { "call_actor_id": "other-call", "leg": 1 } }));
+    // The target's own call is not another call.
+    refused(serde_json::json!({ "from": { "call_actor_id": "call-uuid", "leg": "a" } }));
+
+    // A well-formed request reaches the dispatcher, which a unit test has none
+    // of: refused for that, not as malformed.
+    for leg in ["a", "b"] {
+        let result = sip_command(
+            "adopt_peer",
+            serde_json::json!({ "from": { "call_actor_id": "other-call", "leg": leg } }),
+        );
+        assert_eq!(
+            error_code(&result),
+            Some(ControlErrorCode::Unavailable),
+            "{result:?}"
+        );
+    }
+}
