@@ -5,7 +5,7 @@ anchors and transforms RTP. You pick one of two engines with `media.backend`:
 
 | | `rtpengine` *(default)* | `siphon-rtp` |
 |---|---|---|
-| **Status** | Production | **Experimental** (pre-release) |
+| **Status** | Production | Production (soak-tested since 1.0.0) |
 | **Project** | [sipwise/rtpengine](https://github.com/sipwise/rtpengine) | in-house, pure-Rust |
 | **Control transport** | NG protocol, bencode over **UDP** | native JSON over a persistent **TCP** connection |
 | **Datapath** | userspace or in-kernel (`xt_RTPENGINE` module) | userspace, optional AF_XDP acceleration |
@@ -14,9 +14,30 @@ anchors and transforms RTP. You pick one of two engines with `media.backend`:
 | **Async events to SIPhon** | DTMF only, over a **separate** event log (`media.events` ← rtpengine's `dtmf-log-ng-tcp-uri`) | DTMF **and** media-timeout, pushed on the **same** control connection |
 | **HA in SIPhon** | weighted round-robin over `instances[]` | weighted round-robin + **per-call-id affinity** over `instances[]` |
 
-!!! warning "siphon-rtp is experimental — use rtpengine in production"
-    The siphon-rtp engine is pre-release. Run it for evaluation and lab work;
-    keep `rtpengine` (the default) for production until siphon-rtp stabilises.
+!!! note "siphon-rtp 1.0.0: soak-tested, no longer experimental"
+    From 1.0.0 siphon-rtp keeps its JSON/NG control wire, CLI and config
+    without breaking changes until 2.0.0. New fields can still be added to
+    the proto's Rust command types in a minor release, so siphon pins the
+    exact `siphon-rtp-proto` version it was built against.
+
+    Known limits in siphon-rtp 1.0.0:
+
+    - A DTLS-SRTP leg cannot be bridged to another DTLS-SRTP leg; the call
+      is refused.
+    - DTLS-SRTP to SDES-SRTP carries audio only.
+    - Seating the DTLS side of a DTLS-SRTP to SDES-SRTP call in a conference
+      room failed once in CI and is still being investigated.
+    - The HA checkpoint and restore skip DTLS calls and calls that
+      transcrypt.
+    - Media sockets bound to a wildcard address reply from whatever source
+      address routing picks. On a multi-homed host or behind a VIP, bind
+      media to a concrete address.
+    - The XDP redirect of floor-control RTCP has not carried real traffic
+      yet.
+    - SIPREC forking is refused on SRTP and WebSocket-bridged calls. The
+      engine always sends the offer to the recorder, and both directions
+      arrive on one m-line, told apart by SSRC.
+    - EVS is not finished.
 
 **What is the same either way.** The `rtpengine` scripting namespace
 (`offer` / `answer` / `delete`, `play_media`, `play_dtmf`, `silence_media`,

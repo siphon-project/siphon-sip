@@ -48,11 +48,15 @@ Everything else on this page — the `offer` / `answer` / `delete` lifecycle, th
 profiles, and the `rtpengine` scripting namespace — is **identical** for all
 backends; only the transport underneath changes.
 
-!!! warning "siphon-rtp is experimental"
-    The siphon-rtp engine is pre-release, so this backend is **experimental** —
-    use the default `rtpengine` backend in production until it stabilises.
-    SIPREC/MPTY subscriptions are not yet implemented on siphon-rtp; for an
-    N-party call, seat the parties in one of its mixing rooms instead (see
+!!! note "siphon-rtp is soak-tested from 1.0.0"
+    The siphon-rtp backend is no longer experimental. Its known limits are
+    listed in [Media engines](../media-engines.md).
+    siphon as a SIPREC recording client (`lawful_intercept.siprec`) is not
+    supported on siphon-rtp yet. The engine forks both directions of a call
+    to one subscriber on a single m-line, told apart by SSRC, where an
+    RFC 7866 session carries a stream per direction. siphon as the recording
+    server (`srs`) runs on siphon-rtp only. For an N-party call, seat the
+    parties in one of its mixing rooms instead (see
     [A conference focus with mixing](conference-focus.md)).
 
 See [Media engines: rtpengine vs siphon-rtp](../media-engines.md) for the full
