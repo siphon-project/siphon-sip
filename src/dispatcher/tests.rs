@@ -4789,6 +4789,25 @@ fn build_self_identity_skips_wildcard_binds_but_keeps_the_fallbacks() {
     );
 }
 
+/// A comma inside a quoted display name or header parameter (RFC 3261 §25.1
+/// quoted-string) does not end the route entry.
+#[test]
+fn flatten_record_route_headers_keeps_a_quoted_comma_in_its_entry() {
+    let headers = vec![concat!(
+        "\"Edge, west\" <sip:192.0.2.1;lr>;note=\"a, b\", ",
+        "<sip:192.0.2.2;lr>"
+    )
+    .to_string()];
+    let routes = flatten_record_route_headers(&headers);
+    assert_eq!(
+        routes,
+        vec![
+            "\"Edge, west\" <sip:192.0.2.1;lr>;note=\"a, b\"".to_string(),
+            "<sip:192.0.2.2;lr>".to_string(),
+        ]
+    );
+}
+
 #[test]
 fn flatten_record_route_headers_single_line_multi_uri() {
     // RFC 3261 §7.3.1 allows multiple comma-separated URIs on a single header line.

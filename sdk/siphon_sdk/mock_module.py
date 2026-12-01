@@ -3551,6 +3551,10 @@ class MockRegistrar:
           when none is held).  503 rather than 403: a UA takes a 403 to its
           REGISTER as a bad credential and would only re-authenticate.
         - An AoR that is not a safe storage key: ``404 Not Found``.
+        - A Contact entry that cannot be parsed: ``400 Bad Request``
+          (RFC 3261 §10.3 step 6).  A quoted parameter value may hold commas
+          and semicolons, as in several ICSIs in one ``+g.3gpp.icsi-ref``
+          (RFC 3840 §9); that is one entry, not several.
 
         A refused REGISTER stores nothing: none of its Contacts, and with
         ``force=True`` the existing bindings stay.  No ``@registrar.on_change``
@@ -3622,6 +3626,13 @@ class MockRegistrar:
                 request.reply(200, "OK")
             self._fire_on_change(aor, "deregistered", exchange=self._exchange_of(request))
             return True
+
+        # A Contact entry the registrar cannot parse: 400, nothing changes
+        # (RFC 3261 §10.3 step 6, §21.4.1), never a 200 that binds nothing.
+        if any(_parse_contact(entry) is None for entry in entries):
+            if hasattr(request, "reply"):
+                request.reply(400, "Bad Request")
+            return False
 
         updates = self._contact_updates(request, contact_values)
         staged: list[Contact] = []
@@ -4395,9 +4406,24 @@ class MockRegistrar:
     def save_pending(self, request: Any) -> None:
         """Save contacts in pending state (IMS: awaiting SAR confirmation).
 
+        Every Contact is parsed before any is stored; one that cannot be
+        parsed stores nothing and raises ``ValueError``.
+
         Args:
             request: The REGISTER request to extract contacts from.
+
+        Raises:
+            ValueError: A Contact entry cannot be parsed.
         """
+        entries = [
+            entry.strip()
+            for value in _header_values(request, "Contact")
+            for entry in _split_outside_quotes(value, ",")
+            if entry.strip()
+        ]
+        for entry in entries:
+            if entry != "*" and _parse_contact(entry) is None:
+                raise ValueError(f"save_pending: unparsable Contact {entry!r}")
         self.save(request)
 
     def confirm_pending(self, uri: Union[str, SipUri]) -> None:

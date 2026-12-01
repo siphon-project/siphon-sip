@@ -15,6 +15,8 @@ use crate::registrar::{normalize_aor, proxy_grant, reginfo, Contact, Registrar, 
 use crate::sip::headers::nameaddr::{contact_wildcard, ContactWildcard, NameAddr};
 use crate::sip::message::SipMessage;
 
+mod register_contacts;
+
 /// Grace seconds added to the registrar's granted Expires when caching a
 /// binding on a proxy. Sized to one SIP non-INVITE transaction timeout
 /// (RFC 3261 Timer F = 64·T1 = 32 s) so a NOTIFY[reg-event;state=terminated]
@@ -670,6 +672,18 @@ impl PyRegistrar {
             }
         }
 
+        // Every Contact must parse before anything is stored: one that does not
+        // is a 400, never a 200 that binds nothing.
+        let parsed_contacts = match register_contacts::parse_all(&contact_values) {
+            Ok(parsed) => parsed,
+            Err(bad) => {
+                bad.refuse(&aor);
+                drop(message);
+                request.set_reply(400, "Bad Request".to_string());
+                return Ok(false);
+            }
+        };
+
         // Extract source address for NAT traversal (like OpenSIPS received_avp).
         let source_addr = request.source_socket_addr();
         let source_transport = crate::transport::Transport::from_scheme(request.transport_name());
@@ -723,61 +737,54 @@ impl PyRegistrar {
         let mut granted_expires = 0u32;
         let mut updates = Vec::new();
 
-        for raw in &contact_values {
-            let nameaddrs = match NameAddr::parse_multi(raw) {
-                Ok(addrs) => addrs,
-                Err(_) => continue,
-            };
+        for nameaddr in parsed_contacts {
+            let expires = nameaddr.expires.unwrap_or(default_expires);
+            let q = nameaddr.q.unwrap_or(1.0);
 
-            for nameaddr in nameaddrs {
-                let expires = nameaddr.expires.unwrap_or(default_expires);
-                let q = nameaddr.q.unwrap_or(1.0);
+            // This registrar owns the grant, so its max_expires cap applies.
+            let capped = std::cmp::min(expires, self.inner.config.max_expires);
+            granted_expires = std::cmp::max(granted_expires, capped);
 
-                // This registrar owns the grant, so its max_expires cap applies.
-                let capped = std::cmp::min(expires, self.inner.config.max_expires);
-                granted_expires = std::cmp::max(granted_expires, capped);
+            // Extract +sip.instance and reg-id from Contact header params
+            // (RFC 5627 §3) for GRUU support and contact replacement.
+            let sip_instance = nameaddr
+                .other_params
+                .iter()
+                .find(|(name, _)| name == "+sip.instance")
+                .and_then(|(_, value)| value.clone());
+            let reg_id = nameaddr
+                .other_params
+                .iter()
+                .find(|(name, _)| name == "reg-id")
+                .and_then(|(_, value)| value.as_ref()?.parse::<u32>().ok());
 
-                // Extract +sip.instance and reg-id from Contact header params
-                // (RFC 5627 §3) for GRUU support and contact replacement.
-                let sip_instance = nameaddr
-                    .other_params
-                    .iter()
-                    .find(|(name, _)| name == "+sip.instance")
-                    .and_then(|(_, value)| value.clone());
-                let reg_id = nameaddr
-                    .other_params
-                    .iter()
-                    .find(|(name, _)| name == "reg-id")
-                    .and_then(|(_, value)| value.as_ref()?.parse::<u32>().ok());
+            // Remaining Contact params (RFC 3840 feature tags etc.)
+            // are stored verbatim on the binding so reg-event NOTIFY
+            // bodies can surface them to watchers.  Skip the two we
+            // already broke out into typed fields to avoid duplication.
+            let extra_params: Vec<(String, Option<String>)> = nameaddr
+                .other_params
+                .iter()
+                .filter(|(name, _)| name != "+sip.instance" && name != "reg-id")
+                .cloned()
+                .collect();
 
-                // Remaining Contact params (RFC 3840 feature tags etc.)
-                // are stored verbatim on the binding so reg-event NOTIFY
-                // bodies can surface them to watchers.  Skip the two we
-                // already broke out into typed fields to avoid duplication.
-                let extra_params: Vec<(String, Option<String>)> = nameaddr
-                    .other_params
-                    .iter()
-                    .filter(|(name, _)| name != "+sip.instance" && name != "reg-id")
-                    .cloned()
-                    .collect();
-
-                updates.push(ContactUpdate {
-                    uri: nameaddr.uri,
-                    expires_secs: capped,
-                    q,
-                    call_id: call_id.clone(),
-                    cseq: cseq_seq,
-                    source_addr,
-                    source_transport,
-                    sip_instance,
-                    reg_id,
-                    path: path.clone(),
-                    flow: flow_capture.clone(),
-                    params: extra_params,
-                    // This REGISTER's authenticated user only, never carried over.
-                    auth_user: request.get_auth_user().map(str::to_string),
-                });
-            }
+            updates.push(ContactUpdate {
+                uri: nameaddr.uri,
+                expires_secs: capped,
+                q,
+                call_id: call_id.clone(),
+                cseq: cseq_seq,
+                source_addr,
+                source_transport,
+                sip_instance,
+                reg_id,
+                path: path.clone(),
+                flow: flow_capture.clone(),
+                params: extra_params,
+                // This REGISTER's authenticated user only, never carried over.
+                auth_user: request.get_auth_user().map(str::to_string),
+            });
         }
 
         // Every Contact is stored or none is. A refusal leaves the AoR as it was
@@ -1114,7 +1121,15 @@ impl PyRegistrar {
         for raw in &contact_values {
             let nameaddrs = match NameAddr::parse_multi(raw) {
                 Ok(addrs) => addrs,
-                Err(_) => continue,
+                Err(error) => {
+                    // The AS's reply, not ours to refuse: skip it, but say so.
+                    let bad = register_contacts::BadContact {
+                        raw: raw.clone(),
+                        error,
+                    };
+                    bad.log(&aor, "save_as_contact (skipped)");
+                    continue;
+                }
             };
             for nameaddr in nameaddrs {
                 // Per-contact `expires=` shortens vs the explicit/derived
@@ -1530,17 +1545,19 @@ impl PyRegistrar {
             .cloned()
             .unwrap_or_default();
 
-        for raw in &contact_values {
-            let nameaddrs = match NameAddr::parse_multi(raw) {
-                Ok(addrs) => addrs,
-                Err(_) => continue,
-            };
-            for nameaddr in nameaddrs {
-                let expires = nameaddr.expires.unwrap_or(default_expires);
-                let q = nameaddr.q.unwrap_or(1.0);
-                self.inner
-                    .save_pending(&aor, nameaddr.uri, expires, q, call_id.clone(), cseq_seq);
-            }
+        // An unparsable Contact stores nothing and is raised, not skipped.
+        let parsed_contacts = register_contacts::parse_all(&contact_values).map_err(|bad| {
+            bad.log(&aor, "save_pending");
+            pyo3::exceptions::PyValueError::new_err(format!(
+                "save_pending: unparsable Contact {:?}: {}",
+                bad.raw, bad.error
+            ))
+        })?;
+        for nameaddr in parsed_contacts {
+            let expires = nameaddr.expires.unwrap_or(default_expires);
+            let q = nameaddr.q.unwrap_or(1.0);
+            self.inner
+                .save_pending(&aor, nameaddr.uri, expires, q, call_id.clone(), cseq_seq);
         }
         Ok(())
     }
@@ -3973,6 +3990,126 @@ mod tests {
                 assert!(!returned.extract::<bool>().expect("save returns a bool"));
                 assert_eq!(reply_of(&request.bind(python).borrow()).0, 503);
             });
+        }
+    }
+
+    /// A Contact the registrar cannot parse is a `400 Bad Request` (RFC 3261
+    /// §10.3 step 6, §21.4.1), never a `200` that binds nothing.
+    mod contact_parsing {
+        use super::*;
+
+        const AOR: &str = "sip:001010000000001@ims.example.com";
+        const HELD: &str = "<sip:001010000000001@192.0.2.10:5060>";
+        const MULTI_ICSI: &str = concat!(
+            "<sip:ue1@192.0.2.20;transport=ws>;+sip.ice;reg-id=1;",
+            "+sip.instance=\"<urn:uuid:00000000-0000-4000-8000-000000000002>\";",
+            "+g.3gpp.icsi-ref=\"urn%3Aurn-7%3A3gpp-service.ims.icsi.mcptt,",
+            "urn%3Aurn-7%3A3gpp-service.ims.icsi.mcvideo,",
+            "urn%3Aurn-7%3A3gpp-service.ims.icsi.mcdata\";",
+            "+g.3gpp.mcdata.sds;expires=600",
+        );
+        const UNPARSABLE: &str = "<sip:001010000000001@192.0.2.12:5060";
+
+        fn register(contact_lines: &[&str]) -> PyRequest {
+            let mut builder = SipMessageBuilder::new()
+                .request(Method::Register, SipUri::new("ims.example.com".to_string()))
+                .via("SIP/2.0/UDP 192.0.2.10:5060;branch=z9hG4bK-contact".to_string())
+                .to(format!("<{AOR}>"))
+                .from(format!("<{AOR}>;tag=contact"))
+                .call_id("contact@192.0.2.10".to_string())
+                .cseq("2 REGISTER".to_string())
+                .header("Expires", "3600".to_string());
+            for line in contact_lines {
+                builder = builder.header("Contact", (*line).to_string());
+            }
+            let message = builder.content_length(0).build().unwrap();
+            PyRequest::new(
+                Arc::new(Mutex::new(message)),
+                "udp".to_string(),
+                "192.0.2.10".to_string(),
+                5060,
+            )
+        }
+
+        fn registrar() -> PyRegistrar {
+            PyRegistrar::new(Arc::new(Registrar::new(RegistrarConfig {
+                default_expires: 3600,
+                max_expires: 7200,
+                min_expires: 60,
+                max_contacts: 10,
+                ..Default::default()
+            })))
+        }
+
+        fn reply_code(request: &PyRequest) -> Option<u16> {
+            match request.action() {
+                RequestAction::Reply { code, .. } => Some(*code),
+                _ => None,
+            }
+        }
+
+        #[test]
+        fn several_icsis_in_one_feature_tag_store_one_binding() {
+            let registrar = registrar();
+            let mut request = register(&[MULTI_ICSI]);
+
+            assert!(registrar.save(&mut request, false, vec![], None).unwrap());
+
+            let bindings = registrar.inner.lookup(&normalize_aor(AOR));
+            assert_eq!(bindings.len(), 1);
+            assert_eq!(bindings[0].expires_secs, 600);
+            assert_eq!(bindings[0].uri.host, "192.0.2.20");
+            assert!(bindings[0]
+                .sip_instance
+                .as_deref()
+                .is_some_and(|instance| instance.contains("00000000-0000-4000-8000-000000000002")));
+        }
+
+        #[test]
+        fn an_unparsable_sole_contact_is_answered_400_and_stores_nothing() {
+            let registrar = registrar();
+            let mut request = register(&[UNPARSABLE]);
+
+            let accepted = registrar.save(&mut request, false, vec![], None).unwrap();
+
+            assert!(!accepted);
+            assert_eq!(reply_code(&request), Some(400));
+            assert!(registrar.lookup_str(AOR).is_empty());
+        }
+
+        /// One bad entry refuses the whole REGISTER: the good entry beside it
+        /// is not stored, and `force=True` does not clear the held binding.
+        #[test]
+        fn an_unparsable_contact_beside_a_good_one_refuses_the_register() {
+            let registrar = registrar();
+            let mut first = register(&[HELD]);
+            assert!(registrar.save(&mut first, false, vec![], None).unwrap());
+
+            let mut request = register(&[MULTI_ICSI, UNPARSABLE]);
+            let accepted = registrar.save(&mut request, true, vec![], None).unwrap();
+
+            assert!(!accepted);
+            assert_eq!(reply_code(&request), Some(400));
+            let bindings = registrar.lookup_str(AOR);
+            assert_eq!(bindings.len(), 1, "the held binding must stay alone");
+        }
+
+        /// `save_pending` has no reply to refuse with, so it raises rather
+        /// than storing nothing in silence.
+        #[test]
+        fn save_pending_raises_on_an_unparsable_contact_and_stores_nothing() {
+            let registrar = registrar();
+            let request = register(&[MULTI_ICSI, UNPARSABLE]);
+
+            let error = registrar
+                .save_pending(&request)
+                .expect_err("an unparsable Contact must raise");
+
+            Python::initialize();
+            Python::attach(|python| {
+                assert!(error.is_instance_of::<pyo3::exceptions::PyValueError>(python));
+            });
+            assert!(registrar.inner.lookup(&normalize_aor(AOR)).is_empty());
         }
     }
 

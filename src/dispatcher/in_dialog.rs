@@ -548,7 +548,8 @@ pub(super) fn select_b2bua_retry_destination(
 pub(super) fn flatten_record_route_headers(headers: &[String]) -> Vec<String> {
     let mut routes = Vec::new();
     for header_line in headers {
-        for entry in header_line.split(',') {
+        // Not inside `<...>` or a quoted-string (RFC 3261 §25.1).
+        for entry in crate::sip::headers::nameaddr::split_comma_respecting_angles(header_line) {
             let trimmed = entry.trim();
             if !trimmed.is_empty() {
                 routes.push(trimmed.to_string());

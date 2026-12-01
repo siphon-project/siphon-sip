@@ -25,12 +25,14 @@ kept, and with `force=True` the existing bindings stay.
 | `Expires` below `registrar.min_expires` | `423 Interval Too Brief` with `Min-Expires` (RFC 3261 §10.3 step 7) |
 | A new binding past `registrar.max_contacts` | `503 Service Unavailable` with `Retry-After`: seconds until the soonest held binding expires, 1 to `max_expires` |
 | An AoR that is not a safe storage key | `404 Not Found` (RFC 3261 §10.3 step 3) |
+| A Contact entry that cannot be parsed | `400 Bad Request` (RFC 3261 §10.3 step 6, §21.4.1). A quoted parameter value may hold commas, as several ICSIs in one `+g.3gpp.icsi-ref` do (RFC 3840 §9); that is one entry |
 | `Contact: *` beside another Contact entry (on the same line or another), or with an `Expires` that is absent or not zero | `400 Bad Request` (RFC 3261 §10.3 step 6); only `Contact: *` alone with `Expires: 0` removes every binding |
 
 Each refusal is logged at warn and counted in
 `siphon_registrar_refusals_total{reason}` (`interval_too_brief`,
-`too_many_contacts`, `invalid_aor`, `invalid_wildcard`). `registrar.save_proxy()` never answers a
-request, so it still raises `ValueError` for the same conditions.
+`too_many_contacts`, `invalid_aor`, `invalid_wildcard`, `bad_contact`). `registrar.save_proxy()` never answers a
+request, so it still raises `ValueError` for the same conditions, and `registrar.save_pending()`
+raises `ValueError` for an unparsable Contact.
 
 `registrar.save_proxy()` caches what the registrar of record granted, read from
 its 2xx (RFC 3261 §10.3 step 8): each contact gets the `expires` parameter on
