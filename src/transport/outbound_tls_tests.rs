@@ -130,6 +130,8 @@ pub(crate) fn pool_with(
 pub(crate) struct Peer {
     pub(crate) address: SocketAddr,
     pub(crate) handshakes: Arc<AtomicUsize>,
+    /// Application bytes the peer has read, across every connection.
+    pub(crate) received: Arc<AtomicUsize>,
 }
 
 pub(crate) async fn spawn_peer(
@@ -167,7 +169,9 @@ pub(crate) async fn spawn_peer(
         .expect("bind");
     let address = listener.local_addr().expect("local addr");
     let handshakes = Arc::new(AtomicUsize::new(0));
+    let received = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&handshakes);
+    let bytes = Arc::clone(&received);
     tokio::spawn(async move {
         loop {
             let Ok((tcp, _)) = listener.accept().await else {
@@ -175,6 +179,7 @@ pub(crate) async fn spawn_peer(
             };
             let acceptor = acceptor.clone();
             let counter = Arc::clone(&counter);
+            let bytes = Arc::clone(&bytes);
             tokio::spawn(async move {
                 let Ok(mut stream) = acceptor.accept(tcp).await else {
                     return;
@@ -184,8 +189,12 @@ pub(crate) async fn spawn_peer(
                 loop {
                     match stream.read(&mut buffer).await {
                         Ok(0) | Err(_) => return,
-                        Ok(_) if close_after_first_read => return,
-                        Ok(_) => {}
+                        Ok(read) => {
+                            bytes.fetch_add(read, Ordering::SeqCst);
+                            if close_after_first_read {
+                                return;
+                            }
+                        }
                     }
                 }
             });
@@ -194,6 +203,7 @@ pub(crate) async fn spawn_peer(
     Peer {
         address,
         handshakes,
+        received,
     }
 }
 

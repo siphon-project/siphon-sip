@@ -248,3 +248,50 @@ async fn a_dial_branch_verify_server_reaches_the_pool() {
     let _ = dial(None);
     handshakes_reach(&peer, 1).await;
 }
+
+/// Wait until the peer has read `count` bytes, or fail.
+async fn bytes_reach(peer: &Peer, count: usize) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while peer.received.load(Ordering::SeqCst) < count {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the peer read {} bytes, expected {count}",
+            peer.received.load(Ordering::SeqCst)
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// A node with no TLS listener has nothing that reads the TLS listener's
+/// outbound channel. A second request over the connection the pool opened for
+/// the first (the ACK and BYE of a dialog whose INVITE opened it) must go out
+/// through the pool, not into that channel, where it was silently lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_tls_listener_a_reused_connection_still_carries_the_next_request() {
+    let issuing = test_ca("issuing-ca");
+    let peer = spawn_peer(&leaf(&issuing, vec![dns(ROUTED_HOST)]), None, false).await;
+    let (_directory, verification) = trusting(&issuing, false);
+    let dispatcher = dispatcher_trusting(&verification);
+    assert!(
+        !dispatcher.state.listen_addrs.contains_key(&Transport::Tls),
+        "the node under test has no TLS listener"
+    );
+    let target = tls_target(&peer, Some(ROUTED_HOST), None);
+    let message = options().len();
+
+    assert!(!send(&dispatcher, &target).delivery_failed);
+    bytes_reach(&peer, message).await;
+    assert!(dispatcher
+        .state
+        .stream_connections
+        .reuse(peer.address, Transport::Tls)
+        .is_some());
+
+    assert!(!send(&dispatcher, &target).delivery_failed);
+    bytes_reach(&peer, 2 * message).await;
+    assert_eq!(
+        peer.handshakes.load(Ordering::SeqCst),
+        1,
+        "the second request rides the first one's connection"
+    );
+}
