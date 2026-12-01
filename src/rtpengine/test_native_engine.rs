@@ -47,6 +47,7 @@ use tokio::net::TcpListener;
 use super::MediaBackend;
 
 mod offer_local;
+mod siprec;
 mod split;
 use offer_local::OfferLocalModel;
 pub(crate) use offer_local::{
@@ -1132,6 +1133,9 @@ impl NativeTestEngine {
                                 true,
                                 false,
                             ),
+                            Command::SubscribeAnswer { .. } => {
+                                siprec::subscribe_answer_record(&request.command)
+                            }
                             Command::Delete {
                                 call_id, from_tag, ..
                             } => (

@@ -867,8 +867,16 @@ fn send_to_target_marked(
             // verifying, and reusing it would skip the check this destination
             // asked for. The pool keys verified connections by the name they
             // verified, so it finds a reusable one itself.
+            //
+            // Only with a TLS listener: its outbound distributor is what reads
+            // the channel a reused connection is written through, and falls
+            // back to the pool for a connection the pool owns. A node with no
+            // TLS listener has no reader, so a message put there never reached
+            // the wire (the ACK and BYE after an INVITE the pool carried); the
+            // pool below reuses its own connection to the destination instead.
             let verify = state.connection_pool.verifies(target.verify_server);
-            let connection_id = if verify {
+            let tls_listener = state.listen_addrs.contains_key(&Transport::Tls);
+            let connection_id = if verify || !tls_listener {
                 None
             } else {
                 state.stream_connections.reuse(destination, Transport::Tls)
@@ -898,7 +906,8 @@ fn send_to_target_marked(
                 }
                 SendOutcome::sent(connection_id)
             } else {
-                // No inbound connection to reuse — create outbound TLS via pool
+                // No inbound connection to reuse (or no listener to write it
+                // through): the pool reuses its own connection or opens one.
                 let pool = Arc::clone(&state.connection_pool);
                 let data_clone = data;
                 let server_name = target.server_name.clone();

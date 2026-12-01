@@ -161,11 +161,18 @@ impl RecordingManager {
         let transport_name = target.transport_name();
 
         // Build recording metadata XML
-        let metadata_xml = metadata::build_recording_metadata(
+        // As many streams as the INVITE offers m= lines, so the metadata
+        // never names a label the SDP lacks.
+        let offered_streams = match (caller_sdp, callee_sdp) {
+            (Some(_), Some(_)) => 2,
+            _ => 1,
+        };
+        let metadata_xml = metadata::build_recording_metadata_for(
             &session_id,
             caller_uri,
             callee_uri,
             original_sip_call_id,
+            offered_streams,
         );
 
         // Build recording SDP with per-direction streams.
@@ -345,6 +352,14 @@ impl RecordingManager {
                 None
             }
         }
+    }
+
+    /// Whether the SRS has already answered this session: a 2xx for it now is
+    /// a retransmission, to be ACKed again and nothing more.
+    pub fn is_active(&self, session_id: &str) -> bool {
+        self.sessions
+            .get(session_id)
+            .is_some_and(|session| session.state == RecordingState::Active)
     }
 
     /// Handle a failure from the SRS.

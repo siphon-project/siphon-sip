@@ -93,7 +93,10 @@ pub(super) fn handle_response(
 
                             // RTPEngine subscribe_answer: complete the media fork
                             // by sending the SRS's answer SDP back to RTPEngine.
-                            if !message.body.is_empty() {
+                            // Once: a retransmitted 2xx (RFC 3261 §13.3.1.4) is
+                            // only ACKed again below.
+                            let retransmitted = state.recording_manager.is_active(&session_id);
+                            if !retransmitted && !message.body.is_empty() {
                                 if let Some(ref rtpengine_set) = state.rtpengine_set {
                                     if let Some((
                                         original_call_id,

@@ -209,34 +209,53 @@ pub fn build_recording_metadata(
     callee_uri: &str,
     original_call_id: Option<&str>,
 ) -> String {
+    build_recording_metadata_for(session_id, caller_uri, callee_uri, original_call_id, 2)
+}
+
+/// [`build_recording_metadata`] for the number of streams the recording
+/// INVITE offers, labelled `0`.. in m= order: with two, label `0` is the
+/// caller's audio and `1` the callee's; with one, both participants send on
+/// it (a mixed stream). The metadata never names a label the SDP lacks.
+///
+/// `caller` and `callee` are the original call's From and To, as a URI or a
+/// whole header value: each is reduced to its URI for `aor` (RFC 7865 §6.4),
+/// its display name, if any, going to `<name>`. Everything is XML-escaped.
+pub fn build_recording_metadata_for(
+    session_id: &str,
+    caller: &str,
+    callee: &str,
+    original_call_id: Option<&str>,
+    streams: usize,
+) -> String {
     let caller_participant_id = format!("part-{}", &session_id[..8]);
     let callee_participant_id = format!("part-{}", &session_id[8..16.min(session_id.len())]);
     let stream_0_id = format!("stream-0-{}", &session_id[..8]);
     let stream_1_id = format!("stream-1-{}", &session_id[..8]);
+    let session = escape(session_id);
 
     // RFC 7865 §8.1.1: <sipSessionID> references the original SIP dialog
     // being recorded, not the recording session itself. Omit if unknown.
     let sip_session_id_element = match original_call_id {
-        Some(call_id) => format!("\n    <sipSessionID>{call_id}</sipSessionID>"),
+        Some(call_id) => format!("\n    <sipSessionID>{}</sipSessionID>", escape(call_id)),
         None => String::new(),
     };
 
-    format!(
+    let mut xml = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <recording xmlns="urn:ietf:params:xml:ns:recording:1">
   <datamode>complete</datamode>
-  <session session_id="{session_id}">{sip_session_id_element}
+  <session session_id="{session}">{sip_session_id_element}
   </session>
-  <participant participant_id="{caller_participant_id}">
-    <nameID aor="{caller_uri}"/>
-  </participant>
-  <participant participant_id="{callee_participant_id}">
-    <nameID aor="{callee_uri}"/>
-  </participant>
-  <stream stream_id="{stream_0_id}" session_id="{session_id}">
+{caller_participant}{callee_participant}  <stream stream_id="{stream_0_id}" session_id="{session}">
     <label>0</label>
   </stream>
-  <stream stream_id="{stream_1_id}" session_id="{session_id}">
+"#,
+        caller_participant = participant(&caller_participant_id, caller),
+        callee_participant = participant(&callee_participant_id, callee),
+    );
+    if streams >= 2 {
+        xml.push_str(&format!(
+            r#"  <stream stream_id="{stream_1_id}" session_id="{session}">
     <label>1</label>
   </stream>
   <participantstreamassoc participant_id="{caller_participant_id}">
@@ -247,8 +266,94 @@ pub fn build_recording_metadata(
     <send>{stream_1_id}</send>
     <recv>{stream_0_id}</recv>
   </participantstreamassoc>
-</recording>"#
+"#
+        ));
+    } else {
+        for participant_id in [&caller_participant_id, &callee_participant_id] {
+            xml.push_str(&format!(
+                r#"  <participantstreamassoc participant_id="{participant_id}">
+    <send>{stream_0_id}</send>
+    <recv>{stream_0_id}</recv>
+  </participantstreamassoc>
+"#
+            ));
+        }
+    }
+    xml.push_str("</recording>");
+    xml
+}
+
+/// A `<participant>` for a From or To value: its URI as `aor`, its display
+/// name, if any, as `<name>`.
+fn participant(participant_id: &str, header: &str) -> String {
+    let (name, aor) = identity(header);
+    let name = name
+        .map(|name| format!("\n      <name>{}</name>", escape(&name)))
+        .unwrap_or_default();
+    let close = if name.is_empty() { "/>" } else { ">" };
+    let end = if name.is_empty() {
+        String::new()
+    } else {
+        format!("{name}\n    </nameID>")
+    };
+    format!(
+        "  <participant participant_id=\"{participant_id}\">\n    <nameID aor=\"{}\"{close}{end}\n  </participant>\n",
+        escape(&aor),
     )
+}
+
+/// The display name and URI of a From/To value (RFC 3261 §20.20, §20.39):
+/// `"Name" <uri>;params`, `Name <uri>`, `<uri>` or a bare `uri;params`.
+fn identity(header: &str) -> (Option<String>, String) {
+    let header = header.trim();
+    // A quoted display name may itself hold `<` or `>`: read it whole first
+    // (RFC 3261 §25.1 quoted-string, `\` escaping the next character).
+    let (quoted, rest) = match header.strip_prefix('"') {
+        Some(inner) => {
+            let mut name = String::new();
+            let mut characters = inner.char_indices();
+            let mut end = None;
+            while let Some((index, character)) = characters.next() {
+                match character {
+                    '\\' => {
+                        if let Some((_, escaped)) = characters.next() {
+                            name.push(escaped);
+                        }
+                    }
+                    '"' => {
+                        end = Some(index + 1);
+                        break;
+                    }
+                    other => name.push(other),
+                }
+            }
+            match end {
+                Some(end) => (Some(name), &inner[end..]),
+                None => (None, header),
+            }
+        }
+        None => (None, header),
+    };
+    if let (Some(open), Some(close)) = (rest.find('<'), rest.find('>')) {
+        if open < close {
+            let token = rest[..open].trim();
+            let name = quoted
+                .or_else(|| (!token.is_empty()).then(|| token.to_string()))
+                .filter(|name| !name.trim().is_empty());
+            return (name, rest[open + 1..close].trim().to_string());
+        }
+    }
+    // An addr-spec without brackets: whatever follows `;` is a header
+    // parameter, not part of the URI (RFC 3261 §20.10).
+    let uri = rest.split(';').next().unwrap_or(rest).trim();
+    (
+        quoted.filter(|name| !name.trim().is_empty()),
+        uri.to_string(),
+    )
+}
+
+fn escape(text: &str) -> String {
+    quick_xml::escape::escape(text).into_owned()
 }
 
 // ---------------------------------------------------------------------------
@@ -946,5 +1051,101 @@ mod tests {
         snapshot.merge(replacement);
 
         assert_eq!(snapshot.participants.len(), 1);
+    }
+
+    /// RFC 7865 §6.4: `aor` is a URI. A From or To header value handed in as
+    /// is (display name, angle brackets, tag) is reduced to its URI, and the
+    /// display name becomes `<name>`.
+    #[test]
+    fn a_header_value_becomes_a_bare_aor_and_a_name() {
+        let xml = build_recording_metadata(
+            "0123456789abcdef0123",
+            "\"Alice\" <sip:+15550100@192.0.2.10>;tag=from-tag",
+            "<sip:610@192.0.2.20>",
+            Some("orig@example.com"),
+        );
+        let metadata = parse_recording_metadata(&xml).expect("well-formed metadata");
+        assert_eq!(metadata.participants.len(), 2);
+        assert_eq!(metadata.participants[0].aor, "sip:+15550100@192.0.2.10");
+        assert_eq!(metadata.participants[0].name.as_deref(), Some("Alice"));
+        assert_eq!(metadata.participants[1].aor, "sip:610@192.0.2.20");
+        assert_eq!(metadata.participants[1].name, None);
+        assert!(!xml.contains("tag="), "{xml}");
+    }
+
+    /// A bare addr-spec with header parameters keeps its URI only.
+    #[test]
+    fn an_addr_spec_header_drops_its_header_parameters() {
+        let xml = build_recording_metadata(
+            "0123456789abcdef0123",
+            "sip:alice@example.com;tag=abc",
+            "Bob <sip:bob@example.com>",
+            None,
+        );
+        let metadata = parse_recording_metadata(&xml).expect("well-formed metadata");
+        assert_eq!(metadata.participants[0].aor, "sip:alice@example.com");
+        assert_eq!(metadata.participants[1].aor, "sip:bob@example.com");
+        assert_eq!(metadata.participants[1].name.as_deref(), Some("Bob"));
+    }
+
+    /// What goes into the XML is escaped: a display name cannot break it.
+    #[test]
+    fn a_display_name_with_markup_is_escaped() {
+        let xml = build_recording_metadata(
+            "0123456789abcdef0123",
+            "\"A & B <Sales>\" <sip:sales@example.com>",
+            "<sip:bob@example.com>",
+            None,
+        );
+        let metadata = parse_recording_metadata(&xml).expect("well-formed metadata");
+        assert_eq!(
+            metadata.participants[0].name.as_deref(),
+            Some("A & B <Sales>")
+        );
+        assert_eq!(metadata.participants[0].aor, "sip:sales@example.com");
+    }
+
+    /// One offered stream: one labelled stream, both participants send on it.
+    /// Never a label the SDP does not carry.
+    #[test]
+    fn one_offered_stream_is_one_stream_both_participants_send_on() {
+        let xml = build_recording_metadata_for(
+            "0123456789abcdef0123",
+            "<sip:alice@example.com>",
+            "<sip:bob@example.com>",
+            None,
+            1,
+        );
+        let metadata = parse_recording_metadata(&xml).expect("well-formed metadata");
+        assert_eq!(metadata.streams.len(), 1, "{xml}");
+        assert_eq!(metadata.streams[0].label, "0");
+        let stream = metadata.streams[0].stream_id.clone();
+        for participant in &metadata.participants {
+            assert!(
+                metadata.participant_streams.iter().any(|association| {
+                    association.participant_id == participant.participant_id
+                        && association.send.contains(&stream)
+                }),
+                "{xml}"
+            );
+        }
+    }
+
+    /// Two offered streams: label 0 is the caller's, label 1 the callee's.
+    #[test]
+    fn two_offered_streams_are_one_per_participant() {
+        let xml = build_recording_metadata_for(
+            "0123456789abcdef0123",
+            "<sip:alice@example.com>",
+            "<sip:bob@example.com>",
+            None,
+            2,
+        );
+        let metadata = parse_recording_metadata(&xml).expect("well-formed metadata");
+        assert_eq!(metadata.streams.len(), 2);
+        let caller = &metadata.participants[0].participant_id;
+        assert_eq!(metadata.sender_of_label("0"), Some(caller.as_str()));
+        let callee = &metadata.participants[1].participant_id;
+        assert_eq!(metadata.sender_of_label("1"), Some(callee.as_str()));
     }
 }

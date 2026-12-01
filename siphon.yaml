@@ -1201,8 +1201,8 @@ auth:
 #   siphon-rtp           — native siphon-rtp engine, JSON over a persistent TCP
 #                          connection (reliable, optional auth, server-pushed
 #                          DTMF/media-timeout events on the same connection).
-#                          EXPERIMENTAL — the siphon-rtp engine is pre-release;
-#                          use rtpengine in production until it stabilises.
+#                          Soak-tested from siphon-rtp 1.0.0; known limits in
+#                          docs/media-engines.md.
 #   rtpproxy             — classic rtpproxy relay, text over UDP (siphon rewrites
 #                          the SDP itself); for migrating an existing
 #                          OpenSIPS/Kamailio/Sippy + rtpproxy deployment
@@ -1244,9 +1244,10 @@ auth:
 #         weight: 1
 #         timeout_ms: 2000
 #
-# --- native siphon-rtp backend (EXPERIMENTAL) ---
-# The siphon-rtp media engine is pre-release; this backend is not yet
-# recommended for production. SIPREC/MPTY are not implemented on it yet.
+# --- native siphon-rtp backend ---
+# Soak-tested from siphon-rtp 1.0.0 (known limits in docs/media-engines.md).
+# siphon as a SIPREC recording client is not supported on it yet (the SRS
+# role, `srs:`, runs on siphon-rtp only).
 # Single instance:
 # media:
 #   backend: siphon-rtp

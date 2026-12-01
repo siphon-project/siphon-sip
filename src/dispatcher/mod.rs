@@ -445,6 +445,8 @@ mod single_leg_warning_tests;
 #[cfg(test)]
 mod single_listener_snapshot_tests;
 #[cfg(test)]
+mod siprec_src_tests;
+#[cfg(test)]
 mod spiral_invite_tests;
 #[cfg(test)]
 mod srs_control_tests;
