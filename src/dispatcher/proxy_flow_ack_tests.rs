@@ -79,7 +79,13 @@ fn acks(sent: &[Sent]) -> Vec<&Sent> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_2xx_ack_to_a_phone_behind_nat_goes_over_the_flow_its_invite_took() {
-    let (dispatcher, stream) = with_stream_egress(test_dispatcher());
+    let (mut dispatcher, stream) = with_stream_egress(test_dispatcher());
+    // The TLS listener the phone connected to: an inbound TLS connection does
+    // not exist without one.
+    dispatcher.state.listen_addrs.insert(
+        Transport::Tls,
+        "192.0.2.1:5061".parse().expect("an address"),
+    );
     let state = &dispatcher.state;
     // The phone's TLS connection, registered by the listener that accepted it.
     state.stream_connections.register(
