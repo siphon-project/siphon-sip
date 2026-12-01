@@ -131,7 +131,8 @@ impl CallActorStore {
         }
         call.set_winner(index);
         let cancelled = call.cancel_pending_branches(Some(index));
-        self.keep_answerable(&cancelled);
+        // The others lost to an answer, and their CANCELs say so (RFC 3326).
+        self.keep_answerable_because(&cancelled, crate::transaction::cancel::answered_elsewhere());
         WinOutcome::FirstWin { cancelled }
     }
 

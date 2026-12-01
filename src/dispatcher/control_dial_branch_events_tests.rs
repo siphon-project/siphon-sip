@@ -18,8 +18,8 @@ use crate::control::channel_event_capture;
 use std::time::{Duration, Instant};
 
 const CALLER: &str = "192.0.2.10:5060";
-const FIRST_TARGET: &str = "198.51.100.7:5060";
-const SECOND_TARGET: &str = "198.51.100.8:5060";
+pub(super) const FIRST_TARGET: &str = "198.51.100.7:5060";
+pub(super) const SECOND_TARGET: &str = "198.51.100.8:5060";
 
 /// A caller INVITE with `sip_call_id`, unique to each test so the events one
 /// test captures are its own.
@@ -44,13 +44,13 @@ fn caller_invite(sip_call_id: &str) -> SipMessage {
 
 /// A caller parked under external control with nothing dialed yet, its channel
 /// events captured.
-struct Parked {
+pub(super) struct Parked {
     dispatcher: TestDispatcher,
     call_id: String,
     sip_call_id: String,
 }
 
-fn park(sip_call_id: &str) -> Parked {
+pub(super) fn park(sip_call_id: &str) -> Parked {
     let dispatcher = test_dispatcher();
     let call_id = dispatcher.state.call_actors.create_call(Leg::new_a_leg(
         sip_call_id.to_string(),
@@ -76,7 +76,7 @@ fn park(sip_call_id: &str) -> Parked {
 }
 
 impl Parked {
-    fn dial(&self, addresses: &[&str], parallel: bool) {
+    pub(super) fn dial(&self, addresses: &[&str], parallel: bool) {
         let targets = addresses
             .iter()
             .map(|address| DialTarget {
@@ -97,7 +97,7 @@ impl Parked {
         assert!(dialled, "the dial found its call");
     }
 
-    fn wire(&self) -> Vec<Sent> {
+    pub(super) fn wire(&self) -> Vec<Sent> {
         let mut sent = Vec::new();
         while let Ok(outbound) = self.dispatcher.udp.try_recv() {
             sent.push(Sent {
@@ -111,7 +111,7 @@ impl Parked {
 
     /// The INVITEs among what siphon has sent since the last look, by the
     /// address they went to.
-    fn invites(&self) -> Vec<(String, SipMessage)> {
+    pub(super) fn invites(&self) -> Vec<(String, SipMessage)> {
         self.wire()
             .into_iter()
             .filter(|sent| {
@@ -127,7 +127,13 @@ impl Parked {
     }
 
     /// The target at `address` sends `status_code` for its `invite`.
-    fn responds(&self, address: &str, invite: &SipMessage, status_code: u16, reason: &str) {
+    pub(super) fn responds(
+        &self,
+        address: &str,
+        invite: &SipMessage,
+        status_code: u16,
+        reason: &str,
+    ) {
         let mut response = carrier_response(invite, status_code, reason);
         let handled = handle_b2bua_response(
             &self.call_id,

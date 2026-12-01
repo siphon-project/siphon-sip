@@ -98,6 +98,10 @@ pub struct ZombieCancelledLeg {
     pub provisional_received: bool,
     /// When this entry stops being kept.
     pub expires_at: Instant,
+    /// The `Reason` header field values its CANCEL carries (RFC 3326), decided
+    /// when siphon gave up on it: the CANCEL may only go later, on the
+    /// branch's first provisional, when why is no longer known.
+    pub cancel_reasons: &'static [String],
 }
 
 impl CallActorStore {
@@ -112,14 +116,34 @@ impl CallActorStore {
     ///
     /// Returns whether any leg was kept, so the caller can schedule the expiry.
     pub fn keep_answerable<'a>(&self, legs: impl IntoIterator<Item = &'a Leg>) -> bool {
+        self.keep_answerable_because(legs, &[])
+    }
+
+    /// [`Self::keep_answerable`], with the `Reason` values each kept leg's
+    /// CANCEL is to carry (RFC 3326), such as
+    /// [`answered_elsewhere`](crate::transaction::cancel::answered_elsewhere).
+    pub fn keep_answerable_because<'a>(
+        &self,
+        legs: impl IntoIterator<Item = &'a Leg>,
+        cancel_reasons: &'static [String],
+    ) -> bool {
         let mut kept = false;
         for leg in legs {
             if let Some(invite) = leg.b_leg_invite.as_ref() {
-                self.keep_leg(leg.clone(), invite);
+                self.keep_leg(leg.clone(), invite, cancel_reasons);
                 kept = true;
             }
         }
         kept
+    }
+
+    /// The `Reason` values the CANCEL of the kept leg on `branch` carries;
+    /// none for a branch that is not kept.
+    pub fn cancel_reasons(&self, branch: &str) -> &'static [String] {
+        self.zombie_cancelled
+            .get(branch)
+            .map(|entry| entry.cancel_reasons)
+            .unwrap_or(&[])
     }
 
     /// Enter `leg`, whose stashed INVITE is `invite`, among the kept branches.
@@ -127,7 +151,12 @@ impl CallActorStore {
     /// One already kept stays as it is: a call's teardown comes across the legs
     /// its CANCEL path kept a moment earlier, and what has happened to one
     /// since (its CANCEL sent, its 2xx released) must not be forgotten.
-    fn keep_leg(&self, leg: Leg, invite: &Arc<Mutex<SipMessage>>) {
+    fn keep_leg(
+        &self,
+        leg: Leg,
+        invite: &Arc<Mutex<SipMessage>>,
+        cancel_reasons: &'static [String],
+    ) {
         let branch = leg.branch.clone();
         match self.zombie_cancelled.entry(branch.clone()) {
             dashmap::mapref::entry::Entry::Occupied(_) => return,
@@ -139,6 +168,7 @@ impl CallActorStore {
                     awaiting_provisional: true,
                     provisional_received: false,
                     expires_at: Instant::now() + CANCELLED_BRANCH_LIFETIME,
+                    cancel_reasons,
                 });
             }
         }
