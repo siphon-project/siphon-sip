@@ -23,6 +23,7 @@ entry, but a working config keeps working.
 
 - A merge into a conference room (`b2bua.adopt_replaced`) refuses a call with anything else in flight on it, not only a transfer, a bridge, a takeover or another merge: an unanswered re-INVITE or refresh offer, a REFER subscription, a ringing dial. Such a merge is answered `488` as an already-busy call was.
 - A REFER subscription a controller accepted in mode `controller` follows its referrer's dialog by identity rather than by the slot it sat in, so the final NOTIFY reaches the referrer after a party has been moved into the call.
+- The native siphon-rtp backend is no longer marked experimental. siphon-rtp 1.0.0 is soak-tested and keeps its JSON control wire, CLI and config stable until 2.0.0. New fields can still land on the proto's Rust command types in a minor release, so `siphon-rtp-proto` is pinned exactly, now `=1.0.0`. Its known limits are listed in the media-engines guide.
 
 ### Fixed
 
