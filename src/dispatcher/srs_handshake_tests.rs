@@ -870,3 +870,48 @@ async fn many_sessions_drain_back_to_baseline() {
     );
     let _ = std::fs::remove_dir_all(directory);
 }
+
+/// What siphon's own SRC sends is a recording session to siphon's own SRS:
+/// both RFC 7866 §6.1.1 markers, a multipart body the SRS reads, answered 200
+/// per stream. Before +sip.src was on the SRC's Contact this was refused 400
+/// "Not A Recording Session".
+#[tokio::test(flavor = "multi_thread")]
+async fn siphons_own_src_invite_is_a_recording_session_to_its_srs() {
+    let engine = NativeTestEngine::start().await;
+    let directory = scratch_dir("own-src");
+    let (state, udp) = srs_state(&engine, &directory);
+
+    let recorder = crate::siprec::RecordingManager::new("SIPhon", "0.0.0");
+    let leg = |port: u16| {
+        format!(
+            "v=0\r\no=- 1 1 IN IP4 198.51.100.20\r\ns=-\r\nc=IN IP4 198.51.100.20\r\nt=0 0\r\n\
+             m=audio {port} RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=recvonly\r\n"
+        )
+    };
+    let (caller, callee) = (leg(41000), leg(41002));
+    let (_, invite) = recorder
+        .start_recording(
+            "own-src-call",
+            &crate::siprec::SrsTarget::parse("sip:srs@srs.example.com", Transport::Udp)
+                .expect("an SRS URI"),
+            "192.0.2.1:5060".parse().expect("an address"),
+            "<sip:alice@example.com>",
+            "<sip:bob@example.com>",
+            caller.as_bytes(),
+            SRC.parse().expect("the SRC address"),
+            Some(caller.as_bytes()),
+            Some(callee.as_bytes()),
+            Some("orig@example.com"),
+            None,
+            None,
+        )
+        .expect("a recording INVITE");
+    let raw = String::from_utf8(invite.message.to_bytes().to_vec()).expect("UTF-8");
+    send(&state, &raw);
+
+    let mut seen = Vec::new();
+    let ok = await_response(&udp, &mut seen, 200, "INVITE").await;
+    assert_eq!(count(&seen, 400, "INVITE"), 0, "not refused");
+    assert_eq!(m_lines(&body(&ok)).len(), 2, "{}", body(&ok));
+    let _ = std::fs::remove_dir_all(directory);
+}

@@ -8,6 +8,9 @@
 pub mod metadata;
 pub mod multipart;
 pub mod srs_sdp;
+pub mod target;
+
+pub use target::{transport_from_name, SrsTarget, SrsUriError};
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -18,14 +21,18 @@ use tracing::{debug, info, warn};
 
 use crate::sip::builder::SipMessageBuilder;
 use crate::sip::message::{Method, SipMessage};
-use crate::sip::uri::SipUri;
 use crate::transport::Transport;
 
-/// Fallback destination when SRS URI cannot be parsed to a socket address.
-const FALLBACK_DESTINATION: SocketAddr = SocketAddr::new(
-    std::net::IpAddr::V4(std::net::Ipv4Addr::new(0, 0, 0, 0)),
-    5060,
-);
+/// A request of the recording dialog, ready to send to the SRS.
+#[derive(Debug)]
+pub struct SrsRequest {
+    pub message: SipMessage,
+    /// Where the session's INVITE went: the ACK and the BYE follow it.
+    pub destination: SocketAddr,
+    pub transport: Transport,
+    /// TLS SNI and certificate name, for an SRS named by host.
+    pub server_name: Option<String>,
+}
 
 /// State of a recording session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,8 +65,10 @@ pub struct RecordingSession {
     pub session_id: String,
     /// The B2BUA call ID this recording belongs to.
     pub call_id: String,
-    /// SRS URI (e.g. "sip:srs@recorder.example.com").
-    pub srs_uri: String,
+    /// The SRS, as configured.
+    pub target: SrsTarget,
+    /// Where the INVITE went, resolved once: the ACK and the BYE follow it.
+    pub destination: SocketAddr,
     /// Current state.
     pub state: RecordingState,
     /// SIP Call-ID for the recording INVITE dialog.
@@ -122,11 +131,16 @@ impl RecordingManager {
     /// If only one or neither is available, falls back to a single m= line
     /// built from the call's original SDP.
     ///
-    /// Returns the recording session ID and the SIP message to send.
+    /// `destination` is where `target` resolved to (RFC 3263), or its IP
+    /// literal; the INVITE keeps the target's host in its Request-URI.
+    ///
+    /// Returns the recording session ID and the INVITE to send.
+    #[allow(clippy::too_many_arguments)]
     pub fn start_recording(
         &self,
         call_id: &str,
-        srs_uri: &str,
+        target: &SrsTarget,
+        destination: SocketAddr,
         caller_uri: &str,
         callee_uri: &str,
         sdp: &[u8],
@@ -136,64 +150,15 @@ impl RecordingManager {
         original_sip_call_id: Option<&str>,
         original_tags: Option<(&str, &str)>,
         user_agent: Option<&str>,
-    ) -> Option<(String, SipMessage, SocketAddr, Transport)> {
+    ) -> Option<(String, SrsRequest)> {
         let session_id = uuid::Uuid::new_v4().to_string();
         let sip_call_id = format!("siprec-{}", uuid::Uuid::new_v4());
         let branch = format!("z9hG4bK-rec-{}", uuid::Uuid::new_v4());
         let from_tag = format!("rec-{}", &session_id[..8]);
         let cseq = self.cseq_counter.fetch_add(1, Ordering::Relaxed);
 
-        // Parse SRS URI properly — extract host, port, transport, and URI params.
-        // Example: "sip:srs@10.0.0.5:5080;transport=TCP"
-        //   -> host="10.0.0.5", port=5080, transport=TCP
-        let srs_host_part = srs_uri
-            .strip_prefix("sip:")
-            .or_else(|| srs_uri.strip_prefix("sips:"))
-            .unwrap_or(srs_uri);
-        // Strip user@ if present (e.g. "srs@10.0.0.5:5060" -> "10.0.0.5:5060")
-        let srs_host_with_params = if let Some(at_pos) = srs_host_part.find('@') {
-            &srs_host_part[at_pos + 1..]
-        } else {
-            srs_host_part
-        };
-
-        // Split host:port from URI parameters (;transport=TCP, etc.)
-        let (srs_hostport, uri_params) = match srs_host_with_params.find(';') {
-            Some(pos) => (&srs_host_with_params[..pos], &srs_host_with_params[pos..]),
-            None => (srs_host_with_params, ""),
-        };
-
-        // Detect transport from URI parameters.
-        let transport = if uri_params.to_ascii_lowercase().contains("transport=tcp") {
-            Transport::Tcp
-        } else if uri_params.to_ascii_lowercase().contains("transport=tls") {
-            Transport::Tls
-        } else {
-            Transport::Udp
-        };
-
-        let transport_name = match transport {
-            Transport::Tcp => "TCP",
-            Transport::Tls => "TLS",
-            _ => "UDP",
-        };
-
-        // Parse host and port separately for proper SipUri construction.
-        let (srs_host, srs_port) = if let Some(colon_pos) = srs_hostport.rfind(':') {
-            let potential_port = &srs_hostport[colon_pos + 1..];
-            if let Ok(port) = potential_port.parse::<u16>() {
-                (&srs_hostport[..colon_pos], Some(port))
-            } else {
-                (srs_hostport, None)
-            }
-        } else {
-            (srs_hostport, None)
-        };
-
-        let destination_port = srs_port.unwrap_or(5060);
-        let destination: SocketAddr = format!("{srs_host}:{destination_port}")
-            .parse()
-            .unwrap_or(FALLBACK_DESTINATION);
+        let transport = target.transport;
+        let transport_name = target.transport_name();
 
         // Build recording metadata XML
         let metadata_xml = metadata::build_recording_metadata(
@@ -225,15 +190,7 @@ impl RecordingManager {
         let boundary = format!("srec-{}", &session_id[..8]);
         let multipart_body = build_multipart_body(&boundary, &recording_sdp, &metadata_xml);
 
-        // Build proper SipUri with separate host, port, and transport param.
-        let mut request_uri = SipUri::new(srs_host.to_string());
-        if let Some(port) = srs_port {
-            request_uri = request_uri.with_port(port);
-        }
-        if transport != Transport::Udp {
-            request_uri =
-                request_uri.with_param("transport".to_string(), Some(transport_name.to_string()));
-        }
+        let request_uri = target.request_uri();
         let via = format!(
             "SIP/2.0/{} {};branch={}",
             transport_name, local_addr, branch
@@ -247,10 +204,12 @@ impl RecordingManager {
                 local_addr.ip(),
                 from_tag
             ))
-            .to(format!("<{srs_uri}>"))
+            .to(format!("<{}>", target.uri))
             .call_id(sip_call_id.clone())
             .cseq(format!("{cseq} INVITE"))
-            .header("Contact", format!("<sip:recorder@{local_addr}>"))
+            // RFC 7866 §6.1.1: the SRC marks its Contact with +sip.src; an SRS
+            // refuses a recording INVITE without it (§6.2).
+            .header("Contact", format!("<sip:recorder@{local_addr}>;+sip.src"))
             .header(
                 "Content-Type",
                 format!("multipart/mixed;boundary={boundary}"),
@@ -275,7 +234,8 @@ impl RecordingManager {
         let session = RecordingSession {
             session_id: session_id.clone(),
             call_id: call_id.to_string(),
-            srs_uri: srs_uri.to_string(),
+            target: target.clone(),
+            destination,
             state: RecordingState::Pending,
             sip_call_id,
             branch: branch.clone(),
@@ -299,11 +259,21 @@ impl RecordingManager {
         info!(
             call_id = %call_id,
             session_id = %session_id,
-            srs = %srs_uri,
+            srs = %target.uri,
+            %destination,
             "SIPREC: starting recording"
         );
 
-        Some((session_id, message, destination, transport))
+        let server_name = target.server_name();
+        Some((
+            session_id,
+            SrsRequest {
+                message,
+                destination,
+                transport,
+                server_name,
+            },
+        ))
     }
 
     /// Handle a 200 OK from the SRS — recording is now active.
@@ -314,7 +284,7 @@ impl RecordingManager {
         session_id: &str,
         to_tag: Option<String>,
         local_addr: SocketAddr,
-    ) -> Option<(SipMessage, SocketAddr, Transport)> {
+    ) -> Option<SrsRequest> {
         let mut session = self.sessions.get_mut(session_id)?;
         session.state = RecordingState::Active;
         session.to_tag = to_tag;
@@ -324,61 +294,9 @@ impl RecordingManager {
             "SIPREC: recording active"
         );
 
-        // Build ACK for the 200 OK (same SRS URI parsing as BYE).
-        let srs_host_part = session
-            .srs_uri
-            .strip_prefix("sip:")
-            .or_else(|| session.srs_uri.strip_prefix("sips:"))
-            .unwrap_or(&session.srs_uri);
-        let srs_host_with_params = if let Some(at_pos) = srs_host_part.find('@') {
-            &srs_host_part[at_pos + 1..]
-        } else {
-            srs_host_part
-        };
-
-        let (srs_hostport, uri_params) = match srs_host_with_params.find(';') {
-            Some(pos) => (&srs_host_with_params[..pos], &srs_host_with_params[pos..]),
-            None => (srs_host_with_params, ""),
-        };
-
-        let ack_transport = if uri_params.to_ascii_lowercase().contains("transport=tcp") {
-            Transport::Tcp
-        } else if uri_params.to_ascii_lowercase().contains("transport=tls") {
-            Transport::Tls
-        } else {
-            Transport::Udp
-        };
-
-        let transport_name = match ack_transport {
-            Transport::Tcp => "TCP",
-            Transport::Tls => "TLS",
-            _ => "UDP",
-        };
-
-        let (host_str, port_opt) = if let Some(colon_pos) = srs_hostport.rfind(':') {
-            let potential_port = &srs_hostport[colon_pos + 1..];
-            if let Ok(port) = potential_port.parse::<u16>() {
-                (&srs_hostport[..colon_pos], Some(port))
-            } else {
-                (srs_hostport, None)
-            }
-        } else {
-            (srs_hostport, None)
-        };
-
-        let destination_port = port_opt.unwrap_or(5060);
-        let destination: SocketAddr = format!("{host_str}:{destination_port}")
-            .parse()
-            .unwrap_or(FALLBACK_DESTINATION);
-
-        let mut request_uri = SipUri::new(host_str.to_string());
-        if let Some(port) = port_opt {
-            request_uri = request_uri.with_port(port);
-        }
-        if ack_transport != Transport::Udp {
-            request_uri =
-                request_uri.with_param("transport".to_string(), Some(transport_name.to_string()));
-        }
+        let ack_transport = session.target.transport;
+        let transport_name = session.target.transport_name();
+        let request_uri = session.target.request_uri();
 
         // ACK for 2xx is a new transaction — new branch (RFC 3261 §13.2.2.4).
         let branch = format!("z9hG4bK-rec-ack-{}", uuid::Uuid::new_v4());
@@ -387,7 +305,7 @@ impl RecordingManager {
             transport_name, local_addr, branch
         );
 
-        let mut to_value = format!("<{}>", session.srs_uri);
+        let mut to_value = format!("<{}>", session.target.uri);
         if let Some(ref to_tag) = session.to_tag {
             to_value.push_str(&format!(";tag={to_tag}"));
         }
@@ -415,7 +333,12 @@ impl RecordingManager {
                     session_id = %session_id,
                     "SIPREC: sending ACK to SRS"
                 );
-                Some((ack, destination, ack_transport))
+                Some(SrsRequest {
+                    message: ack,
+                    destination: session.destination,
+                    transport: ack_transport,
+                    server_name: session.target.server_name(),
+                })
             }
             Err(error) => {
                 warn!(session_id = %session_id, %error, "SIPREC: failed to build ACK for SRS");
@@ -478,11 +401,7 @@ impl RecordingManager {
     /// Stop recording a call by sending BYE to SRS.
     ///
     /// Returns a list of BYE messages to send.
-    pub fn stop_recording(
-        &self,
-        call_id: &str,
-        local_addr: SocketAddr,
-    ) -> Vec<(SipMessage, SocketAddr, Transport)> {
+    pub fn stop_recording(&self, call_id: &str, local_addr: SocketAddr) -> Vec<SrsRequest> {
         let session_ids = match self.call_sessions.get(call_id) {
             Some(ids) => ids.clone(),
             None => return Vec::new(),
@@ -499,68 +418,16 @@ impl RecordingManager {
                 session.state = RecordingState::Stopped;
                 let cseq = session.cseq.fetch_add(1, Ordering::Relaxed);
 
-                // Parse SRS URI — extract host, port, transport (same logic as start_recording).
-                let srs_host_part = session
-                    .srs_uri
-                    .strip_prefix("sip:")
-                    .or_else(|| session.srs_uri.strip_prefix("sips:"))
-                    .unwrap_or(&session.srs_uri);
-                let srs_host_with_params = if let Some(at_pos) = srs_host_part.find('@') {
-                    &srs_host_part[at_pos + 1..]
-                } else {
-                    srs_host_part
-                };
-
-                let (srs_hostport, uri_params) = match srs_host_with_params.find(';') {
-                    Some(pos) => (&srs_host_with_params[..pos], &srs_host_with_params[pos..]),
-                    None => (srs_host_with_params, ""),
-                };
-
-                let bye_transport = if uri_params.to_ascii_lowercase().contains("transport=tcp") {
-                    Transport::Tcp
-                } else if uri_params.to_ascii_lowercase().contains("transport=tls") {
-                    Transport::Tls
-                } else {
-                    Transport::Udp
-                };
-
-                let transport_name = match bye_transport {
-                    Transport::Tcp => "TCP",
-                    Transport::Tls => "TLS",
-                    _ => "UDP",
-                };
-
-                let (host_str, port_opt) = if let Some(colon_pos) = srs_hostport.rfind(':') {
-                    let potential_port = &srs_hostport[colon_pos + 1..];
-                    if let Ok(port) = potential_port.parse::<u16>() {
-                        (&srs_hostport[..colon_pos], Some(port))
-                    } else {
-                        (srs_hostport, None)
-                    }
-                } else {
-                    (srs_hostport, None)
-                };
-
-                let destination_port = port_opt.unwrap_or(5060);
-                let destination: SocketAddr = format!("{host_str}:{destination_port}")
-                    .parse()
-                    .unwrap_or(FALLBACK_DESTINATION);
-
-                let mut request_uri = SipUri::new(host_str.to_string());
-                if let Some(port) = port_opt {
-                    request_uri = request_uri.with_port(port);
-                }
-                if bye_transport != Transport::Udp {
-                    request_uri = request_uri
-                        .with_param("transport".to_string(), Some(transport_name.to_string()));
-                }
+                let bye_transport = session.target.transport;
+                let transport_name = session.target.transport_name();
+                let request_uri = session.target.request_uri();
                 let branch = format!("z9hG4bK-rec-bye-{}", uuid::Uuid::new_v4());
                 let via = format!(
                     "SIP/2.0/{} {};branch={}",
                     transport_name, local_addr, branch
                 );
 
-                let mut to_value = format!("<{}>", session.srs_uri);
+                let mut to_value = format!("<{}>", session.target.uri);
                 if let Some(ref to_tag) = session.to_tag {
                     to_value.push_str(&format!(";tag={to_tag}"));
                 }
@@ -580,7 +447,12 @@ impl RecordingManager {
                     .content_length(0)
                     .build()
                 {
-                    bye_messages.push((bye, destination, bye_transport));
+                    bye_messages.push(SrsRequest {
+                        message: bye,
+                        destination: session.destination,
+                        transport: bye_transport,
+                        server_name: session.target.server_name(),
+                    });
                     debug!(
                         session_id = %session_id,
                         "SIPREC: sending BYE to SRS"
@@ -929,6 +801,21 @@ fn build_multipart_body(boundary: &str, sdp: &[u8], metadata_xml: &str) -> Vec<u
 mod tests {
     use super::*;
 
+    fn srs(uri: &str) -> SrsTarget {
+        SrsTarget::parse(uri, Transport::Udp).unwrap()
+    }
+
+    fn legacy_request(request: SrsRequest) -> (SipMessage, SocketAddr, Transport) {
+        (request.message, request.destination, request.transport)
+    }
+
+    fn legacy(
+        (session_id, request): (String, SrsRequest),
+    ) -> (String, SipMessage, SocketAddr, Transport) {
+        let (message, destination, transport) = legacy_request(request);
+        (session_id, message, destination, transport)
+    }
+
     #[test]
     fn recording_state_display() {
         assert_eq!(RecordingState::Pending.to_string(), "pending");
@@ -957,19 +844,22 @@ mod tests {
             "a=sendrecv\r\n",
         );
 
-        let result = manager.start_recording(
-            "call-1",
-            "sip:srs@10.0.0.5:5060",
-            "sip:alice@example.com",
-            "sip:bob@example.com",
-            sdp.as_bytes(),
-            "10.0.0.1:5060".parse().unwrap(),
-            None,
-            None,
-            None,
-            None,
-            None,
-        );
+        let result = manager
+            .start_recording(
+                "call-1",
+                &srs("sip:srs@10.0.0.5:5060"),
+                srs("sip:srs@10.0.0.5:5060").literal_address().unwrap(),
+                "sip:alice@example.com",
+                "sip:bob@example.com",
+                sdp.as_bytes(),
+                "10.0.0.1:5060".parse().unwrap(),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .map(legacy);
 
         assert!(result.is_some());
         let (session_id, message, destination, transport) = result.unwrap();
@@ -1009,7 +899,8 @@ mod tests {
         let (session_id, _, _, _) = manager
             .start_recording(
                 "call-1",
-                "sip:srs@10.0.0.5:5060",
+                &srs("sip:srs@10.0.0.5:5060"),
+                srs("sip:srs@10.0.0.5:5060").literal_address().unwrap(),
                 "sip:alice@example.com",
                 "sip:bob@example.com",
                 sdp.as_bytes(),
@@ -1020,13 +911,16 @@ mod tests {
                 None,
                 None,
             )
+            .map(legacy)
             .unwrap();
 
-        let ack_result = manager.handle_success(
-            &session_id,
-            Some("srs-tag-1".to_string()),
-            "10.0.0.1:5060".parse().unwrap(),
-        );
+        let ack_result = manager
+            .handle_success(
+                &session_id,
+                Some("srs-tag-1".to_string()),
+                "10.0.0.1:5060".parse().unwrap(),
+            )
+            .map(legacy_request);
 
         let session = manager.sessions.get(&session_id).unwrap();
         assert_eq!(session.state, RecordingState::Active);
@@ -1040,7 +934,7 @@ mod tests {
 
         let bytes = ack.to_bytes();
         let raw = String::from_utf8_lossy(&bytes);
-        assert!(raw.starts_with("ACK sip:10.0.0.5:5060 SIP/2.0\r\n"));
+        assert!(raw.starts_with("ACK sip:srs@10.0.0.5:5060 SIP/2.0\r\n"));
         assert!(
             raw.contains(";tag=srs-tag-1"),
             "ACK must include SRS To-tag"
@@ -1068,7 +962,10 @@ mod tests {
         let (session_id, _, _, _) = manager
             .start_recording(
                 "call-1",
-                "sip:srs@10.0.0.5:5080;transport=TCP",
+                &srs("sip:srs@10.0.0.5:5080;transport=TCP"),
+                srs("sip:srs@10.0.0.5:5080;transport=TCP")
+                    .literal_address()
+                    .unwrap(),
                 "sip:alice@example.com",
                 "sip:bob@example.com",
                 sdp.as_bytes(),
@@ -1079,6 +976,7 @@ mod tests {
                 None,
                 None,
             )
+            .map(legacy)
             .unwrap();
 
         let (ack, destination, transport) = manager
@@ -1087,6 +985,7 @@ mod tests {
                 Some("srs-tag-tcp".to_string()),
                 "10.0.0.1:5060".parse().unwrap(),
             )
+            .map(legacy_request)
             .unwrap();
 
         assert_eq!(transport, Transport::Tcp);
@@ -1114,7 +1013,8 @@ mod tests {
         let (session_id, _, _, _) = manager
             .start_recording(
                 "call-1",
-                "sip:srs@10.0.0.5:5060",
+                &srs("sip:srs@10.0.0.5:5060"),
+                srs("sip:srs@10.0.0.5:5060").literal_address().unwrap(),
                 "sip:alice@example.com",
                 "sip:bob@example.com",
                 sdp.as_bytes(),
@@ -1125,6 +1025,7 @@ mod tests {
                 None,
                 None,
             )
+            .map(legacy)
             .unwrap();
 
         manager.handle_failure(&session_id, 503);
@@ -1149,7 +1050,8 @@ mod tests {
         let (session_id, _, _, _) = manager
             .start_recording(
                 "call-1",
-                "sip:srs@10.0.0.5:5060",
+                &srs("sip:srs@10.0.0.5:5060"),
+                srs("sip:srs@10.0.0.5:5060").literal_address().unwrap(),
                 "sip:alice@example.com",
                 "sip:bob@example.com",
                 sdp.as_bytes(),
@@ -1160,16 +1062,23 @@ mod tests {
                 None,
                 None,
             )
+            .map(legacy)
             .unwrap();
 
-        manager.handle_success(
-            &session_id,
-            Some("srs-tag-1".to_string()),
-            "10.0.0.1:5060".parse().unwrap(),
-        );
+        manager
+            .handle_success(
+                &session_id,
+                Some("srs-tag-1".to_string()),
+                "10.0.0.1:5060".parse().unwrap(),
+            )
+            .map(legacy_request);
         assert_eq!(manager.active_count(), 1);
 
-        let bye_messages = manager.stop_recording("call-1", "10.0.0.1:5060".parse().unwrap());
+        let bye_messages = manager
+            .stop_recording("call-1", "10.0.0.1:5060".parse().unwrap())
+            .into_iter()
+            .map(legacy_request)
+            .collect::<Vec<_>>();
         assert_eq!(bye_messages.len(), 1);
 
         let (bye, _destination, _transport) = &bye_messages[0];
@@ -1186,7 +1095,11 @@ mod tests {
     #[test]
     fn stop_recording_no_op_for_non_active() {
         let manager = RecordingManager::new("SIPhon", "0.1.0");
-        let bye_messages = manager.stop_recording("no-such-call", "10.0.0.1:5060".parse().unwrap());
+        let bye_messages = manager
+            .stop_recording("no-such-call", "10.0.0.1:5060".parse().unwrap())
+            .into_iter()
+            .map(legacy_request)
+            .collect::<Vec<_>>();
         assert!(bye_messages.is_empty());
     }
 
@@ -1206,7 +1119,8 @@ mod tests {
         let (session_id, message, _, _) = manager
             .start_recording(
                 "call-1",
-                "sip:srs@10.0.0.5:5060",
+                &srs("sip:srs@10.0.0.5:5060"),
+                srs("sip:srs@10.0.0.5:5060").literal_address().unwrap(),
                 "sip:alice@example.com",
                 "sip:bob@example.com",
                 sdp.as_bytes(),
@@ -1217,6 +1131,7 @@ mod tests {
                 None,
                 None,
             )
+            .map(legacy)
             .unwrap();
 
         // Extract branch from the message
@@ -1481,7 +1396,8 @@ mod tests {
         let (session_id_1, _, _, _) = manager
             .start_recording(
                 "call-1",
-                "sip:srs1@10.0.0.5:5060",
+                &srs("sip:srs1@10.0.0.5:5060"),
+                srs("sip:srs1@10.0.0.5:5060").literal_address().unwrap(),
                 "sip:alice@example.com",
                 "sip:bob@example.com",
                 sdp.as_bytes(),
@@ -1492,12 +1408,14 @@ mod tests {
                 None,
                 None,
             )
+            .map(legacy)
             .unwrap();
 
         let (session_id_2, _, _, _) = manager
             .start_recording(
                 "call-1",
-                "sip:srs2@10.0.0.6:5060",
+                &srs("sip:srs2@10.0.0.6:5060"),
+                srs("sip:srs2@10.0.0.6:5060").literal_address().unwrap(),
                 "sip:alice@example.com",
                 "sip:bob@example.com",
                 sdp.as_bytes(),
@@ -1508,26 +1426,35 @@ mod tests {
                 None,
                 None,
             )
+            .map(legacy)
             .unwrap();
 
         assert_ne!(session_id_1, session_id_2);
         assert!(manager.is_recording("call-1"));
 
         // Activate both
-        manager.handle_success(
-            &session_id_1,
-            Some("tag-1".to_string()),
-            "10.0.0.1:5060".parse().unwrap(),
-        );
-        manager.handle_success(
-            &session_id_2,
-            Some("tag-2".to_string()),
-            "10.0.0.1:5060".parse().unwrap(),
-        );
+        manager
+            .handle_success(
+                &session_id_1,
+                Some("tag-1".to_string()),
+                "10.0.0.1:5060".parse().unwrap(),
+            )
+            .map(legacy_request);
+        manager
+            .handle_success(
+                &session_id_2,
+                Some("tag-2".to_string()),
+                "10.0.0.1:5060".parse().unwrap(),
+            )
+            .map(legacy_request);
         assert_eq!(manager.active_count(), 2);
 
         // Stop all recordings for the call
-        let bye_messages = manager.stop_recording("call-1", "10.0.0.1:5060".parse().unwrap());
+        let bye_messages = manager
+            .stop_recording("call-1", "10.0.0.1:5060".parse().unwrap())
+            .into_iter()
+            .map(legacy_request)
+            .collect::<Vec<_>>();
         assert_eq!(bye_messages.len(), 2);
         assert_eq!(manager.active_count(), 0);
     }
@@ -1548,7 +1475,10 @@ mod tests {
         let (_, message, destination, transport) = manager
             .start_recording(
                 "call-1",
-                "sip:10.0.0.5:5080;transport=TCP",
+                &srs("sip:10.0.0.5:5080;transport=TCP"),
+                srs("sip:10.0.0.5:5080;transport=TCP")
+                    .literal_address()
+                    .unwrap(),
                 "sip:alice@example.com",
                 "sip:bob@example.com",
                 sdp.as_bytes(),
@@ -1559,6 +1489,7 @@ mod tests {
                 None,
                 None,
             )
+            .map(legacy)
             .unwrap();
 
         // Transport should be TCP, not UDP.
@@ -1591,7 +1522,8 @@ mod tests {
         let (_, message, destination, transport) = manager
             .start_recording(
                 "call-1",
-                "sip:srs@10.0.0.5:5060",
+                &srs("sip:srs@10.0.0.5:5060"),
+                srs("sip:srs@10.0.0.5:5060").literal_address().unwrap(),
                 "sip:alice@example.com",
                 "sip:bob@example.com",
                 sdp.as_bytes(),
@@ -1602,6 +1534,7 @@ mod tests {
                 None,
                 None,
             )
+            .map(legacy)
             .unwrap();
 
         // Default transport should be UDP.
@@ -1611,7 +1544,7 @@ mod tests {
         let bytes = message.to_bytes();
         let raw = String::from_utf8_lossy(&bytes);
         // RURI should not have transport param when UDP.
-        assert!(raw.contains("INVITE sip:10.0.0.5:5060 SIP/2.0"));
+        assert!(raw.contains("INVITE sip:srs@10.0.0.5:5060 SIP/2.0"));
         assert!(raw.contains("SIP/2.0/UDP"));
     }
 
@@ -1631,7 +1564,8 @@ mod tests {
         let (_, _, destination, _) = manager
             .start_recording(
                 "call-1",
-                "sip:10.0.0.5",
+                &srs("sip:10.0.0.5"),
+                srs("sip:10.0.0.5").literal_address().unwrap(),
                 "sip:alice@example.com",
                 "sip:bob@example.com",
                 sdp.as_bytes(),
@@ -1642,6 +1576,7 @@ mod tests {
                 None,
                 None,
             )
+            .map(legacy)
             .unwrap();
 
         // Should default to port 5060.
@@ -1664,7 +1599,10 @@ mod tests {
         let (session_id, _, _, _) = manager
             .start_recording(
                 "call-1",
-                "sip:10.0.0.5:5080;transport=TCP",
+                &srs("sip:10.0.0.5:5080;transport=TCP"),
+                srs("sip:10.0.0.5:5080;transport=TCP")
+                    .literal_address()
+                    .unwrap(),
                 "sip:alice@example.com",
                 "sip:bob@example.com",
                 sdp.as_bytes(),
@@ -1675,15 +1613,22 @@ mod tests {
                 None,
                 None,
             )
+            .map(legacy)
             .unwrap();
 
-        manager.handle_success(
-            &session_id,
-            Some("srs-tag-1".to_string()),
-            "10.0.0.1:5060".parse().unwrap(),
-        );
+        manager
+            .handle_success(
+                &session_id,
+                Some("srs-tag-1".to_string()),
+                "10.0.0.1:5060".parse().unwrap(),
+            )
+            .map(legacy_request);
 
-        let bye_messages = manager.stop_recording("call-1", "10.0.0.1:5060".parse().unwrap());
+        let bye_messages = manager
+            .stop_recording("call-1", "10.0.0.1:5060".parse().unwrap())
+            .into_iter()
+            .map(legacy_request)
+            .collect::<Vec<_>>();
         assert_eq!(bye_messages.len(), 1);
 
         let (bye, destination, transport) = &bye_messages[0];
@@ -1711,7 +1656,8 @@ mod tests {
         let (_, message, _, _) = manager
             .start_recording(
                 "call-1",
-                "sip:srs@10.0.0.5:5060",
+                &srs("sip:srs@10.0.0.5:5060"),
+                srs("sip:srs@10.0.0.5:5060").literal_address().unwrap(),
                 "sip:alice@example.com",
                 "sip:bob@example.com",
                 sdp.as_bytes(),
@@ -1722,6 +1668,7 @@ mod tests {
                 None,
                 Some("SIPhon/0.1.3"),
             )
+            .map(legacy)
             .unwrap();
 
         let bytes = message.to_bytes();
@@ -1847,7 +1794,8 @@ mod tests {
         let (_session_id, message, _destination, _transport) = manager
             .start_recording(
                 "call-dual",
-                "sip:srs@10.0.0.5:5060",
+                &srs("sip:srs@10.0.0.5:5060"),
+                srs("sip:srs@10.0.0.5:5060").literal_address().unwrap(),
                 "sip:alice@example.com",
                 "sip:bob@example.com",
                 fallback_sdp.as_bytes(),
@@ -1858,6 +1806,7 @@ mod tests {
                 Some(("", "subscriber-to-tag")),
                 None,
             )
+            .map(legacy)
             .unwrap();
 
         let bytes = message.to_bytes();
@@ -1910,7 +1859,8 @@ mod tests {
         let (_session_id, message, _destination, _transport) = manager
             .start_recording(
                 "call-single",
-                "sip:srs@10.0.0.5:5060",
+                &srs("sip:srs@10.0.0.5:5060"),
+                srs("sip:srs@10.0.0.5:5060").literal_address().unwrap(),
                 "sip:alice@example.com",
                 "sip:bob@example.com",
                 fallback_sdp.as_bytes(),
@@ -1921,6 +1871,7 @@ mod tests {
                 None,
                 None,
             )
+            .map(legacy)
             .unwrap();
 
         let bytes = message.to_bytes();
@@ -1954,7 +1905,8 @@ mod tests {
         let (old_id, old_message, _, _) = manager
             .start_recording(
                 "old-call",
-                "sip:srs@10.0.0.5:5060",
+                &srs("sip:srs@10.0.0.5:5060"),
+                srs("sip:srs@10.0.0.5:5060").literal_address().unwrap(),
                 "sip:alice@example.com",
                 "sip:bob@example.com",
                 sdp.as_bytes(),
@@ -1965,13 +1917,15 @@ mod tests {
                 None,
                 None,
             )
+            .map(legacy)
             .unwrap();
 
         // One fresh session that must survive the sweep.
         let (fresh_id, _, _, _) = manager
             .start_recording(
                 "fresh-call",
-                "sip:srs@10.0.0.5:5060",
+                &srs("sip:srs@10.0.0.5:5060"),
+                srs("sip:srs@10.0.0.5:5060").literal_address().unwrap(),
                 "sip:alice@example.com",
                 "sip:bob@example.com",
                 sdp.as_bytes(),
@@ -1982,6 +1936,7 @@ mod tests {
                 None,
                 None,
             )
+            .map(legacy)
             .unwrap();
 
         // Capture the old session's branch so we can assert its alias is cleared.
@@ -2008,5 +1963,118 @@ mod tests {
         // Fresh session and its aliases are untouched.
         assert!(manager.sessions.get(&fresh_id).is_some());
         assert!(manager.call_sessions.get("fresh-call").is_some());
+    }
+
+    const ONE_STREAM_SDP: &str = concat!(
+        "v=0\r\n",
+        "o=- 1 1 IN IP4 192.0.2.1\r\n",
+        "s=-\r\n",
+        "c=IN IP4 192.0.2.1\r\n",
+        "t=0 0\r\n",
+        "m=audio 10000 RTP/AVP 0\r\n",
+        "a=sendrecv\r\n",
+    );
+
+    fn start_named(
+        manager: &RecordingManager,
+        uri: &str,
+        default: Transport,
+    ) -> (String, SrsRequest) {
+        manager
+            .start_recording(
+                "call-named",
+                &SrsTarget::parse(uri, default).unwrap(),
+                "203.0.113.7:5060".parse().unwrap(),
+                "sip:alice@example.com",
+                "sip:bob@example.com",
+                ONE_STREAM_SDP.as_bytes(),
+                "192.0.2.1:5060".parse().unwrap(),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+    }
+
+    fn raw(message: &SipMessage) -> String {
+        String::from_utf8_lossy(&message.to_bytes()).into_owned()
+    }
+
+    /// RFC 7866 §6.1.1: the SRC's Contact carries +sip.src, next to Require: siprec.
+    #[test]
+    fn the_invite_carries_both_recording_session_markers() {
+        let manager = RecordingManager::new("SIPhon", "0.1.0");
+        let (_, invite) = start_named(&manager, "sip:srs@recorder.example.com", Transport::Udp);
+        let raw = raw(&invite.message);
+        assert!(raw.contains("Require: siprec\r\n"), "{raw}");
+        assert!(
+            raw.contains("Contact: <sip:recorder@192.0.2.1:5060>;+sip.src\r\n"),
+            "{raw}"
+        );
+    }
+
+    /// An SRS named by host keeps its name in the Request-URI and the To,
+    /// and the INVITE goes where the name resolved to.
+    #[test]
+    fn a_named_srs_keeps_its_name_and_goes_to_the_resolved_address() {
+        let manager = RecordingManager::new("SIPhon", "0.1.0");
+        let (_, invite) = start_named(&manager, "sip:srs@recorder.example.com", Transport::Udp);
+        let raw = raw(&invite.message);
+        assert!(
+            raw.starts_with("INVITE sip:srs@recorder.example.com SIP/2.0\r\n"),
+            "{raw}"
+        );
+        assert!(
+            raw.contains("To: <sip:srs@recorder.example.com>\r\n"),
+            "{raw}"
+        );
+        assert_eq!(invite.destination, "203.0.113.7:5060".parse().unwrap());
+        assert_eq!(invite.server_name, None);
+    }
+
+    /// `lawful_intercept.siprec.transport` applies when the URI names none.
+    #[test]
+    fn the_configured_transport_carries_the_invite() {
+        let manager = RecordingManager::new("SIPhon", "0.1.0");
+        let (_, invite) = start_named(&manager, "sip:recorder.example.com", Transport::Tcp);
+        assert_eq!(invite.transport, Transport::Tcp);
+        let raw = raw(&invite.message);
+        assert!(
+            raw.starts_with("INVITE sip:recorder.example.com;transport=TCP SIP/2.0\r\n"),
+            "{raw}"
+        );
+        assert!(raw.contains("Via: SIP/2.0/TCP 192.0.2.1:5060;"), "{raw}");
+    }
+
+    /// The ACK and the BYE go where the INVITE went, under the SRS's name.
+    #[test]
+    fn ack_and_bye_follow_the_invite_to_the_resolved_address() {
+        let manager = RecordingManager::new("SIPhon", "0.1.0");
+        let (session_id, _) = start_named(
+            &manager,
+            "sip:srs@recorder.example.com;transport=tls",
+            Transport::Udp,
+        );
+        let ack = manager
+            .handle_success(
+                &session_id,
+                Some("srs-tag".to_string()),
+                "192.0.2.1:5060".parse().unwrap(),
+            )
+            .unwrap();
+        assert_eq!(ack.destination, "203.0.113.7:5060".parse().unwrap());
+        assert_eq!(ack.transport, Transport::Tls);
+        assert_eq!(ack.server_name.as_deref(), Some("recorder.example.com"));
+        assert!(raw(&ack.message)
+            .starts_with("ACK sip:srs@recorder.example.com;transport=TLS SIP/2.0\r\n"));
+
+        let byes = manager.stop_recording("call-named", "192.0.2.1:5060".parse().unwrap());
+        assert_eq!(byes.len(), 1);
+        assert_eq!(byes[0].destination, "203.0.113.7:5060".parse().unwrap());
+        assert_eq!(byes[0].server_name.as_deref(), Some("recorder.example.com"));
+        assert!(raw(&byes[0].message)
+            .starts_with("BYE sip:srs@recorder.example.com;transport=TLS SIP/2.0\r\n"));
     }
 }

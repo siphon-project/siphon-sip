@@ -136,7 +136,7 @@ pub(super) fn test_dispatcher_with_uac_mtu(
         gateway: None,
         registrant_manager: None,
         recording_manager: Arc::new(crate::siprec::RecordingManager::new("siphon", "test")),
-        li_siprec_srs_uri: None,
+        li_siprec_target: None,
         li_siprec_rtpengine_profile: None,
         srs_manager: None,
         ipsec_manager: None,

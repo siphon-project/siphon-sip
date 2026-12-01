@@ -898,6 +898,11 @@ impl Config {
         if !lawful_intercept.enabled {
             return Ok(());
         }
+        if let Some(siprec) = &lawful_intercept.siprec {
+            siprec.target().map_err(|error| {
+                SiphonError::Config(format!("lawful_intercept.siprec: {error}"))
+            })?;
+        }
         if lawful_intercept.x2.is_some() {
             if let Some(identifier) = lawful_intercept.x2_network_function_id() {
                 crate::li::pdu::validate_network_function_id(identifier).map_err(|reason| {

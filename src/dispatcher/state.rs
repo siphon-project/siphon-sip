@@ -195,8 +195,8 @@ pub struct DispatcherState {
     pub registrant_manager: Option<Arc<crate::registrant::RegistrantManager>>,
     /// SIPREC recording manager (SRC role — sends recordings to external SRS).
     pub recording_manager: Arc<crate::siprec::RecordingManager>,
-    /// SRS URI from lawful_intercept.siprec config (used when li.record() is called).
-    pub li_siprec_srs_uri: Option<String>,
+    /// The SRS of lawful_intercept.siprec (used when li.record() is called).
+    pub li_siprec_target: Option<crate::siprec::SrsTarget>,
     /// RTPEngine profile name for SIPREC SRC subscribe commands.
     pub li_siprec_rtpengine_profile: Option<String>,
     /// SRS — Session Recording Server manager (receives SIPREC INVITEs from external SRCs).

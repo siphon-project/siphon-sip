@@ -26,6 +26,11 @@ entry, but a working config keeps working.
 
 ### Fixed
 
+- SIPREC recording client (`li.record()`): the recording INVITE's Contact carries the `+sip.src` feature tag (RFC 7866 §6.1.1). Without it a compliant SRS, siphon's own included, refused every recording with `400 Not A Recording Session` (§6.2).
+- SIPREC recording client: an `srs_uri` naming its SRS by host is resolved per RFC 3263 when the recording starts, and the host stays in the Request-URI and To of the INVITE, ACK and BYE. Before, a host that was not an IP literal fell back to `0.0.0.0:5060`, so the INVITE never reached the SRS. The ACK and BYE go to the address the INVITE went to, and over TLS the host is the SNI and certificate name. A name that does not resolve logs an error and the call is not recorded; no media is forked toward it.
+- SIPREC recording client: `lawful_intercept.siprec.transport` (default `tcp`) is the transport when `srs_uri` names none; the URI's `transport=` parameter still wins and `sips:` is TLS. Before, the setting was ignored and a URI without `transport=` went over UDP. A deployment that relied on that sets `transport: udp`.
+- SIPREC recording client: the Request-URI keeps the user part of `srs_uri` (RFC 3261 §8.1.1.1); it was dropped.
+- `lawful_intercept.siprec` with an `srs_uri` that is no `sip:`/`sips:` URI, or a `transport` other than udp, tcp or tls, is refused at config load on an enabled block.
 - The same-party check behind a `Replaces` (RFC 3891 §3) read a dialog siphon placed as the `To` it sent, the number the caller dialled, rather than the user it rang. A handset that answered a call to a group or reception number was therefore never the same party as the handset calling out from that socket, and its attended transfer was refused (`adopt_peer`: `replaces-not-referrers`; `b2bua.adopt_replaced`: 403). A dialed leg is now the Request-URI siphon sent.
 ### Changed
 

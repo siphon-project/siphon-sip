@@ -520,10 +520,20 @@ pub fn start_li_recording(
     call_id: &str,
     state: &DispatcherState,
     snapshot: &BLegResponseSnapshot,
-    li_srs_uri: Option<&str>,
+    target: &crate::siprec::SrsTarget,
     sdp_body: &[u8],
 ) {
-    if let Some(srs_uri) = li_srs_uri {
+    {
+        // Where the SRS is, before any media is forked toward it: a name is
+        // resolved per RFC 3263, never guessed at.
+        let Some(destination) = resolve_srs(target, state) else {
+            error!(
+                call_id = %call_id,
+                srs = %target.uri,
+                "SIPREC: the SRS does not resolve; call not recorded"
+            );
+            return;
+        };
         let sdp = &sdp_body;
         if let Some(invite_arc) = &snapshot.a_leg_invite {
             let Ok(invite) = invite_arc.lock() else {
@@ -639,39 +649,62 @@ pub fn start_li_recording(
             let tags_ref = tags_for_unsubscribe
                 .as_ref()
                 .map(|(ft, tt)| (ft.as_str(), tt.as_str()));
-            if let Some((_session_id, rec_invite, destination, transport)) =
-                state.recording_manager.start_recording(
-                    call_id,
-                    srs_uri,
-                    &caller_uri,
-                    &callee_uri,
-                    sdp,
-                    state.local_addr,
-                    caller_sdp.as_deref(),
-                    callee_sdp.as_deref(),
-                    Some(&a_sip_call_id),
-                    tags_ref,
-                    state.identity.load().user_agent.as_deref(),
-                )
-            {
-                let data = Bytes::from(rec_invite.to_bytes());
-                let target = RelayTarget {
-                    address: destination,
-                    transport: Some(transport),
-                    server_name: None,
-                    verify_server: None,
-                };
-                send_to_target(
-                    data,
-                    &target,
-                    transport,
-                    ConnectionId::default(),
-                    None,
-                    state,
-                );
+            if let Some((_session_id, invite)) = state.recording_manager.start_recording(
+                call_id,
+                target,
+                destination,
+                &caller_uri,
+                &callee_uri,
+                sdp,
+                state.local_addr,
+                caller_sdp.as_deref(),
+                callee_sdp.as_deref(),
+                Some(&a_sip_call_id),
+                tags_ref,
+                state.identity.load().user_agent.as_deref(),
+            ) {
+                send_to_srs(invite, state);
             }
         }
     }
+}
+
+/// The address of the SRS: its IP literal, or the first RFC 3263 target its
+/// name resolves to.
+fn resolve_srs(target: &crate::siprec::SrsTarget, state: &DispatcherState) -> Option<SocketAddr> {
+    if let Some(address) = target.literal_address() {
+        return Some(address);
+    }
+    let transport_hint = target.transport_name().to_ascii_lowercase();
+    crate::script::blocking::block_on_released(state.dns_resolver.resolve(
+        &target.host,
+        target.port,
+        target.scheme(),
+        Some(&transport_hint),
+    ))
+    .into_iter()
+    .next()
+    .map(|resolved| resolved.address)
+}
+
+/// Send a request of a recording dialog to the SRS, over the session's
+/// transport, presenting the SRS's name on a TLS connection.
+pub fn send_to_srs(request: crate::siprec::SrsRequest, state: &DispatcherState) {
+    let data = Bytes::from(request.message.to_bytes());
+    let target = RelayTarget {
+        address: request.destination,
+        transport: Some(request.transport),
+        server_name: request.server_name,
+        verify_server: None,
+    };
+    send_to_target(
+        data,
+        &target,
+        request.transport,
+        ConnectionId::default(),
+        None,
+        state,
+    );
 }
 
 /// The caller's 2xx when the callee's carried no SDP, which a callee may send

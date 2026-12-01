@@ -882,11 +882,18 @@ pub async fn run(
             product_name,
             product_version,
         )),
-        li_siprec_srs_uri: config
+        // Config load refuses an unusable srs_uri on an enabled block; one on
+        // a disabled block records nothing, as li.record() is off there.
+        li_siprec_target: config
             .lawful_intercept
             .as_ref()
             .and_then(|li| li.siprec.as_ref())
-            .map(|siprec| siprec.srs_uri.clone()),
+            .and_then(|siprec| {
+                siprec
+                    .target()
+                    .map_err(|error| error!(%error, "lawful_intercept.siprec: no SRS"))
+                    .ok()
+            }),
         li_siprec_rtpengine_profile: config
             .lawful_intercept
             .as_ref()
