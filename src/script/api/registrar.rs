@@ -15,6 +15,8 @@ use crate::registrar::{normalize_aor, proxy_grant, reginfo, Contact, Registrar, 
 use crate::sip::headers::nameaddr::{contact_wildcard, ContactWildcard, NameAddr};
 use crate::sip::message::SipMessage;
 
+mod register_contacts;
+
 /// Grace seconds added to the registrar's granted Expires when caching a
 /// binding on a proxy. Sized to one SIP non-INVITE transaction timeout
 /// (RFC 3261 Timer F = 64·T1 = 32 s) so a NOTIFY[reg-event;state=terminated]
@@ -670,32 +672,17 @@ impl PyRegistrar {
             }
         }
 
-        // Every Contact entry must parse before anything is stored: one the
-        // registrar cannot read is a 400 (RFC 3261 §10.3 step 6, §21.4.1), never
-        // a 200 that silently binds nothing.
-        let mut parsed_contacts = Vec::new();
-        for raw in &contact_values {
-            match NameAddr::parse_multi(raw) {
-                Ok(addrs) => parsed_contacts.extend(addrs),
-                Err(error) => {
-                    tracing::warn!(
-                        aor = %aor.escape_debug(),
-                        contact = %raw.escape_debug(),
-                        %error,
-                        "rejecting REGISTER: unparsable Contact"
-                    );
-                    if let Some(metrics) = crate::metrics::try_metrics() {
-                        metrics
-                            .registrar_refusals_total
-                            .with_label_values(&["bad_contact"])
-                            .inc();
-                    }
-                    drop(message);
-                    request.set_reply(400, "Bad Request".to_string());
-                    return Ok(false);
-                }
+        // Every Contact must parse before anything is stored: one that does not
+        // is a 400, never a 200 that binds nothing.
+        let parsed_contacts = match register_contacts::parse_all(&contact_values) {
+            Ok(parsed) => parsed,
+            Err(bad) => {
+                bad.refuse(&aor);
+                drop(message);
+                request.set_reply(400, "Bad Request".to_string());
+                return Ok(false);
             }
-        }
+        };
 
         // Extract source address for NAT traversal (like OpenSIPS received_avp).
         let source_addr = request.source_socket_addr();
@@ -1136,12 +1123,11 @@ impl PyRegistrar {
                 Ok(addrs) => addrs,
                 Err(error) => {
                     // The AS's reply, not ours to refuse: skip it, but say so.
-                    tracing::warn!(
-                        aor = %aor.escape_debug(),
-                        contact = %raw.escape_debug(),
-                        %error,
-                        "save_as_contact: skipping unparsable Contact"
-                    );
+                    let bad = register_contacts::BadContact {
+                        raw: raw.clone(),
+                        error,
+                    };
+                    bad.log(&aor, "save_as_contact (skipped)");
                     continue;
                 }
             };
@@ -1559,23 +1545,14 @@ impl PyRegistrar {
             .cloned()
             .unwrap_or_default();
 
-        // Parse every entry before storing any, so an unparsable Contact stores
-        // nothing and is raised rather than skipped.
-        let mut parsed_contacts = Vec::new();
-        for raw in &contact_values {
-            let nameaddrs = NameAddr::parse_multi(raw).map_err(|error| {
-                tracing::warn!(
-                    aor = %aor.escape_debug(),
-                    contact = %raw.escape_debug(),
-                    %error,
-                    "save_pending: unparsable Contact"
-                );
-                pyo3::exceptions::PyValueError::new_err(format!(
-                    "save_pending: unparsable Contact {raw:?}: {error}"
-                ))
-            })?;
-            parsed_contacts.extend(nameaddrs);
-        }
+        // An unparsable Contact stores nothing and is raised, not skipped.
+        let parsed_contacts = register_contacts::parse_all(&contact_values).map_err(|bad| {
+            bad.log(&aor, "save_pending");
+            pyo3::exceptions::PyValueError::new_err(format!(
+                "save_pending: unparsable Contact {:?}: {}",
+                bad.raw, bad.error
+            ))
+        })?;
         for nameaddr in parsed_contacts {
             let expires = nameaddr.expires.unwrap_or(default_expires);
             let q = nameaddr.q.unwrap_or(1.0);
