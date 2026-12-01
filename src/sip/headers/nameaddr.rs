@@ -455,6 +455,63 @@ mod tests {
         assert_eq!(entries.len(), 2);
     }
 
+    /// TS 24.229 7.9A / RFC 3840 §9: several ICSIs in one quoted,
+    /// comma-separated `+g.3gpp.icsi-ref` are one binding, not five.
+    #[test]
+    fn several_icsis_in_one_quoted_feature_tag_are_one_binding() {
+        let contact = concat!(
+            "<sip:ue1@192.0.2.20;transport=ws>;+sip.ice;reg-id=1;",
+            "+sip.instance=\"<urn:uuid:00000000-0000-4000-8000-000000000002>\";",
+            "+g.3gpp.icsi-ref=\"urn%3Aurn-7%3A3gpp-service.ims.icsi.mcptt,",
+            "urn%3Aurn-7%3A3gpp-service.ims.icsi.mcvideo,",
+            "urn%3Aurn-7%3A3gpp-service.ims.icsi.mcdata,",
+            "urn%3Aurn-7%3A3gpp-service.ims.icsi.mcdata.sds,",
+            "urn%3Aurn-7%3A3gpp-service.ims.icsi.mcdata.fd\";",
+            "+g.3gpp.mcdata.sds;+g.3gpp.mcdata.fd;expires=600",
+        );
+        let entries = NameAddr::parse_multi(contact).unwrap();
+        assert_eq!(entries.len(), 1);
+        let entry = &entries[0];
+        assert_eq!(entry.expires, Some(600));
+        let param = |name: &str| {
+            entry
+                .other_params
+                .iter()
+                .find(|(key, _)| key == name)
+                .and_then(|(_, value)| value.clone())
+        };
+        assert!(param("+sip.instance")
+            .unwrap()
+            .contains("urn:uuid:00000000-0000-4000-8000-000000000002"));
+        let icsis = param("+g.3gpp.icsi-ref").unwrap();
+        assert_eq!(icsis.trim_matches('"').split(',').count(), 5, "{icsis}");
+        assert!(icsis.contains("icsi.mcdata.fd"), "{icsis}");
+    }
+
+    #[test]
+    fn a_quoted_comma_in_a_parameter_leaves_the_next_binding_its_own() {
+        let entries = NameAddr::parse_multi(
+            r#"<sip:a@192.0.2.1>;+g.3gpp.icsi-ref="u1,u2", <sip:b@192.0.2.2>;expires=60"#,
+        )
+        .unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].uri.host, "192.0.2.1");
+        assert_eq!(entries[0].expires, None);
+        assert_eq!(entries[1].uri.host, "192.0.2.2");
+        assert_eq!(entries[1].expires, Some(60));
+    }
+
+    #[test]
+    fn a_quoted_pair_inside_a_parameter_value_does_not_end_it() {
+        let entries = NameAddr::parse_multi(
+            r#"<sip:a@192.0.2.1>;note="say \"x, y\"; z";expires=30, <sip:b@192.0.2.2>"#,
+        )
+        .unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].expires, Some(30));
+        assert_eq!(entries[1].uri.host, "192.0.2.2");
+    }
+
     #[test]
     fn parse_display_name_and_tag() {
         let na = NameAddr::parse("\"Alice\" <sip:alice@atlanta.com>;tag=1928301774").unwrap();

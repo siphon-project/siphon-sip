@@ -257,14 +257,17 @@ pub fn cancel_on_first_provisional(branch: &str, state: &DispatcherState) {
 
 /// Build the CANCEL for `leg` from its stashed INVITE (RFC 3261 §9.1: the same
 /// Via branch and CSeq number) and put it on the wire, from the socket the
-/// INVITE left on. Sending it ends the INVITE's own retransmissions.
+/// INVITE left on. Sending it ends the INVITE's own retransmissions. It
+/// carries the `Reason` decided when the leg was given up on (RFC 3326).
 fn send_branch_cancel(leg: &crate::b2bua::actor::Leg, state: &DispatcherState) {
     // An INVITE delivered after its own CANCEL would start the branch ringing
     // again, with nothing left to cancel it. Arming the CANCEL stops it; this
     // covers a CANCEL that cannot be built.
     state.b2bua_retransmits.disarm_branch(&leg.branch);
     let cancel = match leg.b_leg_invite.as_ref().map(|invite| invite.lock()) {
-        Some(Ok(invite)) => build_cancel_from_invite(&invite),
+        Some(Ok(invite)) => {
+            build_cancel_from_invite(&invite, state.call_actors.cancel_reasons(&leg.branch))
+        }
         Some(Err(_)) => {
             error!(
                 branch = %leg.branch,

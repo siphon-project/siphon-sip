@@ -3270,9 +3270,9 @@ dependencies = [
 
 [[package]]
 name = "siphon-rtp-proto"
-version = "0.30.0"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6866a848b367a5ec6164de896c3600334327a812429a24fe8a5e7b5bb9495fa4"
+checksum = "019e17efffe15000bc50a9256731c8f2c8261cd55a7e77fb08a45127d227ff27"
 dependencies = [
  "serde",
  "serde_json",
@@ -3309,8 +3309,8 @@ dependencies = [
 
 [[package]]
 name = "siphon-sip"
-version = "1.21.0"
-source = "git+https://github.com/siphon-project/siphon-sip?branch=main#87a2b59f84958eb0cb1117743e5b05a671ce5122"
+version = "1.21.1"
+source = "git+https://github.com/siphon-project/siphon-sip?branch=main#fa093689dc05cec168923fd678369455d2be37cd"
 dependencies = [
  "aes",
  "arc-swap",

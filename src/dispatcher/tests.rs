@@ -4789,6 +4789,25 @@ fn build_self_identity_skips_wildcard_binds_but_keeps_the_fallbacks() {
     );
 }
 
+/// A comma inside a quoted display name or header parameter (RFC 3261 §25.1
+/// quoted-string) does not end the route entry.
+#[test]
+fn flatten_record_route_headers_keeps_a_quoted_comma_in_its_entry() {
+    let headers = vec![concat!(
+        "\"Edge, west\" <sip:192.0.2.1;lr>;note=\"a, b\", ",
+        "<sip:192.0.2.2;lr>"
+    )
+    .to_string()];
+    let routes = flatten_record_route_headers(&headers);
+    assert_eq!(
+        routes,
+        vec![
+            "\"Edge, west\" <sip:192.0.2.1;lr>;note=\"a, b\"".to_string(),
+            "<sip:192.0.2.2;lr>".to_string(),
+        ]
+    );
+}
+
 #[test]
 fn flatten_record_route_headers_single_line_multi_uri() {
     // RFC 3261 §7.3.1 allows multiple comma-separated URIs on a single header line.
@@ -6864,7 +6883,7 @@ fn b_leg_invite_sample() -> SipMessage {
 #[test]
 fn cancel_preserves_invite_via_branch() {
     let invite = b_leg_invite_sample();
-    let cancel = build_cancel_from_invite(&invite).unwrap();
+    let cancel = build_cancel_from_invite(&invite, &[]).unwrap();
     let via = cancel.headers.via().unwrap();
     assert!(
         via.contains("branch=z9hG4bK-bleg-INVITE-BRANCH"),
@@ -6875,7 +6894,7 @@ fn cancel_preserves_invite_via_branch() {
 #[test]
 fn cancel_preserves_invite_cseq_number() {
     let invite = b_leg_invite_sample();
-    let cancel = build_cancel_from_invite(&invite).unwrap();
+    let cancel = build_cancel_from_invite(&invite, &[]).unwrap();
     let cseq = cancel.headers.cseq().unwrap();
     assert_eq!(
         cseq, "1 CANCEL",
@@ -6886,7 +6905,7 @@ fn cancel_preserves_invite_cseq_number() {
 #[test]
 fn cancel_keeps_from_to_callid_verbatim() {
     let invite = b_leg_invite_sample();
-    let cancel = build_cancel_from_invite(&invite).unwrap();
+    let cancel = build_cancel_from_invite(&invite, &[]).unwrap();
     assert_eq!(
         cancel.headers.from().unwrap(),
         "<sip:+12025550123@siphon.example.com>;tag=b2bua-from-tag-XYZ",
@@ -6898,7 +6917,7 @@ fn cancel_keeps_from_to_callid_verbatim() {
 #[test]
 fn cancel_request_line_method_is_cancel_with_invite_ruri() {
     let invite = b_leg_invite_sample();
-    let cancel = build_cancel_from_invite(&invite).unwrap();
+    let cancel = build_cancel_from_invite(&invite, &[]).unwrap();
     match &cancel.start_line {
         StartLine::Request(rl) => {
             assert_eq!(rl.method, Method::Cancel);
@@ -6912,7 +6931,7 @@ fn cancel_request_line_method_is_cancel_with_invite_ruri() {
 #[test]
 fn cancel_strips_body_and_body_bearing_headers() {
     let invite = b_leg_invite_sample();
-    let cancel = build_cancel_from_invite(&invite).unwrap();
+    let cancel = build_cancel_from_invite(&invite, &[]).unwrap();
     assert!(cancel.body.is_empty(), "CANCEL must carry no body");
     assert_eq!(cancel.headers.content_length(), Some(0));
     assert!(
@@ -6937,7 +6956,7 @@ fn cancel_strips_body_and_body_bearing_headers() {
 #[test]
 fn cancel_keeps_route_set() {
     let invite = b_leg_invite_sample();
-    let cancel = build_cancel_from_invite(&invite).unwrap();
+    let cancel = build_cancel_from_invite(&invite, &[]).unwrap();
     assert_eq!(
         cancel.headers.get("Route").map(String::as_str),
         Some("<sip:icscf.example.com:5060;lr>"),
@@ -6948,7 +6967,7 @@ fn cancel_keeps_route_set() {
 #[test]
 fn cancel_keeps_max_forwards() {
     let invite = b_leg_invite_sample();
-    let cancel = build_cancel_from_invite(&invite).unwrap();
+    let cancel = build_cancel_from_invite(&invite, &[]).unwrap();
     assert_eq!(cancel.headers.max_forwards(), Some(70));
 }
 
@@ -6956,7 +6975,7 @@ fn cancel_keeps_max_forwards() {
 fn cancel_returns_none_for_response_input() {
     // Defensive: build_cancel_from_invite must reject responses.
     let response = build_response(&b_leg_invite_sample(), 100, "Trying", None, &[]);
-    assert!(build_cancel_from_invite(&response).is_none());
+    assert!(build_cancel_from_invite(&response, &[]).is_none());
 }
 
 // --- 2xx-after-CANCEL glare: ACK builder (RFC 3261 §13.2.2.4) ---
