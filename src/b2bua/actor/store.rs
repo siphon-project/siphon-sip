@@ -448,7 +448,8 @@ impl CallActorStore {
     pub fn detach_a_leg_for_adoption(&self, call_id: &str) -> Option<Leg> {
         let (_, mut call) = self.calls.remove(call_id)?;
         call.shutdown_actors();
-        self.registry.remove_branch(&call.a_leg.branch);
+        // The A-leg's branch is not in the branch index (see
+        // `create_call_with_id`): in a spiral it is another call's B-leg's.
         // The call its watches were kept on is gone, so none may be left
         // reporting a dialog in progress. The adopting call watches the leg
         // afresh if it belongs to a registered AoR.
@@ -1228,7 +1229,7 @@ impl CallActorStore {
     fn retire_promoted_referrer(&self, call_id: &str, referrer: &Leg) {
         self.registry
             .remove_call_id(&referrer.dialog.call_id, call_id);
-        self.registry.remove_branch(&referrer.branch);
+        self.registry.remove_branch_of(&referrer.branch, call_id);
         self.remember_terminated(&referrer.dialog.call_id);
     }
 
@@ -1271,7 +1272,8 @@ impl CallActorStore {
             // Clean up A-leg registry entries
             self.registry
                 .remove_call_id(&call.a_leg.dialog.call_id, call_id);
-            self.registry.remove_branch(&call.a_leg.branch);
+            // No A-leg branch to remove: it was never registered, and in a
+            // spiral it is the dialling call's B-leg's (`create_call_with_id`).
             self.remember_terminated(&call.a_leg.dialog.call_id);
             // Clean up B-leg registry entries
             for b_leg in &call.b_legs {

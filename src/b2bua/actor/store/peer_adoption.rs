@@ -531,7 +531,7 @@ impl CallActorStore {
     pub fn forget_released_referrer(&self, target: &str, referrer: &Leg) {
         self.registry
             .remove_call_id(&referrer.dialog.call_id, target);
-        self.registry.remove_branch(&referrer.branch);
+        self.registry.remove_branch_of(&referrer.branch, target);
     }
 }
 

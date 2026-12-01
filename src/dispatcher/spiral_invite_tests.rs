@@ -173,6 +173,11 @@ struct Spiral {
     /// and its ACK to a failure go on the same one (RFC 3261 §9.1, §17.1.1.3).
     proxy_invite_branches: HashMap<String, String>,
     proxy_branches: u32,
+    /// No proxy at all: what siphon sends to `PROXY` is siphon's own listener,
+    /// so every message comes back exactly as siphon sent it, its own Via on
+    /// top. A B-leg dialled at the node's own address (a hairpin), or a request
+    /// a script sends to it.
+    direct: bool,
 }
 
 impl Spiral {
@@ -184,6 +189,16 @@ impl Spiral {
             wire: Vec::new(),
             proxy_invite_branches: HashMap::new(),
             proxy_branches: 0,
+            direct: false,
+        }
+    }
+
+    /// [`Spiral::new`] without the proxy: siphon's messages to `PROXY` come
+    /// straight back to it, unchanged.
+    fn direct() -> Spiral {
+        Spiral {
+            direct: true,
+            ..Spiral::new()
         }
     }
 
@@ -246,6 +261,14 @@ impl Spiral {
     /// What a record-routing stateful proxy whose routing points back at siphon
     /// does with a message siphon sent it.
     fn proxy_handles(&mut self, frame: &Sent) {
+        if self.direct {
+            // A 100 is hop by hop and ends where it is received; everything
+            // else is received by siphon as it sent it.
+            if frame.message.status_code() != Some(100) {
+                self.deliver(PROXY, &frame.raw);
+            }
+            return;
+        }
         let message = &frame.message;
         let dialog = call_id(message);
         if let Some(status_code) = message.status_code() {
@@ -595,6 +618,44 @@ async fn the_answer_crosses_both_passes() {
     assert_eq!(spiral.calls(), 2);
     // Nothing is left retransmitting an answer: every dialog siphon answered is
     // confirmed.
+    assert!(
+        spiral.state.uas_2xx_retransmits.is_empty(),
+        "a 2xx is still waiting for its ACK"
+    );
+}
+
+/// The same answer when the INVITE comes back with siphon's own Via on top, no
+/// proxy between (a hairpin to the node's own address). The second call's
+/// caller dialog then carries the branch of the first call's B-leg, and the 2xx
+/// the second call relays upstream carries it too: it is the first call's,
+/// answering the INVITE that call sent (RFC 3261 §17.1.3). Before, the second
+/// call had taken the branch over, so the 2xx was routed back into it as a
+/// B-leg response it had no leg for: it was logged as unACKable and absorbed,
+/// and the caller never got its 200.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_answer_crosses_a_hairpin_with_no_proxy_between() {
+    let mut spiral = Spiral::direct();
+    let callee_invite = spiral.place().await;
+    let second = call_id(&request_to(&spiral.wire, PROXY, "INVITE"));
+
+    spiral.callee_responds(&callee_invite, 200, None, ANSWER);
+    let sent = spiral.settle().await;
+    let ok = to_the_caller(&sent, 200, "INVITE");
+    assert_eq!(call_id(&ok), FIRST_CALL_ID);
+    assert!(!ok.body.is_empty(), "the caller's 200 carries the answer");
+    assert_eq!(
+        call_id(&request_to(&sent, CALLEE, "ACK")),
+        call_id(&callee_invite)
+    );
+    assert_eq!(
+        call_id(&request_to(&sent, PROXY, "ACK")),
+        second,
+        "the first call ACKs the 2xx the second sent it"
+    );
+
+    spiral.caller_request("ACK", &ok, 1, "", "");
+    spiral.settle().await;
+    assert_eq!(spiral.calls(), 2);
     assert!(
         spiral.state.uas_2xx_retransmits.is_empty(),
         "a 2xx is still waiting for its ACK"

@@ -3114,6 +3114,24 @@ fn registry_basic() {
     assert!(reg.lookup_call_id("call-1@host").is_none());
 }
 
+/// `remove_branch_of` drops a branch only for the call that owns it: a
+/// referrer's branch can be another call's B-leg's in a spiral, and that call
+/// keeps its mapping.
+#[test]
+fn registry_removes_a_branch_only_for_its_owner() {
+    let reg = LegRegistry::new();
+    reg.register_branch("z9hG4bK-shared", "dialling");
+
+    reg.remove_branch_of("z9hG4bK-shared", "reached");
+    assert_eq!(
+        reg.lookup_branch("z9hG4bK-shared").as_deref(),
+        Some("dialling")
+    );
+
+    reg.remove_branch_of("z9hG4bK-shared", "dialling");
+    assert!(reg.lookup_branch("z9hG4bK-shared").is_none());
+}
+
 // --- Extract tag test ---
 
 #[test]
