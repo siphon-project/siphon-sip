@@ -944,7 +944,12 @@ pub(super) fn handle_response(
                             status = status_code,
                             "fork: forwarding 2xx, cancelling others"
                         );
-                        cancel_other_fork_branches(client_key, &server_key, state);
+                        cancel_other_fork_branches(
+                            client_key,
+                            &server_key,
+                            crate::transaction::cancel::answered_elsewhere(),
+                            state,
+                        );
                     }
                     crate::proxy::fork::ForkAction::ForwardAnother2xx => {
                         // Two branches answered at the same moment on two
@@ -957,7 +962,8 @@ pub(super) fn handle_response(
                             status = status_code,
                             "fork: forwarding 6xx, cancelling others"
                         );
-                        cancel_other_fork_branches(client_key, &server_key, state);
+                        // Declined, not answered: no RFC 3326 Reason claims otherwise.
+                        cancel_other_fork_branches(client_key, &server_key, &[], state);
                     }
                     crate::proxy::fork::ForkAction::ForwardProvisional(_code) => {
                         // Forward provisional upstream (no cleanup)

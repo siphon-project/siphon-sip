@@ -12,13 +12,16 @@ use super::*;
 // Fork helpers
 // ---------------------------------------------------------------------------
 
-/// Cancel all fork branches except the winning one.
+/// Cancel all fork branches except the winning one, each CANCEL carrying
+/// `reasons` (RFC 3326): [`answered_elsewhere`](crate::transaction::cancel::answered_elsewhere)
+/// when the winner answered, none when it declined.
 pub(super) fn cancel_other_fork_branches(
     winning_key: &TransactionKey,
     server_key: &TransactionKey,
+    reasons: &[String],
     state: &DispatcherState,
 ) {
-    cancel_fork_branches(server_key, Some(winning_key), state);
+    cancel_fork_branches(server_key, Some(winning_key), reasons, state);
 }
 
 /// CANCEL the pending downstream branches of a proxy session.
@@ -40,6 +43,7 @@ pub(super) fn cancel_other_fork_branches(
 pub(super) fn cancel_fork_branches(
     server_key: &TransactionKey,
     exclude: Option<&TransactionKey>,
+    reasons: &[String],
     state: &DispatcherState,
 ) {
     let session_arc = match state.session_store.get_by_server_key(server_key) {
@@ -61,7 +65,7 @@ pub(super) fn cancel_fork_branches(
         if Some(client_key) == exclude {
             continue;
         }
-        cancel_proxy_branch(client_key, &[], false, state);
+        cancel_proxy_branch(client_key, reasons, false, state);
     }
     // The branches that had already ended when the request got its final
     // response (they failed while the fork was still open) go now; `exclude`,
@@ -223,7 +227,7 @@ pub(super) fn reject_pending_invite(
     );
 
     // 2a. CANCEL all pending downstream branches (no winner to exclude).
-    cancel_fork_branches(server_key, None, state);
+    cancel_fork_branches(server_key, None, &[], state);
 
     // The call has failed with the script's response: its record is written
     // now. Nothing later closes it, since what the branches answer is
@@ -1271,7 +1275,12 @@ pub(super) fn release_ended_branches(
 /// as siphon put it on the wire: for the B2BUA the leg's stashed INVITE, for
 /// the proxy the octets the branch's client transaction sent.
 ///
+/// `reasons` are the `Reason` header field values it carries (RFC 3326).
+///
 /// See [`crate::transaction::cancel::build_cancel`], which this is.
-pub(super) fn build_cancel_from_invite(invite: &SipMessage) -> Option<SipMessage> {
-    crate::transaction::cancel::build_cancel(invite, &[])
+pub(super) fn build_cancel_from_invite(
+    invite: &SipMessage,
+    reasons: &[String],
+) -> Option<SipMessage> {
+    crate::transaction::cancel::build_cancel(invite, reasons)
 }
