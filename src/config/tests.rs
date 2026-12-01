@@ -7116,3 +7116,60 @@ fn rejects_a_media_profile_name_containing_a_hash() {
         assert!(message.contains('#'), "{message}");
     }
 }
+
+fn siprec_only_lawful_intercept(srs_uri: &str, transport: &str) -> String {
+    format!(
+        concat!(
+            "listen:\n",
+            "  udp:\n",
+            "    - \"0.0.0.0:5060\"\n",
+            "domain:\n",
+            "  local:\n",
+            "    - \"example.com\"\n",
+            "script:\n",
+            "  path: \"scripts/proxy_default.py\"\n",
+            "lawful_intercept:\n",
+            "  enabled: true\n",
+            "  siprec:\n",
+            "    srs_uri: \"{srs_uri}\"\n",
+            "    transport: {transport}\n",
+        ),
+        srs_uri = srs_uri,
+        transport = transport,
+    )
+}
+
+/// An SRS named by host is a usable SRS; its transport comes from the config.
+#[test]
+fn a_siprec_srs_named_by_host_loads() {
+    let config = Config::from_str(&siprec_only_lawful_intercept(
+        "sip:srs@recorder.example.com",
+        "tcp",
+    ))
+    .unwrap();
+    let siprec = config.lawful_intercept.unwrap().siprec.unwrap();
+    let target = siprec.target().unwrap();
+    assert_eq!(target.host, "recorder.example.com");
+    assert_eq!(target.transport, crate::transport::Transport::Tcp);
+}
+
+/// An srs_uri that is no SIP URI is refused at load, not at the first call.
+#[test]
+fn an_unusable_siprec_srs_uri_is_refused_at_load() {
+    let error = Config::from_str(&siprec_only_lawful_intercept("not a uri", "tcp"))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("lawful_intercept.siprec"), "{error}");
+}
+
+/// So is a SIPREC transport siphon cannot send a recording over.
+#[test]
+fn an_unknown_siprec_transport_is_refused_at_load() {
+    let error = Config::from_str(&siprec_only_lawful_intercept(
+        "sip:srs@recorder.example.com",
+        "carrier-pigeon",
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("carrier-pigeon"), "{error}");
+}

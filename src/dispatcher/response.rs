@@ -143,25 +143,12 @@ pub(super) fn handle_response(
                             }
 
                             // Build and send ACK for 2xx (RFC 3261 §13.2.2.4).
-                            if let Some((ack, destination, transport)) = state
-                                .recording_manager
-                                .handle_success(&session_id, to_tag, state.local_addr)
-                            {
-                                let data = Bytes::from(ack.to_bytes());
-                                let target = RelayTarget {
-                                    address: destination,
-                                    transport: Some(transport),
-                                    server_name: None,
-                                    verify_server: None,
-                                };
-                                send_to_target(
-                                    data,
-                                    &target,
-                                    transport,
-                                    ConnectionId::default(),
-                                    None,
-                                    state,
-                                );
+                            if let Some(ack) = state.recording_manager.handle_success(
+                                &session_id,
+                                to_tag,
+                                state.local_addr,
+                            ) {
+                                send_to_srs(ack, state);
                             }
                         } else if status_code >= 300 {
                             state

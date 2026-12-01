@@ -14,22 +14,8 @@ pub fn b2bua_stop_siprec(internal_call_id: &str, state: &DispatcherState) {
     let bye_messages = state
         .recording_manager
         .stop_recording(internal_call_id, state.local_addr);
-    for (bye_msg, destination, transport) in bye_messages {
-        let data = Bytes::from(bye_msg.to_bytes());
-        let target = RelayTarget {
-            address: destination,
-            transport: Some(transport),
-            server_name: None,
-            verify_server: None,
-        };
-        send_to_target(
-            data,
-            &target,
-            transport,
-            ConnectionId::default(),
-            None,
-            state,
-        );
+    for bye in bye_messages {
+        send_to_srs(bye, state);
     }
     // RTPEngine unsubscribe: stop media forking for each recording session.
     if let Some(ref rtpengine_set) = state.rtpengine_set {

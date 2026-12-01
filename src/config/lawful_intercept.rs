@@ -274,6 +274,14 @@ fn default_li_x2_keepalive_secs() -> u64 {
 fn default_li_channel_size() -> usize {
     10_000
 }
+impl LiSiprecConfig {
+    /// The SRS, parsed: `transport` applies when `srs_uri` names none.
+    pub fn target(&self) -> Result<crate::siprec::SrsTarget, crate::siprec::SrsUriError> {
+        let transport = crate::siprec::transport_from_name(&self.transport)?;
+        crate::siprec::SrsTarget::parse(&self.srs_uri, transport)
+    }
+}
+
 fn default_siprec_session_copies() -> u32 {
     1
 }

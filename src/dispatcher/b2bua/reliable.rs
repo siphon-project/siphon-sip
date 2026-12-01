@@ -395,13 +395,13 @@ fn deliver_a_leg_answer_after(
 
     // SIPREC, when `li.record()` marked the call and an SRS is configured.
     if relayed && route.li_record {
-        let srs_uri = state.li_siprec_srs_uri.as_deref();
+        let target = state.li_siprec_target.as_ref();
         let snapshot = route
             .winner_branch
             .as_deref()
             .and_then(|branch| b_leg_response_snapshot(call_id, branch, state));
-        if let (Some(srs_uri), Some(snapshot)) = (srs_uri, snapshot) {
-            start_li_recording(call_id, state, &snapshot, Some(srs_uri), &sdp_body);
+        if let (Some(target), Some(snapshot)) = (target, snapshot) {
+            start_li_recording(call_id, state, &snapshot, target, &sdp_body);
         }
     }
 }
