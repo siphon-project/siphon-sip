@@ -1354,6 +1354,7 @@ pub fn b2bua_complete_terminated_transfer(
     //     with the anchored SDP, register the fresh session under the
     //     (post-promotion) A-leg Call-ID, and tear down the old anchor.
     //   Non-anchored: re-INVITE the survivor with the target's raw answer SDP.
+    let mut streams_ended: Vec<&'static str> = Vec::new();
     if !response.body.is_empty() {
         // Whose policy pins each party of the new pair: the same reading the
         // survivor's offer was sent under when the target was dialled.
@@ -1442,7 +1443,7 @@ pub fn b2bua_complete_terminated_transfer(
                     // remove the pair's own session.
                     let key_moved = new_store_key != *old_key;
                     store.insert(crate::rtpengine::session::MediaSession {
-                        call_id: new_store_key,
+                        call_id: new_store_key.clone(),
                         rtpengine_call_id: cid_new.clone(),
                         from_tag,
                         to_tag: Some(to_tag),
@@ -1463,9 +1464,10 @@ pub fn b2bua_complete_terminated_transfer(
                         created_at: std::time::Instant::now(),
                     });
                     if key_moved {
-                        store.remove(old_key);
+                        store.remove_followed(old_key, &new_store_key);
                     }
                 }
+                streams_ended = old_session.websocket_streams();
                 b2bua_transfer_rtpengine_delete(
                     state,
                     old_session.rtpengine_id(),
@@ -1498,6 +1500,7 @@ pub fn b2bua_complete_terminated_transfer(
                 "target_sip_call_id": target_sip_call_id,
                 "replaced_leg_released": !referrer_gone,
                 "origin": if origin.notifies_referrer() { "refer" } else { "siphon" },
+                "streams_ended": streams_ended, // on the old anchor, deleted above
             }),
         );
     }

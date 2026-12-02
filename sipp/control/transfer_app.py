@@ -452,6 +452,7 @@ async def case_refer_callee(app: App, session: Session, event: dict, verdict: Ve
         outcome.get("event") == "PeerReplaced"
         and payload.get("origin") == "refer"
         and payload.get("replaced_leg_released") is True
+        and payload.get("streams_ended") == []
         and bool(payload.get("target_sip_call_id")),
         json.dumps(outcome),
     )
@@ -558,6 +559,7 @@ async def case_replace_aor(app: App, session: Session, event: dict, verdict: Ver
         outcome.get("event") == "PeerReplaced"
         and payload.get("origin") == "siphon"
         and payload.get("replaced_leg_released") is True
+        and payload.get("streams_ended") == []
         and bool(payload.get("target_sip_call_id")),
         json.dumps(outcome),
     )
