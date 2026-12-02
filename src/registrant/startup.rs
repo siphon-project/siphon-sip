@@ -152,6 +152,10 @@ impl RegistrantManager {
             registrar_uri: entry.registrar_uri.clone(),
             destination: entry.destination,
             address_str: entry.address_str.clone(),
+            proxy: entry
+                .outbound_proxy
+                .as_ref()
+                .map(crate::config::OutboundProxy::to_uri),
             transport: entry.transport,
             contact: entry.sent_contact.clone()?,
             call_id: entry.call_id.clone(),
@@ -374,6 +378,11 @@ impl RegistrantManager {
         // answer with another frontend after a restart.
         let same_target = live.registrar_uri == record.registrar_uri
             && live.transport == record.transport
+            && live
+                .outbound_proxy
+                .as_ref()
+                .map(crate::config::OutboundProxy::to_uri)
+                == record.proxy
             && super::contact::contacts_equivalent(
                 &self.predicted_contact(&live, defaults),
                 &record.contact,
@@ -422,6 +431,10 @@ impl RegistrantManager {
             Some(record.contact.clone()),
         );
         copy.address_str = record.address_str.clone();
+        // Over TLS the connection presents the proxy's name, as the entry's did.
+        copy.outbound_proxy = record.proxy.as_deref().and_then(|uri| {
+            crate::config::OutboundProxy::parse("stored proxy", uri, record.transport).ok()
+        });
         copy.call_id = record.call_id.clone();
         copy.cseq = AtomicU32::new(record.next_cseq.saturating_add(CSEQ_HEADROOM));
         copy.origin = record.origin;

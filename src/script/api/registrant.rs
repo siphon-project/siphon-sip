@@ -140,7 +140,7 @@ impl PyRegistration {
     // Wide by necessity: outbound registration exposes the full carrier-trunk
     // + AKA + IPsec credential set as keyword arguments to scripts.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (aor, registrar, *, user, password="", interval=None, realm=None, contact=None, transport=None, auth=None, k=None, op=None, opc=None, amf=None, sqn=None, ipsec=false, ue_port_c=None, ue_port_s=None, ipsec_alg=None, ipsec_ealg=None, ipsec_offer=None, imei=None, ims_features=None, register_body=None, register_headers=None, local_addr=None, require_local_addr=false, refresh_window=None))]
+    #[pyo3(signature = (aor, registrar, *, user, password="", interval=None, realm=None, contact=None, transport=None, auth=None, k=None, op=None, opc=None, amf=None, sqn=None, ipsec=false, ue_port_c=None, ue_port_s=None, ipsec_alg=None, ipsec_ealg=None, ipsec_offer=None, imei=None, ims_features=None, register_body=None, register_headers=None, local_addr=None, require_local_addr=false, refresh_window=None, proxy=None))]
     fn add(
         &self,
         aor: &str,
@@ -170,6 +170,7 @@ impl PyRegistration {
         local_addr: Option<&str>,
         require_local_addr: bool,
         refresh_window: Option<(f64, f64)>,
+        proxy: Option<&str>,
     ) -> PyResult<()> {
         // The same set, from the same function, as the YAML validator — refused
         // rather than silently downgraded to UDP, which is how a script asking
@@ -184,37 +185,70 @@ impl PyRegistration {
             })?,
         };
 
-        // Resolve registrar address from URI — supports both IP:port and hostname
-        let registrar_host = registrar
-            .strip_prefix("sip:")
-            .or_else(|| registrar.strip_prefix("sips:"))
-            .unwrap_or(registrar);
+        // An outbound proxy takes every request instead of the registrar's
+        // host, which is then never resolved (it may have no DNS record).
+        let outbound_proxy = crate::config::OutboundProxy::parse_optional(
+            "registration.add(proxy=)",
+            proxy,
+            transport_type,
+        )
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
 
-        let host_with_port = if registrar_host.contains(':') {
-            registrar_host.to_string()
-        } else {
-            format!("{registrar_host}:5060")
-        };
-
-        let destination: std::net::SocketAddr = host_with_port.parse().or_else(|_| {
-            // Not a raw IP:port — try DNS resolution, with the interpreter
-            // released for the lookup (this runs attached, often at script top
-            // level during a reload).
-            crate::script::waits::resolve_socket_addrs(&host_with_port)
-                .map(Vec::into_iter)
-                .map_err(|e| {
-                    pyo3::exceptions::PyValueError::new_err(format!(
-                        "cannot resolve registrar address '{registrar}': {e}"
-                    ))
+        let (destination, transport_type, address_str) = if let Some(proxy_spec) = &outbound_proxy {
+            // Resolved with the interpreter released, as the registrar is.
+            let host_with_port = proxy_spec.host_port();
+            let destination = host_with_port
+                .parse::<std::net::SocketAddr>()
+                .or_else(|_| {
+                    crate::script::waits::resolve_socket_addrs(&host_with_port)
+                        .map_err(|error| format!("{error}"))
+                        .and_then(|addrs| {
+                            addrs
+                                .into_iter()
+                                .next()
+                                .ok_or_else(|| "DNS returned no addresses".to_string())
+                        })
                 })
-                .and_then(|mut addrs| {
-                    addrs.next().ok_or_else(|| {
+                .map_err(|error| {
+                    pyo3::exceptions::PyValueError::new_err(format!(
+                        "cannot resolve proxy '{host_with_port}': {error}"
+                    ))
+                })?;
+            (destination, proxy_spec.transport, Some(host_with_port))
+        } else {
+            // Resolve registrar address from URI — supports both IP:port and hostname
+            let registrar_host = registrar
+                .strip_prefix("sip:")
+                .or_else(|| registrar.strip_prefix("sips:"))
+                .unwrap_or(registrar);
+
+            let host_with_port = if registrar_host.contains(':') {
+                registrar_host.to_string()
+            } else {
+                format!("{registrar_host}:5060")
+            };
+
+            let destination: std::net::SocketAddr = host_with_port.parse().or_else(|_| {
+                // Not a raw IP:port — try DNS resolution, with the interpreter
+                // released for the lookup (this runs attached, often at script top
+                // level during a reload).
+                crate::script::waits::resolve_socket_addrs(&host_with_port)
+                    .map(Vec::into_iter)
+                    .map_err(|e| {
                         pyo3::exceptions::PyValueError::new_err(format!(
-                            "DNS returned no addresses for '{registrar}'"
+                            "cannot resolve registrar address '{registrar}': {e}"
                         ))
                     })
-                })
-        })?;
+                    .and_then(|mut addrs| {
+                        addrs.next().ok_or_else(|| {
+                            pyo3::exceptions::PyValueError::new_err(format!(
+                                "DNS returned no addresses for '{registrar}'"
+                            ))
+                        })
+                    })
+            })?;
+            (destination, transport_type, None)
+        };
 
         let entry = RegistrantEntry::new(
             aor.to_string(),
@@ -225,6 +259,18 @@ impl PyRegistration {
             interval.unwrap_or(self.inner.default_interval),
             contact,
         );
+        let entry = match (outbound_proxy, address_str) {
+            (Some(proxy_spec), Some(address_str)) => {
+                // A proxy named by a host is re-resolved on failure, as a
+                // YAML entry's is.
+                let mut entry = entry.with_outbound_proxy(Some(proxy_spec));
+                if address_str.parse::<std::net::SocketAddr>().is_err() {
+                    entry.address_str = Some(address_str);
+                }
+                entry
+            }
+            _ => entry,
+        };
 
         // IMS AKAv1-MD5: attach the USIM secrets so the 401 challenge runs
         // through Milenage instead of password digest (RFC 3310 / TS 33.203).
@@ -695,6 +741,7 @@ mod tests {
             None,
             false,
             None,
+            None,
         )
     }
 
@@ -731,6 +778,7 @@ mod tests {
             None,
             None,
             false,
+            None,
             None,
         )
     }
@@ -814,6 +862,7 @@ mod tests {
                 None,
                 None,
                 false,
+                None,
                 None,
             )
             .unwrap();
@@ -911,10 +960,19 @@ assert 'registration.on_change' in kinds, kinds
     /// the same reason: an outbound REGISTER leaves over UDP or over a
     /// connection the pool opens, and the pool opens TCP and TLS only.
     fn add_with_transport(py_reg: &PyRegistration, transport: Option<&str>) -> PyResult<()> {
-        // IP:port registrar so the test never hits DNS.
+        add_with_proxy(py_reg, "sip:198.51.100.20:5060", transport, None)
+    }
+
+    /// [`add_with_transport`] with a `registrar` of the caller's and a `proxy`.
+    fn add_with_proxy(
+        py_reg: &PyRegistration,
+        registrar: &str,
+        transport: Option<&str>,
+        proxy: Option<&str>,
+    ) -> PyResult<()> {
         py_reg.add(
             "sip:trunk@carrier.example",
-            "sip:198.51.100.20:5060",
+            registrar,
             "trunk",
             "secret",
             None,
@@ -940,7 +998,60 @@ assert 'registration.on_change' in kinds, kinds
             None,
             false,
             None,
+            proxy,
         )
+    }
+
+    #[test]
+    fn py_registration_add_with_a_proxy_sends_to_it_and_never_resolves_the_registrar() {
+        let manager = make_manager();
+        let py_reg = PyRegistration::new(Arc::clone(&manager), "127.0.0.1:5060".parse().unwrap());
+        // `.invalid` has no DNS record: adding it without a proxy fails...
+        assert!(add_with_proxy(&py_reg, "sip:registrar.invalid", None, None).is_err());
+        assert_eq!(py_reg.count(), 0);
+        // ...and with one it is only the Request-URI.
+        add_with_proxy(
+            &py_reg,
+            "sip:registrar.invalid",
+            None,
+            Some("sip:127.0.0.1:5090;transport=tcp"),
+        )
+        .expect("a proxy needs no registrar record");
+        let built = manager
+            .build_register(
+                "sip:trunk@carrier.example",
+                crate::registrant::messages::EgressDefaults::new(
+                    "127.0.0.1:5060".parse().unwrap(),
+                    &std::collections::HashMap::new(),
+                ),
+                3600,
+            )
+            .expect("a REGISTER");
+        assert_eq!(built.destination, "127.0.0.1:5090".parse().unwrap());
+        assert_eq!(built.transport, Transport::Tcp);
+        let raw = String::from_utf8_lossy(&built.message.to_bytes()).to_string();
+        assert!(
+            raw.starts_with("REGISTER sip:registrar.invalid SIP/2.0\r\n"),
+            "{raw}"
+        );
+    }
+
+    #[test]
+    fn py_registration_add_refuses_a_bad_proxy_and_adds_nothing() {
+        let manager = make_manager();
+        let py_reg = PyRegistration::new(manager, "127.0.0.1:5060".parse().unwrap());
+        assert!(add_with_proxy(&py_reg, "sip:198.51.100.20", None, Some("not a uri")).is_err());
+        assert!(add_with_proxy(
+            &py_reg,
+            "sip:198.51.100.20",
+            None,
+            Some("sip:127.0.0.1;transport=sctp")
+        )
+        .is_err());
+        assert_eq!(py_reg.count(), 0);
+        // An empty proxy is none.
+        add_with_proxy(&py_reg, "sip:198.51.100.20", None, Some("")).expect("empty is no proxy");
+        assert_eq!(py_reg.count(), 1);
     }
 
     /// siphon dials no outbound SCTP association, so this used to register over
@@ -1033,6 +1144,7 @@ assert 'registration.on_change' in kinds, kinds
             local_addr,
             require_local_addr,
             refresh_window,
+            None,
         )
     }
 
@@ -1222,6 +1334,7 @@ assert 'registration.on_change' in kinds, kinds
             None,
             false,
             None,
+            None,
         )
     }
 
@@ -1384,6 +1497,7 @@ assert 'registration.on_change' in kinds, kinds
             None,
             None,
             false,
+            None,
             None,
         )?;
         let listen = std::collections::HashMap::new();

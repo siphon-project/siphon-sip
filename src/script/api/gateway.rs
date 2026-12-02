@@ -118,7 +118,11 @@ impl PyGateway {
     /// Args:
     ///     name: Group name.
     ///     destinations: List of dicts with keys: uri (required), address,
-    ///         weight, priority, transport, attrs.  ``transport`` is "udp"
+    ///         proxy, weight, priority, transport, attrs.  ``proxy`` is a SIP
+    ///         URI (``sip:host[:port][;transport=udp|tcp|tls]``, ``sips:`` is
+    ///         TLS) that requests to the destination are sent to instead of
+    ///         the host of ``uri``, which stays the Request-URI and is never
+    ///         resolved; it wins over ``address``.  ``transport`` is "udp"
     ///         (default), "tcp" or "tls", case-insensitive; anything else raises
     ///         ``ValueError`` because siphon dials no outbound SCTP association
     ///         and no WebSocket.  An unrecognised value used to fall through to
@@ -150,17 +154,15 @@ impl PyGateway {
                 })?
                 .extract()?;
 
-            let address_str: String = dict
+            let explicit_address: Option<String> = dict
                 .get_item("address")?
                 .map(|v| v.extract::<String>())
-                .transpose()?
-                .unwrap_or_else(|| extract_address_from_uri(&uri));
-
-            let address = resolve_address(&address_str).map_err(|e| {
-                pyo3::exceptions::PyValueError::new_err(format!(
-                    "cannot resolve address '{address_str}': {e}"
-                ))
-            })?;
+                .transpose()?;
+            let proxy_str: Option<String> = dict
+                .get_item("proxy")?
+                .filter(|v| !v.is_none())
+                .map(|v| v.extract::<String>())
+                .transpose()?;
 
             let weight: u32 = dict
                 .get_item("weight")?
@@ -198,9 +200,40 @@ impl PyGateway {
                 .transpose()?
                 .unwrap_or_default();
 
-            dests.push(
-                Destination::new(uri, address, transport, weight, priority).with_attrs(attrs),
-            );
+            let proxy = crate::config::OutboundProxy::parse_optional(
+                &format!("gateway.add_group({name:?}) destination {uri:?} proxy"),
+                proxy_str.as_deref(),
+                transport,
+            )
+            .map_err(pyo3::exceptions::PyValueError::new_err)?;
+
+            let destination = if proxy.is_some() {
+                // The proxy is where requests go; the URI's host is never
+                // resolved (it may have no DNS record), and a proxy wins over
+                // `address`.
+                let route = crate::gateway::outbound_proxy::resolve_destination_route(
+                    &uri,
+                    explicit_address.as_deref(),
+                    proxy,
+                )
+                .map_err(pyo3::exceptions::PyValueError::new_err)?;
+                let destination = Destination::new(uri, route.address, transport, weight, priority)
+                    .with_attrs(attrs);
+                match route.proxy {
+                    Some(proxy) => destination.with_proxy(proxy),
+                    None => destination,
+                }
+            } else {
+                let address_str =
+                    explicit_address.unwrap_or_else(|| extract_address_from_uri(&uri));
+                let address = resolve_address(&address_str).map_err(|e| {
+                    pyo3::exceptions::PyValueError::new_err(format!(
+                        "cannot resolve address '{address_str}': {e}"
+                    ))
+                })?;
+                Destination::new(uri, address, transport, weight, priority).with_attrs(attrs)
+            };
+            dests.push(destination);
         }
 
         let probe_config = crate::gateway::ProbeConfig {
@@ -259,6 +292,12 @@ pub struct PyDestination {
     /// User-defined attributes.
     #[pyo3(get)]
     attrs: HashMap<String, String>,
+    /// The destination's outbound proxy as a URI with its transport
+    /// (`sip:host:port;transport=tcp`), or `None` without one. Pass it as
+    /// `call.dial(dest.uri, next_hop=dest.next_hop)` to send to exactly this
+    /// destination's edge host.
+    #[pyo3(get)]
+    next_hop: Option<String>,
 }
 
 impl PyDestination {
@@ -289,6 +328,10 @@ impl PyDestination {
             weight: dest.weight,
             priority: dest.priority,
             attrs: dest.attrs.clone(),
+            next_hop: dest
+                .proxy
+                .as_ref()
+                .map(crate::config::OutboundProxy::to_uri),
         }
     }
 }
@@ -320,6 +363,38 @@ mod tests {
     use super::*;
     use crate::gateway::{Algorithm, Destination, DispatcherGroup};
     use crate::transport::Transport;
+
+    #[test]
+    fn next_hop_is_the_proxy_uri_with_its_transport_or_none() {
+        let plain = Destination::new(
+            "sip:gw.example.com".to_string(),
+            "198.51.100.5:5060".parse().unwrap(),
+            Transport::Udp,
+            1,
+            1,
+        );
+        assert_eq!(PyDestination::from_destination(&plain).next_hop, None);
+        let proxy = crate::config::OutboundProxy::parse(
+            "proxy",
+            "sip:127.0.0.1:5090;transport=tcp",
+            Transport::Udp,
+        )
+        .unwrap();
+        let proxied = Destination::new(
+            "sip:carrier.invalid".to_string(),
+            "127.0.0.1:5090".parse().unwrap(),
+            Transport::Udp,
+            1,
+            1,
+        )
+        .with_proxy(proxy);
+        let view = PyDestination::from_destination(&proxied);
+        assert_eq!(
+            view.next_hop.as_deref(),
+            Some("sip:127.0.0.1:5090;transport=tcp")
+        );
+        assert_eq!(view.uri, "sip:carrier.invalid");
+    }
 
     fn make_gateway() -> PyGateway {
         let manager = Arc::new(DispatcherManager::new());
@@ -475,6 +550,7 @@ mod tests {
             weight: 3,
             priority: 1,
             attrs: HashMap::new(),
+            next_hop: None,
         };
         assert_eq!(dest.__str__(), "sip:gw1.carrier.com");
         assert!(dest.__repr__().contains("weight=3"));
@@ -490,6 +566,7 @@ mod tests {
             weight: 1,
             priority: 1,
             attrs: HashMap::new(),
+            next_hop: None,
         };
         assert!(healthy.__bool__());
 
@@ -500,6 +577,7 @@ mod tests {
             weight: 1,
             priority: 1,
             attrs: HashMap::new(),
+            next_hop: None,
         };
         assert!(!unhealthy.__bool__());
     }

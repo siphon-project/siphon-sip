@@ -366,6 +366,17 @@ pub struct GatewayDestConfig {
     /// If omitted, derived from URI `;transport=` param (default: "udp").
     #[serde(default)]
     pub transport: Option<String>,
+    /// Optional outbound proxy: a SIP URI
+    /// (`sip:host[:port][;transport=udp|tcp|tls]`, `sips:` is TLS) that every
+    /// out-of-dialog request to this destination (a call's INVITE, the health
+    /// probe) is sent to, resolved per RFC 3263, instead of the host of `uri`.
+    /// The Request-URI stays `uri`, which is then never resolved and may be a
+    /// domain with no DNS record. Wins over `address`, which is ignored when a
+    /// proxy is set. The URI's transport wins over `transport`; with none in
+    /// the URI, the destination's transport applies. Unset: requests go to
+    /// `uri` / `address`.
+    #[serde(default)]
+    pub proxy: Option<String>,
     /// Weight for weighted round-robin (higher = more traffic). Default: 1.
     #[serde(default = "default_gateway_weight")]
     pub weight: u32,
@@ -433,6 +444,16 @@ fn default_gateway_ha1_algorithm() -> String {
 }
 
 impl GatewayDestConfig {
+    /// The outbound proxy of this destination, `None` when it has none (unset
+    /// or empty), or the refusal to report under `field`.
+    pub fn outbound_proxy(
+        &self,
+        field: &str,
+    ) -> std::result::Result<Option<crate::config::OutboundProxy>, String> {
+        let fallback = self.outbound_transport(field)?;
+        crate::config::OutboundProxy::parse_optional(field, self.proxy.as_deref(), fallback)
+    }
+
     /// Return the effective transport string: explicit field, URI `;transport=`
     /// param, or `"udp"` as default.
     ///

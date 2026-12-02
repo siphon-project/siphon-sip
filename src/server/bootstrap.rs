@@ -505,7 +505,7 @@ pub(super) async fn reap_orphaned_media(
 
 pub(super) async fn init_gateway(config: &Config) -> Option<Arc<DispatcherManager>> {
     use crate::gateway::{
-        extract_address_from_uri, resolve_address, Algorithm, Destination, DispatcherGroup,
+        outbound_proxy::resolve_destination_route, Algorithm, Destination, DispatcherGroup,
         ProbeConfig,
     };
 
@@ -525,23 +525,6 @@ pub(super) async fn init_gateway(config: &Config) -> Option<Arc<DispatcherManage
 
         let mut destinations = Vec::new();
         for dest_config in &group_config.destinations {
-            let address_str = dest_config
-                .address
-                .clone()
-                .unwrap_or_else(|| extract_address_from_uri(&dest_config.uri));
-
-            let address = match resolve_address(&address_str) {
-                Ok(addr) => addr,
-                Err(error) => {
-                    error!(
-                        address = %address_str,
-                        uri = %dest_config.uri,
-                        error = %error,
-                        "cannot resolve gateway destination address, skipping"
-                    );
-                    continue;
-                }
-            };
             // Config field, else the URI's ;transport= param. Refused at load
             // by `Config::validate_gateway_transports`; skipped loudly here
             // rather than defaulting to plaintext UDP.
@@ -552,19 +535,56 @@ pub(super) async fn init_gateway(config: &Config) -> Option<Arc<DispatcherManage
                     continue;
                 }
             };
-            // Store original hostname string for DNS re-resolution on failure
-            let is_hostname = address_str.parse::<std::net::SocketAddr>().is_err();
+            // An outbound proxy takes every request instead of the URI's host,
+            // which is then never resolved. Refused at load too.
+            let proxy = match dest_config.outbound_proxy("gateway destination proxy") {
+                Ok(proxy) => proxy,
+                Err(reason) => {
+                    error!(uri = %dest_config.uri, "{reason}");
+                    continue;
+                }
+            };
+            if crate::gateway::outbound_proxy::address_is_overridden(
+                dest_config.address.as_deref(),
+                proxy.as_ref(),
+            ) {
+                warn!(
+                    uri = %dest_config.uri,
+                    group = %group_config.name,
+                    "gateway destination sets both `address` and `proxy`: the proxy wins, \
+                     `address` is ignored"
+                );
+            }
+            let route = match resolve_destination_route(
+                &dest_config.uri,
+                dest_config.address.as_deref(),
+                proxy,
+            ) {
+                Ok(route) => route,
+                Err(error) => {
+                    error!(
+                        uri = %dest_config.uri,
+                        error = %error,
+                        "cannot resolve gateway destination address, skipping"
+                    );
+                    continue;
+                }
+            };
+            let address_str = route.address_str.clone();
             let mut dest = Destination::new(
                 dest_config.uri.clone(),
-                address,
+                route.address,
                 transport_type,
                 dest_config.weight,
                 dest_config.priority,
             )
             .with_attrs(dest_config.attrs.clone())
             .with_verify_server(dest_config.verify_server.or(group_config.verify_server));
-            if is_hostname {
-                dest = dest.with_address_str(address_str.clone());
+            // Store original hostname string for DNS re-resolution on failure
+            if let Some(proxy) = route.proxy {
+                dest = dest.with_proxy(proxy);
+            } else if let Some(address_str) = address_str {
+                dest = dest.with_address_str(address_str);
             }
             if let Some(ref aor) = dest_config.registers {
                 dest = dest.with_registration(aor.clone(), dest_config.require_registration);

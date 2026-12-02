@@ -13,6 +13,7 @@ fn record(aor: &str) -> BindingRecord {
         registrar_uri: "sip:198.51.100.10:5060".to_string(),
         destination: "198.51.100.10:5060".parse().expect("an address"),
         address_str: Some("registrar.example.invalid:5060".to_string()),
+        proxy: None,
         transport: Transport::Udp,
         contact: "sip:siphon@192.0.2.1:5060".to_string(),
         call_id: "reg-0001".to_string(),

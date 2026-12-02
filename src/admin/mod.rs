@@ -1304,6 +1304,10 @@ fn gateways_json(manager: &crate::gateway::DispatcherManager) -> serde_json::Val
                         .clone()
                         .unwrap_or_else(|| destination.address().to_string()),
                     "transport": destination.transport.to_string(),
+                    "proxy": destination
+                        .proxy
+                        .as_ref()
+                        .map(crate::config::OutboundProxy::to_uri),
                     "healthy": destination.is_healthy(),
                     "checks_missed": destination.consecutive_failures(),
                     "weight": destination.weight,

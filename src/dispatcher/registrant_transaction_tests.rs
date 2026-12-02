@@ -870,6 +870,7 @@ fn orphan_record() -> BindingRecord {
         registrar_uri: format!("sip:{}", test_support::PCSCF),
         destination: test_support::PCSCF.parse().expect("addr"),
         address_str: None,
+        proxy: None,
         transport: Transport::Udp,
         contact: "sip:trunk@192.0.2.1:5060".to_string(),
         call_id: ORPHAN_CALL_ID.to_string(),
