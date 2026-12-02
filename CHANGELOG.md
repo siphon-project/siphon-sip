@@ -13,6 +13,8 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+## [1.22.0] — 2026-12-02
+
 ### Added
 
 - **Outbound `proxy` for registrant entries and gateway destinations.** A carrier's registrar or gateway is often a SIP domain with no DNS record, reached only through its edge host. `proxy: "sip:host[:port][;transport=udp|tcp|tls]"` (`sips:` is TLS) on a `registrant.entries[]` item, a registrant source row and `registration.add(proxy=)` sends every REGISTER (refresh, challenge answer, de-REGISTER, failure re-resolve) to that host, with the registrar as Request-URI and the AoR in To/From; the registrar is not resolved. The same key on a `gateway` destination, a gateway source row and `gateway.add_group()` sends the INVITE and the health probe there with the destination `uri` as Request-URI; it wins over `address`. The URI's transport wins over the entry's `transport`. Unset, nothing changes. Several destinations sharing one `uri` behind different proxies are all failover candidates, healthy first; `Destination.next_hop` pins the selected one (`call.dial(gw.uri, next_hop=gw.next_hop)`). The proxy host is resolved with A/AAAA, not SRV, so give an explicit port. SDK: `RegistrantRow.proxy`, `GatewayRow.proxy`, `Destination.next_hop`, mocks of both.
@@ -25,6 +27,9 @@ entry, but a working config keeps working.
 - A merge into a conference room (`b2bua.adopt_replaced`) refuses a call with anything else in flight on it, not only a transfer, a bridge, a takeover or another merge: an unanswered re-INVITE or refresh offer, a REFER subscription, a ringing dial. Such a merge is answered `488` as an already-busy call was.
 - A REFER subscription a controller accepted in mode `controller` follows its referrer's dialog by identity rather than by the slot it sat in, so the final NOTIFY reaches the referrer after a party has been moved into the call.
 - The native siphon-rtp backend is no longer marked experimental. siphon-rtp 1.0.0 is soak-tested and keeps its JSON control wire, CLI and config stable until 2.0.0. New fields can still land on the proto's Rust command types in a minor release, so `siphon-rtp-proto` is pinned exactly, now `=1.0.0`. Its known limits are listed in the media-engines guide.
+- **The docs site, README and web UI use the new SIPhon brand.** Ink and a single orange accent replace the
+  blue and indigo palette, and the UI and docs bundle Space Grotesk and JetBrains Mono instead of loading
+  fonts from a CDN. The web UI binary grows by about 0.5 MB for the fonts.
 
 ### Fixed
 
@@ -41,11 +46,6 @@ entry, but a working config keeps working.
 - SIPREC recording client: the Request-URI keeps the user part of `srs_uri` (RFC 3261 §8.1.1.1); it was dropped.
 - `lawful_intercept.siprec` with an `srs_uri` that is no `sip:`/`sips:` URI, or a `transport` other than udp, tcp or tls, is refused at config load on an enabled block.
 - The same-party check behind a `Replaces` (RFC 3891 §3) read a dialog siphon placed as the `To` it sent, the number the caller dialled, rather than the user it rang. A handset that answered a call to a group or reception number was therefore never the same party as the handset calling out from that socket, and its attended transfer was refused (`adopt_peer`: `replaces-not-referrers`; `b2bua.adopt_replaced`: 403). A dialed leg is now the Request-URI siphon sent.
-### Changed
-
-- **The docs site, README and web UI use the new SIPhon brand.** Ink and a single orange accent replace the
-  blue and indigo palette, and the UI and docs bundle Space Grotesk and JetBrains Mono instead of loading
-  fonts from a CDN. The web UI binary grows by about 0.5 MB for the fonts.
 
 ## [1.21.1] — 2026-11-28
 
