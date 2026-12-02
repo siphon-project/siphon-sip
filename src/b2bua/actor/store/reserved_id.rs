@@ -19,7 +19,6 @@ impl CallActorStore {
     /// Registers the A-leg's SIP Call-ID in the registry.
     pub fn create_call_with_id(&self, a_leg: Leg, id: Option<String>) -> String {
         let sip_call_id = a_leg.dialog.call_id.clone();
-        let a_branch = a_leg.branch.clone();
         let mut call = CallActor::new(a_leg);
         if let Some(id) = id.filter(|id| !self.calls.contains_key(id.as_str())) {
             call.id = id;
@@ -31,7 +30,12 @@ impl CallActorStore {
         self.forget_ended_owners(&sip_call_id);
         self.registry
             .register_call_id(&sip_call_id, &id, LegSide::A);
-        self.registry.register_branch(&a_branch, &id);
+        // The A-leg's Via branch is not registered: the branch index routes
+        // responses, and no response is ever addressed to a caller's branch,
+        // which the caller minted for its own client transaction. Registering
+        // it took the branch over from the call whose B-leg sent the INVITE
+        // when that INVITE came back to this node (a spiral), so the 2xx relayed
+        // upstream was routed into this call and never reached the dialler.
         id
     }
 }
@@ -53,6 +57,72 @@ mod tests {
                 local_addr: None,
             },
         )
+    }
+
+    /// A leg with `branch` on its INVITE, for the spiral tests.
+    fn leg_on(sip_call_id: &str, branch: &str) -> Leg {
+        Leg::new_a_leg(
+            sip_call_id.into(),
+            "spiral-tag".into(),
+            branch.into(),
+            TransportInfo {
+                remote_addr: "192.0.2.10:5060".parse().expect("an address"),
+                connection_id: ConnectionId::default(),
+                transport: Transport::Udp,
+                local_addr: None,
+            },
+        )
+    }
+
+    /// A call whose B-leg INVITE came back to this node (a spiral, or an
+    /// INVITE siphon sent itself) and opened a second call: that INVITE's top
+    /// Via is the B-leg's, so the second call's A-leg has the B-leg's branch.
+    /// Returns (dialling call, call the INVITE opened).
+    fn spiral(store: &CallActorStore) -> (String, String) {
+        let dialling = store.create_call(leg_on("caller@example.com", "z9hG4bK-caller"));
+        assert!(store.add_b_leg(&dialling, leg_on("spiral@example.com", "z9hG4bK-spiral")));
+        let reached = store.create_call(leg_on("spiral@example.com", "z9hG4bK-spiral"));
+        assert_ne!(dialling, reached);
+        (dialling, reached)
+    }
+
+    /// A response on the B-leg's branch is the dialling call's: it answers the
+    /// INVITE that call sent (RFC 3261 §17.1.3 matches a response to its client
+    /// transaction by the top Via branch). The call the INVITE reached is its
+    /// server side and sends that response; it never receives it. Before, the
+    /// second call's A-leg took the branch over, and the 2xx siphon relayed
+    /// upstream came back into the second call as a B-leg response it could not
+    /// place, so the dialling call never ACKed it.
+    #[test]
+    fn a_spiral_leaves_the_b_legs_branch_with_the_call_that_dialled() {
+        let store = CallActorStore::new();
+        let (dialling, _) = spiral(&store);
+        assert_eq!(
+            store.call_id_for_branch("z9hG4bK-spiral").as_deref(),
+            Some(dialling.as_str())
+        );
+    }
+
+    /// And the call the INVITE reached ending does not take the dialling
+    /// call's branch with it.
+    #[test]
+    fn the_spiralled_call_ending_keeps_the_dialling_calls_branch() {
+        let store = CallActorStore::new();
+        let (dialling, reached) = spiral(&store);
+        store.remove_call(&reached);
+        assert_eq!(
+            store.call_id_for_branch("z9hG4bK-spiral").as_deref(),
+            Some(dialling.as_str())
+        );
+    }
+
+    /// No response is ever addressed to a caller's branch: the caller minted
+    /// it for its own client transaction. Only legs siphon dials are routed.
+    #[test]
+    fn an_a_legs_branch_routes_no_response() {
+        let store = CallActorStore::new();
+        store.create_call(leg_on("caller@example.com", "z9hG4bK-caller"));
+        assert!(store.call_id_for_branch("z9hG4bK-caller").is_none());
     }
 
     #[test]

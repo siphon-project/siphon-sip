@@ -961,6 +961,15 @@ impl LegRegistry {
         self.by_branch.remove(branch);
     }
 
+    /// Remove the mapping of `branch` only when it is `internal_id`'s. A leg
+    /// that may be a caller's (a transfer's referrer) has a branch another
+    /// call's B-leg may own, when its INVITE was that B-leg's come back to
+    /// this node; that call keeps its mapping.
+    pub fn remove_branch_of(&self, branch: &str, internal_id: &str) {
+        self.by_branch
+            .remove_if(branch, |_, entry| entry.call_id == internal_id);
+    }
+
     /// Remove all mappings for a call (Call-IDs + branches).
     pub fn remove_all_for_call(&self, internal_id: &str) {
         // Remove all Call-ID mappings for this call
