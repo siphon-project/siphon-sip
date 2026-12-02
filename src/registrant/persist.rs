@@ -66,12 +66,13 @@ pub(crate) fn unix_now() -> u64 {
 /// The fields of a stored binding, by name. Nothing here is a credential; a
 /// test holds the list to that.
 #[cfg(test)]
-pub(crate) const FIELDS: [&str; 14] = [
+pub(crate) const FIELDS: [&str; 15] = [
     "instance",
     "aor",
     "registrar_uri",
     "destination",
     "address_str",
+    "proxy",
     "transport",
     "contact",
     "call_id",
@@ -94,6 +95,10 @@ pub struct BindingRecord {
     pub destination: SocketAddr,
     /// The hostname the destination was resolved from, if any.
     pub address_str: Option<String>,
+    /// The entry's outbound proxy as a URI (`OutboundProxy::to_uri`), when it
+    /// has one: `destination` and `transport` are then the proxy's, and a
+    /// de-REGISTER over TLS needs its name.
+    pub proxy: Option<String>,
     pub transport: Transport,
     /// The Contact URI the registrar holds the binding on.
     pub contact: String,
@@ -136,6 +141,7 @@ impl BindingRecord {
             ("registrar_uri", self.registrar_uri.clone()),
             ("destination", self.destination.to_string()),
             ("address_str", self.address_str.clone().unwrap_or_default()),
+            ("proxy", self.proxy.clone().unwrap_or_default()),
             ("transport", self.transport.to_string().to_ascii_lowercase()),
             ("contact", self.contact.clone()),
             ("call_id", self.call_id.clone()),
@@ -164,6 +170,7 @@ impl BindingRecord {
             registrar_uri: required("registrar_uri")?,
             destination: text("destination")?.parse().ok()?,
             address_str: text("address_str").cloned(),
+            proxy: text("proxy").cloned(),
             transport: crate::config::parse_outbound_transport(text("transport")?)?,
             contact: required("contact")?,
             call_id: required("call_id")?,

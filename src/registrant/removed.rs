@@ -197,6 +197,7 @@ impl RegistrantEntry {
             self.interval_secs,
             self.contact_uri.clone(),
         );
+        copy.outbound_proxy = self.outbound_proxy.clone();
         copy.call_id = self.call_id.clone();
         copy.cseq =
             std::sync::atomic::AtomicU32::new(self.cseq.load(std::sync::atomic::Ordering::Relaxed));

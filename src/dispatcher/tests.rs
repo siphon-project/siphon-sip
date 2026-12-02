@@ -6259,6 +6259,108 @@ async fn resolve_candidates_inner_uses_gateway_cache_without_dns() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn resolve_candidates_inner_sends_a_proxied_gateway_to_its_proxy_without_dns() {
+    use crate::gateway::{Algorithm, Destination, DispatcherGroup, DispatcherManager};
+    let resolver = test_resolver();
+    // `.invalid` never resolves: a result proves the URI was not looked up.
+    let proxy = crate::config::OutboundProxy::parse(
+        "proxy",
+        "sip:127.0.0.1:5090;transport=tcp",
+        Transport::Udp,
+    )
+    .unwrap();
+    let destination = Destination::new(
+        "sip:carrier.invalid:5060".to_string(),
+        "127.0.0.1:5090".parse().unwrap(),
+        Transport::Udp,
+        1,
+        1,
+    )
+    .with_proxy(proxy);
+    let manager = DispatcherManager::new();
+    manager.add_group(DispatcherGroup::new(
+        "carriers".to_string(),
+        Algorithm::Weighted,
+        vec![destination],
+    ));
+
+    // The gateway resolver appends the destination's own transport to the URI;
+    // the proxy's still decides the hop.
+    for uri in [
+        "sip:carrier.invalid:5060",
+        "sip:+15550100@carrier.invalid:5060;transport=udp",
+    ] {
+        let candidates = resolve_candidates_inner(uri, &resolver, Some(&manager));
+        assert_eq!(candidates.len(), 1, "{uri}");
+        assert_eq!(candidates[0].address, "127.0.0.1:5090".parse().unwrap());
+        assert_eq!(candidates[0].transport, Some(Transport::Tcp));
+        assert_eq!(candidates[0].server_name.as_deref(), Some("127.0.0.1"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resolve_candidates_inner_returns_every_sbc_of_a_carrier_healthy_first() {
+    use crate::gateway::{Algorithm, Destination, DispatcherGroup, DispatcherManager};
+    let resolver = test_resolver();
+    let sbc = |address: &str| {
+        let proxy =
+            crate::config::OutboundProxy::parse("proxy", &format!("sip:{address}"), Transport::Udp)
+                .unwrap();
+        Destination::new(
+            "sip:carrier.invalid:5060".to_string(),
+            address.parse().unwrap(),
+            Transport::Udp,
+            1,
+            1,
+        )
+        .with_proxy(proxy)
+    };
+    let down = sbc("127.0.0.1:5090");
+    down.mark_down();
+    let manager = DispatcherManager::new();
+    manager.add_group(DispatcherGroup::new(
+        "carriers".to_string(),
+        Algorithm::Weighted,
+        vec![down, sbc("127.0.0.2:5091")],
+    ));
+    let candidates =
+        resolve_candidates_inner("sip:carrier.invalid:5060", &resolver, Some(&manager));
+    let addresses: Vec<SocketAddr> = candidates.iter().map(|target| target.address).collect();
+    assert_eq!(
+        addresses,
+        vec![
+            "127.0.0.2:5091".parse::<SocketAddr>().unwrap(),
+            "127.0.0.1:5090".parse::<SocketAddr>().unwrap()
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_next_hop_of_a_proxy_uri_resolves_with_its_transport_and_tls_name() {
+    let resolver = test_resolver();
+    // What `dest.next_hop` hands `call.dial(next_hop=...)`.
+    let proxy = crate::config::OutboundProxy::parse("proxy", "sips:127.0.0.1:5071", Transport::Udp)
+        .unwrap();
+    let candidates = resolve_candidates_inner(&proxy.to_uri(), &resolver, None);
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].address, "127.0.0.1:5071".parse().unwrap());
+    assert_eq!(candidates[0].transport, Some(Transport::Tls));
+    assert_eq!(candidates[0].server_name.as_deref(), Some("127.0.0.1"));
+
+    let tcp = crate::config::OutboundProxy::parse(
+        "proxy",
+        "sip:localhost:5090;transport=tcp",
+        Transport::Udp,
+    )
+    .unwrap();
+    let candidates = resolve_candidates_inner(&tcp.to_uri(), &resolver, None);
+    assert!(!candidates.is_empty());
+    assert!(candidates.iter().all(|target| target.address.port() == 5090
+        && target.transport == Some(Transport::Tcp)
+        && target.server_name.as_deref() == Some("localhost")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn resolve_candidates_inner_falls_through_when_host_not_a_gateway() {
     use crate::gateway::{Algorithm, Destination, DispatcherGroup, DispatcherManager};
     let resolver = test_resolver();

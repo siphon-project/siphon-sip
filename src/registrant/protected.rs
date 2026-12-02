@@ -635,6 +635,7 @@ impl RegistrantManager {
                 protected: true,
                 over_sa_set: true,
                 challenge_rejected,
+                server_name: entry.tls_server_name(),
             }),
             Err(error) => {
                 warn!(aor = %entry.aor, %error, "failed to build protected REGISTER");

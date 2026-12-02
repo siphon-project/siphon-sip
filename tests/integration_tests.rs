@@ -102,6 +102,10 @@ mod stir_tests;
 #[path = "integration/registrant_multi_ue_tests.rs"]
 mod registrant_multi_ue_tests;
 
+// A registrant entry's and a gateway destination's outbound `proxy`.
+#[path = "integration/outbound_proxy_tests.rs"]
+mod outbound_proxy_tests;
+
 #[path = "integration/redis_target_tests.rs"]
 mod redis_target_tests;
 

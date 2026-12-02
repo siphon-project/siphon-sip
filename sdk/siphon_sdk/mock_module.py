@@ -77,6 +77,58 @@ def _strip_nameaddr(value: str) -> str:
 # Handler registry
 # ---------------------------------------------------------------------------
 
+
+def _proxy_next_hop(proxy: Optional[str], fallback_transport: Optional[str]) -> Optional[str]:
+    """A destination's ``next_hop``: its proxy with the transport spelled out."""
+    if proxy is None:
+        return None
+    match = re.fullmatch(r"(sips?):([^;]+)((?:;.*)?)", proxy)
+    scheme, hostport, params = match.group(1), match.group(2), match.group(3)
+    named = re.search(r";transport=([A-Za-z]+)", params)
+    transport = (
+        "tls" if scheme.lower() == "sips"
+        else named.group(1).lower() if named
+        else (fallback_transport or "udp").lower()
+    )
+    if ":" not in hostport.rsplit("]", 1)[-1]:
+        hostport += ":5061" if transport == "tls" else ":5060"
+    return f"sip:{hostport};transport={transport}"
+
+
+def _check_outbound_proxy(field: str, proxy: Optional[str]) -> Optional[str]:
+    """Validate an outbound ``proxy`` as siphon does and return it trimmed.
+
+    A SIP URI ``sip:host[:port][;transport=udp|tcp|tls]`` (``sips:`` is TLS).
+    ``None`` or an empty string is no proxy. Raises ``ValueError`` for anything
+    else: another scheme, a user part, a transport siphon cannot dial, or a
+    ``sips:`` URI naming a plaintext transport.
+    """
+    if proxy is None or not proxy.strip():
+        return None
+    value = proxy.strip()
+    match = re.fullmatch(
+        r"(sips?):(?P<host>\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.\-]+)(?::(?P<port>\d{1,5}))?"
+        r"(?P<params>(?:;[A-Za-z0-9\-]+(?:=[^;\s]*)?)*)",
+        value,
+    )
+    if match is None:
+        raise ValueError(
+            f"{field}: {value!r} must be a sip: or sips: URI such as "
+            "'sip:sbc.example.com:5060;transport=tcp' (no user part)"
+        )
+    transport = None
+    for param in match.group("params").split(";"):
+        if param.lower().startswith("transport="):
+            transport = param.split("=", 1)[1].lower()
+    if transport is not None and transport not in ("udp", "tcp", "tls"):
+        raise ValueError(
+            f"{field}: {transport!r} is not a transport siphon can dial, "
+            "use 'udp', 'tcp' or 'tls'"
+        )
+    if value.lower().startswith("sips:") and transport not in (None, "tls"):
+        raise ValueError(f"{field}: a sips: URI is TLS but names transport {transport}")
+    return value
+
 class _HandlerRegistry:
     """Stores decorated handler functions, mirroring ``_siphon_registry``."""
 
@@ -9016,6 +9068,8 @@ class MockDestination:
         weight: Weight for load balancing.
         priority: Priority tier (lower = higher priority).
         attrs: User-defined attributes dict.
+        next_hop: The destination's outbound proxy as a URI with its transport
+            (``"sip:127.0.0.1:5090;transport=tcp"``), or ``None`` without one.
 
     Example::
 
@@ -9023,6 +9077,11 @@ class MockDestination:
         if gw:
             request.relay(gw.uri)
             print(gw.attrs.get("region"))
+
+    With a ``proxy``, several destinations can share one ``uri`` (one carrier
+    behind two SBCs). To send to exactly the one selected, pin its edge host::
+
+        call.dial(gw.uri, next_hop=gw.next_hop)
     """
 
     def __init__(
@@ -9033,8 +9092,10 @@ class MockDestination:
         weight: int = 1,
         priority: int = 1,
         attrs: Optional[dict[str, str]] = None,
+        next_hop: Optional[str] = None,
     ) -> None:
         self.uri = uri
+        self.next_hop = next_hop
         self.address = address or uri
         self.healthy = healthy
         self.weight = weight
@@ -9345,8 +9406,12 @@ class MockGateway:
         Args:
             name: Group name.
             destinations: List of dicts with keys:
-                ``uri`` (required), ``address``, ``weight``, ``priority``,
-                ``transport``, ``attrs``.  ``transport`` is ``"udp"`` (default),
+                ``uri`` (required), ``address``, ``proxy``, ``weight``,
+                ``priority``, ``transport``, ``attrs``.  ``proxy`` is a SIP URI
+                (``sip:host[:port][;transport=udp|tcp|tls]``, ``sips:`` is TLS)
+                requests to the destination are sent to instead of the host of
+                ``uri``, which stays the Request-URI and is never resolved; it
+                wins over ``address``.  ``transport`` is ``"udp"`` (default),
                 ``"tcp"`` or ``"tls"``, case-insensitive; anything else raises
                 ``ValueError`` because siphon dials no outbound SCTP association
                 and no WebSocket.
@@ -9375,9 +9440,14 @@ class MockGateway:
                     f"{transport!r} is not a transport siphon can dial — use "
                     "'udp', 'tcp' or 'tls'"
                 )
+            proxy = _check_outbound_proxy(
+                f"gateway.add_group({name!r}) destination {d['uri']!r} proxy",
+                d.get("proxy"),
+            )
             dests.append(MockDestination(
                 uri=d["uri"],
-                address=d.get("address", d["uri"]),
+                address=proxy or d.get("address", d["uri"]),
+                next_hop=_proxy_next_hop(proxy, transport),
                 healthy=True,
                 weight=d.get("weight", 1),
                 priority=d.get("priority", 1),
@@ -9897,7 +9967,8 @@ class MockRegistration:
             register_headers: Optional[dict[str, str]] = None,
             local_addr: Optional[str] = None,
             require_local_addr: bool = False,
-            refresh_window: Optional[tuple[float, float]] = None) -> None:
+            refresh_window: Optional[tuple[float, float]] = None,
+            proxy: Optional[str] = None) -> None:
         """Add a new outbound registration (re-adding an AoR replaces it).
 
         Args:
@@ -9993,6 +10064,15 @@ class MockRegistration:
                 to refresh within, drawn per refresh, with
                 ``0 < low <= high < 1``. Must be a tuple. None: the
                 registrant default (half the grant).
+            proxy: Outbound proxy, a SIP URI
+                ``sip:host[:port][;transport=udp|tcp|tls]`` (``sips:`` is
+                TLS). Every request of the entry (REGISTER, refresh, the
+                answer to a challenge, de-REGISTER) is sent to it instead of
+                the registrar's host; the Request-URI stays `registrar` and
+                To/From stay `aor`. The registrar is never resolved, so it may
+                be a domain with no DNS record. The URI's transport wins over
+                `transport`; with none in the URI, `transport` applies. None
+                or ``""``: requests go to `registrar`.
 
         Raises:
             ValueError: when `ipsec_offer` is empty, names an unknown alg or
@@ -10090,6 +10170,7 @@ class MockRegistration:
                 raise ValueError("ipsec=True requires ue_port_s")
         address = None if local_addr is None else self._parse_ip(local_addr, "local_addr")
         window = None if refresh_window is None else self._check_refresh_window(refresh_window)
+        proxy = _check_outbound_proxy("registration.add(proxy=)", proxy)
         normalized_transport = (transport or "udp").lower()
         if address is not None and normalized_transport not in ("udp", "tcp"):
             raise ValueError(self._transport_error(aor, normalized_transport))
@@ -10127,6 +10208,7 @@ class MockRegistration:
             "local_addr": address,
             "require_local_addr": requires_address,
             "refresh_window": window,
+            "proxy": proxy,
             "state": "awaiting_address" if awaiting else "registered",
             "expires_in": 0 if awaiting else (interval or 3600),
             "failure_count": 0,

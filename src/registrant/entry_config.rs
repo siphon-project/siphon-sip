@@ -10,6 +10,7 @@ use crate::config::{RegistrantEntryConfig, RegistrantYamlConfig};
 use crate::ipsec::{EncryptionAlgorithm, IntegrityAlgorithm};
 use crate::transport::Transport;
 
+use super::destination::RegistrarDestination;
 use super::register_extras::RegisterExtras;
 use super::{
     aka, AuthMode, ImsContactParams, RefreshWindow, RegistrantCredentials, RegistrantEntry, UeIpsec,
@@ -23,31 +24,26 @@ pub fn entry_from_config(
     entry_config: &RegistrantEntryConfig,
     registrant_config: &RegistrantYamlConfig,
 ) -> Result<RegistrantEntry, String> {
-    let registrar_host = entry_config
-        .registrar
-        .strip_prefix("sip:")
-        .or_else(|| entry_config.registrar.strip_prefix("sips:"))
-        .unwrap_or(&entry_config.registrar);
-
     // Refused at load by `Config::validate_registrant_transports`; refused here
     // too rather than defaulting to UDP, which is how an `sctp` or mis-cased
     // trunk registered on a transport nobody named.
-    let transport_type = entry_config.outbound_transport("registrant transport")?;
+    let entry_transport = entry_config.outbound_transport("registrant transport")?;
+    let proxy = entry_config.outbound_proxy("registrant proxy")?;
 
-    let default_port: u16 = if transport_type == Transport::Tls {
-        5061
-    } else {
-        5060
-    };
-    let address_str = if registrar_host.contains(':') {
-        registrar_host.to_string()
-    } else {
-        format!("{registrar_host}:{default_port}")
-    };
-    let destination = crate::gateway::resolve_address(&address_str)
-        .map_err(|error| format!("cannot resolve registrant host {registrar_host}: {error}"))?;
-
-    let is_hostname = address_str.parse::<std::net::SocketAddr>().is_err();
+    // With a proxy the registrar is only the Request-URI: it is never resolved.
+    let planned = RegistrarDestination::plan(&entry_config.registrar, entry_transport, proxy);
+    let transport_type = planned.transport;
+    let destination = planned.resolve(&format!(
+        "registrant host {}",
+        entry_config
+            .registrar
+            .strip_prefix("sip:")
+            .or_else(|| entry_config.registrar.strip_prefix("sips:"))
+            .unwrap_or(&entry_config.registrar)
+    ))?;
+    let is_hostname = planned.is_hostname();
+    let address_str = planned.address_str;
+    let proxy = planned.proxy;
     let mut entry = RegistrantEntry::new(
         entry_config.aor.clone(),
         entry_config.registrar.clone(),
@@ -66,6 +62,7 @@ pub fn entry_from_config(
     if is_hostname {
         entry.address_str = Some(address_str);
     }
+    entry = entry.with_outbound_proxy(proxy);
 
     // IMS AKAv1-MD5 (3GPP TS 33.203): attach the USIM secrets so the 401 runs
     // through Milenage instead of password digest.

@@ -72,6 +72,7 @@ destination; rows are gathered into groups by `group`.
 | `group` | string | — | The name `gateway.select()` takes |
 | `uri` | string | — | SIP URI to route to |
 | `address` | string | from the URI host | Socket address; a hostname is re-resolved each probe cycle |
+| `proxy` | string | — | Outbound proxy, a SIP URI `sip:host[:port][;transport=udp\|tcp\|tls]` (`sips:` is TLS). Requests to the destination (a call's INVITE, the health probe) go to it, resolved per RFC 3263, instead of the host of `uri`, which stays the Request-URI and is never resolved. Wins over `address`, which is then ignored. Empty or null: none; a bad URI rejects the row. See [Outbound proxy](#outbound-proxy) |
 | `transport` | string | URI param, then `udp` | `udp`, `tcp` or `tls`, case-insensitive; anything else rejects the row, in the URI `;transport=` parameter too |
 | `weight` | int | `1` | Weighted round-robin weight |
 | `priority` | int | `1` | Lower is tried first; a higher tier is a failover pool |
@@ -128,6 +129,33 @@ exactly like a carrier that is down.
   exactly as for a `gateway.groups` entry with `probe.enabled: false`. Its
   membership for `from_gateway()` is re-resolved on the kernel allow set's floor
   tick when [that set](../kernel-firewall.md#gateway-allow-set) is on.
+
+## Outbound proxy
+
+For a carrier whose `uri` domain has no DNS record, `proxy` names the host
+requests go to. It is also a `gateway.groups[].destinations[]` key and a
+`proxy` key of `gateway.add_group()` destinations.
+
+- A call's INVITE (proxy relay, B2BUA `dial`, LCR) and the health-probe
+  `OPTIONS` are sent to the proxy; the Request-URI stays `uri`, which is never
+  resolved. `;transport=` in the proxy URI wins over the destination's
+  transport; `sips:` is TLS, whose name presented and verified is the proxy's.
+- **Several edge hosts.** One carrier domain behind two SBCs is two
+  destinations with the same `uri` and different `proxy`. A call to that `uri`
+  gets every one as a candidate, healthy first, then lower `priority` first,
+  and fails over down the list. To send to exactly the destination
+  `gateway.select()` picked, pin it: `call.dial(gw.uri, next_hop=gw.next_hop)`.
+  `next_hop` is the proxy as a URI with its transport
+  (`sip:192.0.2.10:5060;transport=tcp`), `None` without a proxy.
+- **Resolution.** The proxy host is resolved with A/AAAA at the port given
+  (default 5060, 5061 over TLS), with no SRV lookup. Give an explicit port.
+- **Precedence:** with both `address` and `proxy`, the proxy wins and `address`
+  is ignored (logged at warn). Membership for `from_gateway()` follows the
+  proxy's addresses, since that is who sends.
+- Applies to requests that start a dialog. In-dialog requests follow the
+  route set and Contact the peer gave, as RFC 3261 says.
+- A `database` source adds the column `proxy`; it is not in the default query,
+  so add it to yours.
 
 ## Inbound limit
 

@@ -105,6 +105,15 @@ class RegistrantRow:
     """Optional ``gateway:`` group this trunk's calls egress through, linking
     the registration to a gateway destination so one row describes one trunk."""
 
+    proxy: Optional[str] = None
+    """Outbound proxy, a SIP URI ``sip:host[:port][;transport=udp|tcp|tls]``
+    (``sips:`` is TLS). Every request of the trunk (REGISTER, refresh, the
+    answer to a challenge, de-REGISTER) is sent to it instead of the
+    registrar's host; the Request-URI stays :attr:`registrar` and To/From stay
+    :attr:`aor`. The registrar is never resolved, so it may be a domain with no
+    DNS record. The URI's transport wins over :attr:`transport`. ``None`` or
+    ``""``: none. Editing it re-applies the trunk."""
+
     hold_secs: Optional[int] = None
     """How long, in seconds, after siphon's last *successful read* of this list
     it may keep refreshing the trunk while the source is unreadable. Past it
@@ -134,6 +143,7 @@ class RegistrantRow:
             "interval",
             "contact",
             "gateway",
+            "proxy",
             "hold_secs",
         ):
             value = getattr(self, name)
@@ -156,6 +166,7 @@ class RegistrantRow:
             transport=data.get("transport", "udp"),
             enabled=data.get("enabled", True),
             gateway=data.get("gateway"),
+            proxy=data.get("proxy"),
             hold_secs=data.get("hold_secs"),
         )
 

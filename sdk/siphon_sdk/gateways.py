@@ -68,6 +68,13 @@ class GatewayRow:
     """Socket address to send to. Resolved from the URI host when omitted; a
     hostname is re-resolved on each health-probe cycle."""
 
+    proxy: Optional[str] = None
+    """Outbound proxy, a SIP URI ``sip:host[:port][;transport=udp|tcp|tls]``
+    (``sips:`` is TLS). Requests to the destination (a call's INVITE, the
+    health probe) are sent to it instead of the host of :attr:`uri`, which stays
+    the Request-URI and is never resolved, so it may be a domain with no DNS
+    record. Wins over :attr:`address`. ``None`` or ``""``: none."""
+
     transport: Optional[str] = None
     """``"udp"``, ``"tcp"`` or ``"tls"``. Falls back to the URI parameter, then
     UDP."""
@@ -183,6 +190,7 @@ class GatewayRow:
         }
         for name in (
             "address",
+            "proxy",
             "transport",
             "algorithm",
             "username",
@@ -215,6 +223,7 @@ class GatewayRow:
             group=data["group"],
             uri=data["uri"],
             address=data.get("address"),
+            proxy=data.get("proxy"),
             transport=data.get("transport"),
             weight=data.get("weight", 1),
             priority=data.get("priority", 1),

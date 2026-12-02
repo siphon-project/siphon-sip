@@ -452,7 +452,11 @@ fn outbound_message(egress: &RegistrantEgress, built: &BuiltRegister) -> Outboun
         destination: built.destination,
         data,
         source_local_addr: built.source_local_addr,
-        server_name: registrar_server_name(&built.message, built.transport),
+        server_name: built
+            .server_name
+            .clone()
+            .filter(|_| built.transport == Transport::Tls)
+            .or_else(|| registrar_server_name(&built.message, built.transport)),
         verify_server: None,
     }
 }

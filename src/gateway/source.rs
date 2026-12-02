@@ -57,6 +57,12 @@ pub struct GatewayRow {
     /// Socket address to send to. Resolved from the URI host when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
+    /// Outbound proxy, a SIP URI (`sip:host[:port][;transport=...]`, `sips:` is
+    /// TLS): requests to this destination are sent to it instead of the host of
+    /// `uri`, which stays the Request-URI and is never resolved. Wins over
+    /// `address`. Empty or null: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
     /// `udp` (default), `tcp` or `tls`. Also read from the URI's
     /// `;transport=` parameter when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -172,6 +178,9 @@ fn default_enabled() -> bool {
 pub struct DesiredDestination {
     pub uri: String,
     pub address: String,
+    /// The row's outbound proxy; when set it, not `address`, is where requests
+    /// go.
+    pub proxy: Option<crate::config::OutboundProxy>,
     pub transport: Transport,
     pub weight: u32,
     pub priority: u32,
@@ -206,15 +215,22 @@ impl DesiredDestination {
                     .credentials
                     .as_ref()
                     .map(|credentials| (credentials.username.clone(), credentials.secret.clone()))
-            && existing.address_str.as_deref().unwrap_or_default() == address_str_of(&self.address)
+            && existing.proxy == self.proxy
+            // With a proxy the address is the proxy's, which `proxy` covers.
+            && (self.proxy.is_some()
+                || existing.address_str.as_deref().unwrap_or_default()
+                    == address_str_of(&self.address))
     }
 
     fn build(&self) -> Result<Destination, String> {
-        let resolved = super::resolve_address(&self.address)
-            .map_err(|error| format!("cannot resolve {:?}: {error}", self.address))?;
+        let route = super::outbound_proxy::resolve_destination_route(
+            &self.uri,
+            Some(&self.address),
+            self.proxy.clone(),
+        )?;
         let mut destination = Destination::new(
             self.uri.clone(),
-            resolved,
+            route.address,
             self.transport,
             self.weight,
             self.priority,
@@ -228,9 +244,11 @@ impl DesiredDestination {
             destination = destination.with_registration(aor.clone(), self.require_registration);
         }
         // Only a hostname is re-resolved on the probe cycle; a literal has
-        // nothing to re-resolve to.
-        if self.address.parse::<std::net::SocketAddr>().is_err() {
-            destination = destination.with_address_str(self.address.clone());
+        // nothing to re-resolve to. With a proxy it is the proxy's.
+        if let Some(proxy) = route.proxy {
+            destination = destination.with_proxy(proxy);
+        } else if let Some(address_str) = route.address_str {
+            destination = destination.with_address_str(address_str);
         }
         Ok(destination)
     }
@@ -437,6 +455,20 @@ fn desired_destination(row: &GatewayRow) -> Result<DesiredDestination, String> {
         .clone()
         .unwrap_or_else(|| super::extract_address_from_uri(&row.uri));
 
+    // The proxy is refused with the rest of the row, not when it is built.
+    let proxy = crate::config::OutboundProxy::parse_optional(
+        "`proxy` column",
+        row.proxy.as_deref(),
+        transport,
+    )?;
+    if super::outbound_proxy::address_is_overridden(row.address.as_deref(), proxy.as_ref()) {
+        tracing::warn!(
+            uri = %row.uri,
+            group = %row.group,
+            "gateway row sets both `address` and `proxy`: the proxy wins, `address` is ignored"
+        );
+    }
+
     // A username with no secret, or a secret with no username, is a
     // half-configured credential — refused rather than silently unused.
     let credentials = match (&row.username, &row.password, &row.ha1) {
@@ -475,6 +507,7 @@ fn desired_destination(row: &GatewayRow) -> Result<DesiredDestination, String> {
     Ok(DesiredDestination {
         uri: row.uri.trim().to_string(),
         address,
+        proxy,
         transport,
         weight: row.weight,
         priority: row.priority,
@@ -986,6 +1019,7 @@ mod postgres {
                 .unwrap_or_default(),
             uri: text(row, "uri").unwrap_or_default(),
             address: text(row, "address"),
+            proxy: text(row, "proxy"),
             transport: text(row, "transport"),
             weight: integer(row, "weight").map(|v| v.max(0) as u32).unwrap_or(1),
             priority: integer(row, "priority")
@@ -1092,11 +1126,63 @@ impl DatabaseSource {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_row_proxy_is_parsed_empty_means_none_and_a_bad_one_is_refused() {
+        let mut with = row("carriers", "sip:carrier.invalid");
+        with.proxy = Some(" sip:127.0.0.1:5090;transport=tcp ".to_string());
+        let desired = desired_destination(&with).expect("valid");
+        let proxy = desired.proxy.expect("proxy");
+        assert_eq!(proxy.host_port(), "127.0.0.1:5090");
+        assert_eq!(proxy.transport, Transport::Tcp);
+
+        for empty in [None, Some(String::new())] {
+            let mut none = row("carriers", "sip:carrier.invalid");
+            none.proxy = empty;
+            assert!(desired_destination(&none).expect("valid").proxy.is_none());
+        }
+
+        let mut bad = row("carriers", "sip:carrier.invalid");
+        bad.proxy = Some("nonsense".to_string());
+        let error = desired_destination(&bad).expect_err("refused");
+        assert!(error.contains("`proxy` column"), "{error}");
+    }
+
+    #[test]
+    fn a_proxied_row_builds_a_destination_without_resolving_its_uri_and_proxy_wins_over_address() {
+        let mut proxied = row("carriers", "sip:carrier.invalid:5060");
+        proxied.address = Some("203.0.113.10:5060".to_string());
+        proxied.proxy = Some("sip:127.0.0.1:5090".to_string());
+        let desired = desired_destination(&proxied).expect("valid");
+        let destination = desired.build().expect("no DNS needed");
+        assert_eq!(destination.address(), "127.0.0.1:5090".parse().unwrap());
+        assert_eq!(destination.uri, "sip:carrier.invalid:5060");
+        assert!(destination.proxy.is_some());
+        assert!(desired.matches(&destination));
+    }
+
+    #[test]
+    fn editing_the_proxy_makes_a_new_destination() {
+        let mut proxied = row("carriers", "sip:carrier.invalid:5060");
+        proxied.proxy = Some("sip:127.0.0.1:5090".to_string());
+        let before = desired_destination(&proxied).expect("valid");
+        let built = before.build().expect("built");
+
+        proxied.proxy = Some("sip:127.0.0.1:5091".to_string());
+        let moved = desired_destination(&proxied).expect("valid");
+        assert!(!moved.matches(&built), "a moved proxy must not carry over");
+
+        proxied.proxy = None;
+        proxied.address = Some("127.0.0.1:5090".to_string());
+        let without = desired_destination(&proxied).expect("valid");
+        assert!(!without.matches(&built));
+    }
+
     fn row(group: &str, uri: &str) -> GatewayRow {
         GatewayRow {
             group: group.to_string(),
             uri: uri.to_string(),
             address: Some("203.0.113.10:5060".to_string()),
+            proxy: None,
             transport: None,
             weight: 1,
             priority: 1,
