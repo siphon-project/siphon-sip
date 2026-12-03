@@ -3254,8 +3254,9 @@ checksum = "b2aa850e253778c88a04c3d7323b043aeda9d3e30d5971937c1855769763678e"
 
 [[package]]
 name = "siphon-rtp-proto"
-version = "1.0.1"
-source = "git+https://github.com/siphon-project/siphon-rtp?rev=0fa46bc3c334ed02f2e1a1e3361547ee18f98e49#0fa46bc3c334ed02f2e1a1e3361547ee18f98e49"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2661dcff19640d982dc007644a9456f176d92f078e02250729ac44c8bee35911"
 dependencies = [
  "serde",
  "serde_json",
