@@ -27,6 +27,7 @@ mod allow_methods;
 mod inbound_limit;
 #[cfg(test)]
 mod inbound_limit_tests;
+pub mod outbound_proxy;
 pub mod source;
 pub mod view;
 
@@ -86,6 +87,9 @@ pub struct Destination {
     address: std::sync::Mutex<SocketAddr>,
     /// Transport protocol.
     pub transport: Transport,
+    /// Outbound proxy: requests go here, not to `uri`'s host (never resolved);
+    /// `address`/`address_str` are then the proxy's ([`Destination::with_proxy`]).
+    pub proxy: Option<crate::config::OutboundProxy>,
     /// Weight for weighted round-robin (higher = more traffic).
     pub weight: u32,
     /// Priority group (lower number = higher priority, for failover tiers).
@@ -132,6 +136,7 @@ impl Destination {
             address_str: None,
             address: std::sync::Mutex::new(address),
             transport,
+            proxy: None,
             weight,
             priority,
             attrs: HashMap::new(),
@@ -1028,6 +1033,14 @@ impl DispatcherManager {
                         return Some((group.key().clone(), Arc::clone(destination)));
                     }
                 }
+                // A proxied destination is reached at the proxy, so its
+                // `address_str` names that; the next hop a leg carries is
+                // still the destination's own `uri`.
+                if destination.proxy.is_some()
+                    && destination.uri_host_port().eq_ignore_ascii_case(host_port)
+                {
+                    return Some((group.key().clone(), Arc::clone(destination)));
+                }
             }
         }
         None
@@ -1262,24 +1275,39 @@ async fn probe_destination(
         .strip_prefix("sip:")
         .or_else(|| dest.uri.strip_prefix("sips:"))
         .unwrap_or(&dest.uri);
+    // Where the probe is sent: the destination's address, or its proxy's.
     let current_addr = dest.address();
     let (host, port) = if let Some((h, p)) = host_part.rsplit_once(':') {
         (
             h.to_string(),
-            p.parse::<u16>().unwrap_or(current_addr.port()),
+            p.parse::<u16>().ok().or_else(|| {
+                // Never the proxy's port: the Request-URI names the domain.
+                dest.proxy.is_none().then(|| current_addr.port())
+            }),
         )
     } else {
-        (host_part.to_string(), current_addr.port())
+        (
+            host_part.to_string(),
+            dest.proxy.is_none().then(|| current_addr.port()),
+        )
     };
     // Keep the configured hostname for TLS SNI — the probe addresses the
     // resolved IP (`current_addr`), but a hostname-vhost peer routes the TLS
     // handshake on SNI, so a new outbound TLS connection must present it.
     // Taken from the parsed URI, so a `;transport=tls` parameter or a user part
     // never reaches the SNI (or the name a verified certificate must carry).
-    let server_name = crate::sip::parser::parse_uri_standalone(&dest.uri)
-        .map(|uri| uri.host)
-        .unwrap_or_else(|_| host.clone());
-    let mut request_uri = SipUri::new(host).with_port(port);
+    // With a proxy it is the proxy's host: the connection is made to it.
+    let server_name = match dest.proxy.as_ref() {
+        Some(proxy) => proxy.host.clone(),
+        None => crate::sip::parser::parse_uri_standalone(&dest.uri)
+            .map(|uri| uri.host)
+            .unwrap_or_else(|_| host.clone()),
+    };
+    let send_transport = dest.send_transport();
+    let mut request_uri = SipUri::new(host);
+    if let Some(port) = port {
+        request_uri = request_uri.with_port(port);
+    }
     if dest.transport != Transport::Udp {
         request_uri = request_uri.with_param(
             "transport".to_string(),
@@ -1289,11 +1317,11 @@ async fn probe_destination(
 
     let receiver = uac_sender.send_options_with_identity(
         current_addr,
-        dest.transport,
+        send_transport,
         request_uri,
         identity.from_user,
         identity.from_domain,
-        if dest.transport == Transport::Tls {
+        if send_transport == Transport::Tls {
             Some(server_name.as_str())
         } else {
             None
@@ -1476,6 +1504,9 @@ pub fn resolve_address(address: &str) -> Result<SocketAddr, String> {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod outbound_proxy_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

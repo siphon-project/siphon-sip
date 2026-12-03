@@ -24,6 +24,7 @@ mod lawful_intercept;
 mod listen;
 mod media;
 mod observability;
+mod outbound_proxy;
 mod registrant;
 mod registrar;
 mod script;
@@ -81,6 +82,7 @@ pub use observability::{
     HepConfig, HepTransport, LogConfig, LogFormat, LogLevel, MetricsConfig, PrometheusConfig,
     TracingConfig,
 };
+pub use outbound_proxy::OutboundProxy;
 pub use registrant::{
     RegistrantAkaConfig, RegistrantBackendType, RegistrantDatabaseConfig, RegistrantEntryConfig,
     RegistrantHttpConfig, RegistrantImsConfig, RegistrantIpsecConfig, RegistrantIpsecOffer,
@@ -1070,6 +1072,9 @@ impl Config {
             entry
                 .outbound_transport(&field)
                 .map_err(SiphonError::Config)?;
+            entry
+                .outbound_proxy(&format!("registrant.entries[{}].proxy", entry.aor))
+                .map_err(SiphonError::Config)?;
         }
         registrant
             .validate_ue_entries()
@@ -1104,6 +1109,12 @@ impl Config {
                 );
                 destination
                     .outbound_transport(&field)
+                    .map_err(SiphonError::Config)?;
+                destination
+                    .outbound_proxy(&format!(
+                        "gateway.groups[{}].destinations[{}].proxy",
+                        group.name, destination.uri
+                    ))
                     .map_err(SiphonError::Config)?;
             }
             group

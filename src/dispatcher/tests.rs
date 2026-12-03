@@ -4789,6 +4789,25 @@ fn build_self_identity_skips_wildcard_binds_but_keeps_the_fallbacks() {
     );
 }
 
+/// A comma inside a quoted display name or header parameter (RFC 3261 §25.1
+/// quoted-string) does not end the route entry.
+#[test]
+fn flatten_record_route_headers_keeps_a_quoted_comma_in_its_entry() {
+    let headers = vec![concat!(
+        "\"Edge, west\" <sip:192.0.2.1;lr>;note=\"a, b\", ",
+        "<sip:192.0.2.2;lr>"
+    )
+    .to_string()];
+    let routes = flatten_record_route_headers(&headers);
+    assert_eq!(
+        routes,
+        vec![
+            "\"Edge, west\" <sip:192.0.2.1;lr>;note=\"a, b\"".to_string(),
+            "<sip:192.0.2.2;lr>".to_string(),
+        ]
+    );
+}
+
 #[test]
 fn flatten_record_route_headers_single_line_multi_uri() {
     // RFC 3261 §7.3.1 allows multiple comma-separated URIs on a single header line.
@@ -6240,6 +6259,108 @@ async fn resolve_candidates_inner_uses_gateway_cache_without_dns() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn resolve_candidates_inner_sends_a_proxied_gateway_to_its_proxy_without_dns() {
+    use crate::gateway::{Algorithm, Destination, DispatcherGroup, DispatcherManager};
+    let resolver = test_resolver();
+    // `.invalid` never resolves: a result proves the URI was not looked up.
+    let proxy = crate::config::OutboundProxy::parse(
+        "proxy",
+        "sip:127.0.0.1:5090;transport=tcp",
+        Transport::Udp,
+    )
+    .unwrap();
+    let destination = Destination::new(
+        "sip:carrier.invalid:5060".to_string(),
+        "127.0.0.1:5090".parse().unwrap(),
+        Transport::Udp,
+        1,
+        1,
+    )
+    .with_proxy(proxy);
+    let manager = DispatcherManager::new();
+    manager.add_group(DispatcherGroup::new(
+        "carriers".to_string(),
+        Algorithm::Weighted,
+        vec![destination],
+    ));
+
+    // The gateway resolver appends the destination's own transport to the URI;
+    // the proxy's still decides the hop.
+    for uri in [
+        "sip:carrier.invalid:5060",
+        "sip:+15550100@carrier.invalid:5060;transport=udp",
+    ] {
+        let candidates = resolve_candidates_inner(uri, &resolver, Some(&manager));
+        assert_eq!(candidates.len(), 1, "{uri}");
+        assert_eq!(candidates[0].address, "127.0.0.1:5090".parse().unwrap());
+        assert_eq!(candidates[0].transport, Some(Transport::Tcp));
+        assert_eq!(candidates[0].server_name.as_deref(), Some("127.0.0.1"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resolve_candidates_inner_returns_every_sbc_of_a_carrier_healthy_first() {
+    use crate::gateway::{Algorithm, Destination, DispatcherGroup, DispatcherManager};
+    let resolver = test_resolver();
+    let sbc = |address: &str| {
+        let proxy =
+            crate::config::OutboundProxy::parse("proxy", &format!("sip:{address}"), Transport::Udp)
+                .unwrap();
+        Destination::new(
+            "sip:carrier.invalid:5060".to_string(),
+            address.parse().unwrap(),
+            Transport::Udp,
+            1,
+            1,
+        )
+        .with_proxy(proxy)
+    };
+    let down = sbc("127.0.0.1:5090");
+    down.mark_down();
+    let manager = DispatcherManager::new();
+    manager.add_group(DispatcherGroup::new(
+        "carriers".to_string(),
+        Algorithm::Weighted,
+        vec![down, sbc("127.0.0.2:5091")],
+    ));
+    let candidates =
+        resolve_candidates_inner("sip:carrier.invalid:5060", &resolver, Some(&manager));
+    let addresses: Vec<SocketAddr> = candidates.iter().map(|target| target.address).collect();
+    assert_eq!(
+        addresses,
+        vec![
+            "127.0.0.2:5091".parse::<SocketAddr>().unwrap(),
+            "127.0.0.1:5090".parse::<SocketAddr>().unwrap()
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_next_hop_of_a_proxy_uri_resolves_with_its_transport_and_tls_name() {
+    let resolver = test_resolver();
+    // What `dest.next_hop` hands `call.dial(next_hop=...)`.
+    let proxy = crate::config::OutboundProxy::parse("proxy", "sips:127.0.0.1:5071", Transport::Udp)
+        .unwrap();
+    let candidates = resolve_candidates_inner(&proxy.to_uri(), &resolver, None);
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].address, "127.0.0.1:5071".parse().unwrap());
+    assert_eq!(candidates[0].transport, Some(Transport::Tls));
+    assert_eq!(candidates[0].server_name.as_deref(), Some("127.0.0.1"));
+
+    let tcp = crate::config::OutboundProxy::parse(
+        "proxy",
+        "sip:localhost:5090;transport=tcp",
+        Transport::Udp,
+    )
+    .unwrap();
+    let candidates = resolve_candidates_inner(&tcp.to_uri(), &resolver, None);
+    assert!(!candidates.is_empty());
+    assert!(candidates.iter().all(|target| target.address.port() == 5090
+        && target.transport == Some(Transport::Tcp)
+        && target.server_name.as_deref() == Some("localhost")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn resolve_candidates_inner_falls_through_when_host_not_a_gateway() {
     use crate::gateway::{Algorithm, Destination, DispatcherGroup, DispatcherManager};
     let resolver = test_resolver();
@@ -6864,7 +6985,7 @@ fn b_leg_invite_sample() -> SipMessage {
 #[test]
 fn cancel_preserves_invite_via_branch() {
     let invite = b_leg_invite_sample();
-    let cancel = build_cancel_from_invite(&invite).unwrap();
+    let cancel = build_cancel_from_invite(&invite, &[]).unwrap();
     let via = cancel.headers.via().unwrap();
     assert!(
         via.contains("branch=z9hG4bK-bleg-INVITE-BRANCH"),
@@ -6875,7 +6996,7 @@ fn cancel_preserves_invite_via_branch() {
 #[test]
 fn cancel_preserves_invite_cseq_number() {
     let invite = b_leg_invite_sample();
-    let cancel = build_cancel_from_invite(&invite).unwrap();
+    let cancel = build_cancel_from_invite(&invite, &[]).unwrap();
     let cseq = cancel.headers.cseq().unwrap();
     assert_eq!(
         cseq, "1 CANCEL",
@@ -6886,7 +7007,7 @@ fn cancel_preserves_invite_cseq_number() {
 #[test]
 fn cancel_keeps_from_to_callid_verbatim() {
     let invite = b_leg_invite_sample();
-    let cancel = build_cancel_from_invite(&invite).unwrap();
+    let cancel = build_cancel_from_invite(&invite, &[]).unwrap();
     assert_eq!(
         cancel.headers.from().unwrap(),
         "<sip:+12025550123@siphon.example.com>;tag=b2bua-from-tag-XYZ",
@@ -6898,7 +7019,7 @@ fn cancel_keeps_from_to_callid_verbatim() {
 #[test]
 fn cancel_request_line_method_is_cancel_with_invite_ruri() {
     let invite = b_leg_invite_sample();
-    let cancel = build_cancel_from_invite(&invite).unwrap();
+    let cancel = build_cancel_from_invite(&invite, &[]).unwrap();
     match &cancel.start_line {
         StartLine::Request(rl) => {
             assert_eq!(rl.method, Method::Cancel);
@@ -6912,7 +7033,7 @@ fn cancel_request_line_method_is_cancel_with_invite_ruri() {
 #[test]
 fn cancel_strips_body_and_body_bearing_headers() {
     let invite = b_leg_invite_sample();
-    let cancel = build_cancel_from_invite(&invite).unwrap();
+    let cancel = build_cancel_from_invite(&invite, &[]).unwrap();
     assert!(cancel.body.is_empty(), "CANCEL must carry no body");
     assert_eq!(cancel.headers.content_length(), Some(0));
     assert!(
@@ -6937,7 +7058,7 @@ fn cancel_strips_body_and_body_bearing_headers() {
 #[test]
 fn cancel_keeps_route_set() {
     let invite = b_leg_invite_sample();
-    let cancel = build_cancel_from_invite(&invite).unwrap();
+    let cancel = build_cancel_from_invite(&invite, &[]).unwrap();
     assert_eq!(
         cancel.headers.get("Route").map(String::as_str),
         Some("<sip:icscf.example.com:5060;lr>"),
@@ -6948,7 +7069,7 @@ fn cancel_keeps_route_set() {
 #[test]
 fn cancel_keeps_max_forwards() {
     let invite = b_leg_invite_sample();
-    let cancel = build_cancel_from_invite(&invite).unwrap();
+    let cancel = build_cancel_from_invite(&invite, &[]).unwrap();
     assert_eq!(cancel.headers.max_forwards(), Some(70));
 }
 
@@ -6956,7 +7077,7 @@ fn cancel_keeps_max_forwards() {
 fn cancel_returns_none_for_response_input() {
     // Defensive: build_cancel_from_invite must reject responses.
     let response = build_response(&b_leg_invite_sample(), 100, "Trying", None, &[]);
-    assert!(build_cancel_from_invite(&response).is_none());
+    assert!(build_cancel_from_invite(&response, &[]).is_none());
 }
 
 // --- 2xx-after-CANCEL glare: ACK builder (RFC 3261 §13.2.2.4) ---

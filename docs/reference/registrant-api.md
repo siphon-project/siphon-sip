@@ -84,6 +84,7 @@ and takes the default below. When the statement references `$1`, siphon binds
 | `transport` | string | `"udp"` | `udp`, `tcp` or `tls` |
 | `enabled` | bool | `true` | `false` de-registers without removing the row |
 | `gateway` | string | — | `gateway:` group this trunk's calls egress through |
+| `proxy` | string | — | Outbound proxy, a SIP URI `sip:host[:port][;transport=udp\|tcp\|tls]` (`sips:` is TLS). Every request of the trunk goes to it instead of the registrar's host; the Request-URI stays `registrar`, To/From stay `aor`, and the registrar is never resolved (it may have no DNS record). The URI's transport wins over `transport`. Empty or null: none; a bad URI rejects the row. Editing it re-applies the trunk. See [Outbound proxy](#outbound-proxy) |
 | `hold_secs` | int | — | Seconds after the last successful read during which this node may keep refreshing the trunk while the source is unreadable; past it the trunk stops registering with nothing sent. Absent: never. `0`: on the first failed read. Negative or above `4294967295`: the row is rejected. See [Behavior notes](#behavior-notes) |
 
 ## Choosing between `password` and `ha1`
@@ -164,7 +165,38 @@ the JSON fields in the table above.
 | `transport` | `str` | `"udp"` |
 | `enabled` | `bool` | `True` |
 | `gateway` | `str \| None` | `None` |
+| `proxy` | `str \| None` | `None` |
 | `hold_secs` | `int \| None` | `None` |
+
+## Outbound proxy
+
+A carrier's registrar is often a SIP domain with no DNS record, and every
+request has to go to the carrier's SBC host. Set `proxy` (also `proxy:` on a
+`registrant.entries[]` item and `proxy=` on `registration.add`) to that host:
+
+```yaml
+registrant:
+  entries:
+    - aor: "sip:alice@carrier.example"
+      registrar: "sip:registrar.carrier.example"
+      proxy: "sip:sbc.carrier.example:5060;transport=tcp"
+      user: alice
+      password: "..."
+```
+
+- REGISTERs (initial, refresh, the answer to a 401/407, the de-REGISTER of a
+  removal or shutdown) are sent to the proxy, resolved the way the registrar
+  is. The Request-URI is the `registrar`; To and From are the `aor`.
+- The registrar is not resolved at all while a proxy is set.
+- Port and transport come from the proxy URI: `;transport=` wins over the
+  entry's `transport`, `sips:` is TLS, and with no transport in the URI the
+  entry's applies. Default port 5060, or 5061 over TLS. Over TLS the proxy's
+  host is the name presented and verified.
+- The proxy host is resolved with A/AAAA at the port given (default 5060, 5061
+  over TLS), with no SRV lookup. Give an explicit port.
+- On a failed registration a proxy named by host is re-resolved, never the
+  registrar.
+- Unset or empty: behaviour is unchanged.
 
 ## Fetch before every de-REGISTER
 

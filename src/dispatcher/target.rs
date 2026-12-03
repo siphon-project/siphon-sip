@@ -104,6 +104,29 @@ pub(super) fn resolve_candidates_inner(
         // Extract transport hint from URI params (e.g. ;transport=tcp)
         let transport_hint = uri.get_param("transport").map(|s| s.to_string());
 
+        // A gateway destination with an outbound proxy: the next hop is the
+        // proxy, whatever the URI's host is (it may have no DNS record, and is
+        // never looked up). A script-supplied `;transport=` does not apply:
+        // the destination's own transport is appended to its URI by the
+        // gateway resolver, and the hop is the proxy's.
+        if let Some(gateway) = gateway {
+            let host_port = crate::gateway::extract_address_from_uri(uri_string);
+            let routes = gateway.proxy_routes_for(&host_port);
+            if !routes.is_empty() {
+                // One per edge host, healthy first: the caller's candidate
+                // failover walks them.
+                return routes
+                    .into_iter()
+                    .map(|route| RelayTarget {
+                        address: route.address,
+                        transport: Some(route.transport),
+                        server_name: Some(route.server_name),
+                        verify_server: route.verify_server,
+                    })
+                    .collect();
+            }
+        }
+
         // Gateway hot-path shortcut: if this next hop is a gateway hostname
         // destination, reuse the address the prober already resolved instead of
         // a blocking resolver.resolve on every call. Keyed on the same

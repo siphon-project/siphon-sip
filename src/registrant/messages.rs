@@ -194,6 +194,9 @@ pub struct BuiltRegister {
     /// Whether it tells the network its AKA challenge was invalid (TS 24.229
     /// 5.1.1.5.3): it goes as built, and no temporary SA set is made for it.
     pub challenge_rejected: bool,
+    /// The name a TLS connection for it presents and verifies, when that is
+    /// not the Request-URI's host: the entry's outbound proxy.
+    pub server_name: Option<String>,
 }
 
 impl RegistrantManager {
@@ -357,6 +360,7 @@ impl RegistrantManager {
                 protected: false,
                 over_sa_set: false,
                 challenge_rejected,
+                server_name: entry.tls_server_name(),
             }),
             Err(error) => {
                 warn!(aor = %entry.aor, %error, "failed to build REGISTER");
@@ -514,6 +518,7 @@ impl RegistrantManager {
                 protected: false,
                 over_sa_set: false,
                 challenge_rejected: false,
+                server_name: entry.tls_server_name(),
             }),
             Err(error) => {
                 warn!(aor = %entry.aor, %error, "failed to build authenticated REGISTER");
@@ -739,6 +744,7 @@ impl RegistrantManager {
                 // temporary set the dispatcher installs for it.
                 over_sa_set: security_verify.is_some() && entry.ue_ipsec.is_some(),
                 challenge_rejected,
+                server_name: entry.tls_server_name(),
             }),
             Err(error) => {
                 warn!(aor = %entry.aor, %error, "failed to build AKA REGISTER");

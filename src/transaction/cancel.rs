@@ -13,6 +13,21 @@
 //! transaction retains as the octets it sent, or the INVITE a call leg keeps.
 
 use crate::sip::message::{SipMessage, StartLine};
+use std::sync::LazyLock;
+
+/// The `Reason` a fork's losing branch is CANCELled with when another branch
+/// answered: RFC 3326 §2's own example. It tells a phone that rang not to show
+/// a missed call, and an endpoint that is not a phone that the call was taken,
+/// not abandoned.
+pub const ANSWERED_ELSEWHERE_REASON: &str = "SIP;cause=200;text=\"Call completed elsewhere\"";
+
+/// [`ANSWERED_ELSEWHERE_REASON`] as the `reasons` [`build_cancel`] takes, built
+/// once: every answered fork CANCELs with it.
+pub fn answered_elsewhere() -> &'static [String] {
+    static REASONS: LazyLock<[String; 1]> =
+        LazyLock::new(|| [ANSWERED_ELSEWHERE_REASON.to_string()]);
+    REASONS.as_slice()
+}
 
 /// Build the CANCEL for `invite`, the INVITE exactly as it was sent.
 ///

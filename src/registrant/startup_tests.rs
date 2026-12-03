@@ -33,6 +33,7 @@ fn record(aor: &str) -> BindingRecord {
         registrar_uri: format!("sip:{}", test_support::PCSCF),
         destination: test_support::PCSCF.parse().expect("addr"),
         address_str: None,
+        proxy: None,
         transport: Transport::Udp,
         contact: CONTACT.to_string(),
         call_id: "reg-before-the-kill".to_string(),
