@@ -13,6 +13,7 @@ use serde::Deserialize;
 /// app_clients:
 ///   - name: apps
 ///     listen: "0.0.0.0:9443"
+///     domain: app.example.invalid
 ///     tls:
 ///       certificate: /etc/siphon/apps.crt
 ///       private_key: /etc/siphon/apps.key
@@ -29,6 +30,9 @@ pub struct AppClientConfig {
     pub name: String,
     /// Socket address the HTTPS listener binds, e.g. `0.0.0.0:9443`.
     pub listen: String,
+    /// The SIP domain the listener's apps are users in: an app's calls come
+    /// from `sip:<identity>@<domain>` and go to `sip:<dialled>@<domain>`.
+    pub domain: String,
     /// The certificate the listener serves. Absent, it speaks plain HTTP, for
     /// a deployment that terminates TLS in front of siphon; never expose
     /// that to the internet directly, since `x-sign` and `x-data` cross it.
@@ -107,6 +111,7 @@ impl AppClientConfig {
 pub fn validate_app_clients(listeners: &[AppClientConfig]) -> Result<(), String> {
     let mut names = HashSet::new();
     let mut addresses = HashSet::new();
+    let mut domains = HashSet::new();
     for listener in listeners {
         let name = &listener.name;
         if name.trim().is_empty() {
@@ -122,6 +127,21 @@ pub fn validate_app_clients(listeners: &[AppClientConfig]) -> Result<(), String>
         if !addresses.insert(address) {
             return Err(format!(
                 "app_clients[{name}].listen {address} is already another listener's"
+            ));
+        }
+        let domain = listener.domain.trim();
+        if domain.is_empty()
+            || domain.contains('@')
+            || crate::sip::parser::parse_uri_complete(&format!("sip:app@{domain}")).is_err()
+        {
+            return Err(format!(
+                "app_clients[{name}].domain is {domain:?}, which is not a SIP host"
+            ));
+        }
+        if !domains.insert(domain.to_ascii_lowercase()) {
+            return Err(format!(
+                "app_clients[{name}].domain {domain} is already another listener's; a domain \
+                 names the one listener its users are reached through"
             ));
         }
         let url = listener.auth.url.trim();
@@ -166,6 +186,7 @@ mod tests {
     const ONE: &str = concat!(
         "- name: apps\n",
         "  listen: \"127.0.0.1:9443\"\n",
+        "  domain: app.example.invalid\n",
         "  auth:\n",
         "    url: https://auth.example.invalid/verify\n",
     );
@@ -195,6 +216,7 @@ mod tests {
         let listeners = parse(concat!(
             "- name: apps\n",
             "  listen: \"127.0.0.1:9443\"\n",
+            "  domain: app.example.invalid\n",
             "  auth:\n",
             "    url: http://127.0.0.1:8080/verify\n",
             "    timeout_ms: 1500\n",
@@ -211,6 +233,7 @@ mod tests {
         let refused = crate::config::yaml::from_str::<Vec<AppClientConfig>>(concat!(
             "- name: apps\n",
             "  listen: \"127.0.0.1:9443\"\n",
+            "  domain: app.example.invalid\n",
             "  max_skew_ms: 30000\n",
             "  auth:\n",
             "    url: https://auth.example.invalid/verify\n",
@@ -262,5 +285,38 @@ mod tests {
         assert!(validate_app_clients(&listeners)
             .expect_err("address")
             .contains("already another listener's"));
+    }
+
+    #[test]
+    fn the_domain_is_read_and_must_be_a_sip_host() {
+        assert_eq!(parse(ONE)[0].domain, "app.example.invalid");
+        for refused in ["", " ", "user@app.example.invalid", "app example", "<app>"] {
+            assert!(
+                refusal(|listener| listener.domain = refused.into())
+                    .contains("app_clients[apps].domain"),
+                "{refused:?}"
+            );
+        }
+        let missing = crate::config::yaml::from_str::<Vec<AppClientConfig>>(concat!(
+            "- name: apps\n",
+            "  listen: \"127.0.0.1:9443\"\n",
+            "  auth:\n",
+            "    url: https://auth.example.invalid/verify\n",
+        ));
+        assert!(missing.is_err(), "a listener without a domain is refused");
+    }
+
+    #[test]
+    fn two_listeners_may_not_share_a_domain() {
+        let mut listeners = parse(ONE);
+        listeners.push(listeners[0].clone());
+        listeners[1].name = "other".into();
+        listeners[1].listen = "127.0.0.1:9444".into();
+        listeners[1].domain = "APP.example.invalid".into();
+        assert!(validate_app_clients(&listeners)
+            .expect_err("domain")
+            .contains("domain APP.example.invalid is already another listener's"));
+        listeners[1].domain = "other.example.invalid".into();
+        assert_eq!(validate_app_clients(&listeners), Ok(()));
     }
 }

@@ -8,5 +8,7 @@
 //! calls reach the B2BUA and the control plane exactly as SIP calls do.
 
 pub mod auth;
+pub mod channel;
 pub mod envelope;
 pub mod freshness;
+pub mod ua;
