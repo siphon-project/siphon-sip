@@ -311,7 +311,7 @@ impl RegistrantManager {
     ) -> String {
         live.contact_uri.clone().unwrap_or_else(|| {
             default_contact_uri(
-                &live.credentials.username,
+                live.generated_contact_user(),
                 defaults.header_sent_by(
                     live.transport,
                     super::messages::EntryEgress::of(live, defaults),

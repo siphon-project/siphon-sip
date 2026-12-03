@@ -95,6 +95,21 @@ def _proxy_next_hop(proxy: Optional[str], fallback_transport: Optional[str]) -> 
     return f"sip:{hostport};transport={transport}"
 
 
+def _check_contact_user(field: str, user: Optional[str]) -> Optional[str]:
+    """Validate a registrant ``contact_user`` as siphon does and return it trimmed.
+
+    An RFC 3261 user part (unreserved, ``%HH`` escapes and ``&=+$,;?/``), so a
+    number such as ``"+15550100100"`` passes and ``"a@b"`` does not. ``None``
+    or an empty string is no override. Raises ``ValueError`` otherwise.
+    """
+    if user is None or not user.strip():
+        return None
+    value = user.strip()
+    if re.fullmatch(r"(?:[A-Za-z0-9\-_.!~*'()&=+$,;?/]|%[0-9A-Fa-f]{2})+", value) is None:
+        raise ValueError(f"{field}: {value!r} is not a SIP user part (RFC 3261 25.1)")
+    return value
+
+
 def _check_outbound_proxy(field: str, proxy: Optional[str]) -> Optional[str]:
     """Validate an outbound ``proxy`` as siphon does and return it trimmed.
 
@@ -9968,7 +9983,8 @@ class MockRegistration:
             local_addr: Optional[str] = None,
             require_local_addr: bool = False,
             refresh_window: Optional[tuple[float, float]] = None,
-            proxy: Optional[str] = None) -> None:
+            proxy: Optional[str] = None,
+            contact_user: Optional[str] = None) -> None:
         """Add a new outbound registration (re-adding an AoR replaces it).
 
         Args:
@@ -10073,6 +10089,12 @@ class MockRegistration:
                 be a domain with no DNS record. The URI's transport wins over
                 `transport`; with none in the URI, `transport` applies. None
                 or ``""``: requests go to `registrar`.
+            contact_user: User part of the Contact siphon generates, in place
+                of `user` (e.g. the trunk's number, ``"+15550100100"``), for a
+                provider that routes inbound calls by the Contact user. The
+                address, transport and node token stay generated. Must be an
+                RFC 3261 user part (no ``@``); None or ``""``: `user`. Ignored
+                when `contact` is given (`contact` is used as is).
 
         Raises:
             ValueError: when `ipsec_offer` is empty, names an unknown alg or
@@ -10171,6 +10193,7 @@ class MockRegistration:
         address = None if local_addr is None else self._parse_ip(local_addr, "local_addr")
         window = None if refresh_window is None else self._check_refresh_window(refresh_window)
         proxy = _check_outbound_proxy("registration.add(proxy=)", proxy)
+        contact_user = _check_contact_user("registration.add(contact_user=)", contact_user)
         normalized_transport = (transport or "udp").lower()
         if address is not None and normalized_transport not in ("udp", "tcp"):
             raise ValueError(self._transport_error(aor, normalized_transport))
@@ -10209,6 +10232,7 @@ class MockRegistration:
             "require_local_addr": requires_address,
             "refresh_window": window,
             "proxy": proxy,
+            "contact_user": contact_user,
             "state": "awaiting_address" if awaiting else "registered",
             "expires_in": 0 if awaiting else (interval or 3600),
             "failure_count": 0,

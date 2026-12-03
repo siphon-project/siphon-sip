@@ -241,6 +241,11 @@ pub struct RegistrantEntryConfig {
     pub interval: Option<u32>,
     /// Contact URI override (auto-generated if omitted).
     pub contact: Option<String>,
+    /// User part of the generated Contact (e.g. the trunk's number), in place
+    /// of `user`, for a provider that routes inbound calls by the Contact
+    /// user. Address, transport and node token stay generated. Ignored when
+    /// `contact` is set.
+    pub contact_user: Option<String>,
     /// Transport: "udp" (default), "tcp", "tls".
     #[serde(default = "default_registrant_transport")]
     pub transport: String,

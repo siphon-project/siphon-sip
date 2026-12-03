@@ -81,6 +81,7 @@ and takes the default below. When the statement references `$1`, siphon binds
 | `realm` | string | from the challenge | Realm hint |
 | `interval` | int | `registrant.default_interval` | Re-registration interval, seconds |
 | `contact` | string | from the local address | Contact URI override |
+| `contact_user` | string | the `username` | User part of the generated Contact, e.g. the trunk's number, for a provider that routes inbound calls by the Contact user. Address, transport and the node token stay generated. An RFC 3261 user part (no `@`); a bad one rejects the row. Empty or null: the `username`. Ignored when `contact` is set (`contact` is used as given, and a warning is logged). Editing it re-registers the trunk |
 | `transport` | string | `"udp"` | `udp`, `tcp` or `tls` |
 | `enabled` | bool | `true` | `false` de-registers without removing the row |
 | `gateway` | string | — | `gateway:` group this trunk's calls egress through |
@@ -162,6 +163,7 @@ the JSON fields in the table above.
 | `realm` | `str \| None` | `None` |
 | `interval` | `int \| None` | `None` |
 | `contact` | `str \| None` | `None` |
+| `contact_user` | `str \| None` | `None` |
 | `transport` | `str` | `"udp"` |
 | `enabled` | `bool` | `True` |
 | `gateway` | `str \| None` | `None` |

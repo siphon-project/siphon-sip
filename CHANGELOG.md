@@ -13,6 +13,10 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Added
+
+- **Registrant `contact_user`.** The user part of the Contact siphon generates for a trunk was always the auth username; a provider that keeps the account apart from the number and routes inbound calls by the Contact user then delivers calls for the account name. `contact_user` (on a `registrant.entries[]` item, a registrant source row and `registration.add(contact_user=)`) replaces only that user part, so the address, transport and per-node `rnode` token stay generated and the restart clean-up keeps matching the binding. It must be an RFC 3261 user part (a row with `@` in it is refused); empty or null keeps the username; with `contact` also set, `contact` is used as given and a warning is logged. Part of the source fingerprint, so editing it re-registers. SDK: `RegistrantRow.contact_user` and the mock.
+
 ## [1.22.0] — 2026-12-02
 
 ### Added
