@@ -159,6 +159,32 @@ async fn an_alias_of_the_implicit_set_resolves_on_a_node_that_never_saw_the_prim
     assert_eq!(b.associated_uris(AOR), vec!["tel:+15550100".to_string()]);
 }
 
+/// A terminating request names the callee by an alias (a tel URI or an
+/// E.164 SIP URI), not by the primary. Once the read-through installed the
+/// alias, a de-registration on the node that holds the registration must
+/// reach that alias too: the store no longer knows it, and the primary the
+/// local alias still points at must not be served from its old copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deregistration_on_one_node_disappears_from_an_alias_on_another() {
+    let store = Arc::new(MemoryBackend::new());
+    let (a, b) = (node(&store, "a", 100), node(&store, "b", 100));
+    register(&a, "198.51.100.10", 3600, 1);
+    a.set_associated_uris(AOR, vec!["tel:+15550100".to_string()]);
+    settled(&a).await;
+    assert_eq!(b.lookup("tel:+15550100").len(), 1, "read through the alias");
+
+    a.remove_all(AOR);
+    settled(&a).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        b.lookup("tel:+15550100").is_empty(),
+        "the alias still served the de-registered binding"
+    );
+    assert!(!b.is_registered("tel:+15550100"));
+    assert!(!b.is_registered(AOR), "the primary's copy is dropped too");
+    assert!(b.associated_uris(AOR).is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_alias_the_primary_does_not_list_is_not_followed() {
     let store = Arc::new(MemoryBackend::new());

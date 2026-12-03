@@ -13,6 +13,10 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A de-registration on one node now reaches an alias another node read through.** With a shared registrar store, a node that had resolved an alias of an implicit registration set (a tel URI or E.164 SIP URI) through the store kept serving the primary's old bindings after the node holding the registration de-registered it: the read-through refreshed only the name looked up, while the local alias still led to the primary's unrefreshed copy. Terminating requests addressed by the alias went to the dead binding until it expired. When the store's answer for an alias names no longer the primary the local alias points at, that primary is now read again too, which drops its bindings, alias entries and state when the store no longer holds them.
+
 ## [1.22.0] — 2026-12-02
 
 ### Added
