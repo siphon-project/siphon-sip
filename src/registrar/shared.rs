@@ -304,6 +304,15 @@ impl Registrar {
                     self.shared_fetched
                         .insert(shared.primary.clone(), Instant::now());
                 }
+                // The local alias names a primary the store did not answer
+                // under (de-registered, or the alias moved to another set):
+                // that primary's copy is unconfirmed, and `resolve_alias`
+                // would still lead to it. Bring it up to date as well, which
+                // drops its bindings, its alias entries and its state when the
+                // store no longer holds them.
+                if local_primary != aor && local_primary != shared.primary {
+                    self.refresh_primary(reader, &local_primary, &before);
+                }
             }
             Err(error) => {
                 tracing::error!(
@@ -314,6 +323,42 @@ impl Registrar {
                 // Not asked again for a window: a store that is down must not
                 // cost every lookup a timeout.
                 self.shared_fetched.insert(aor.to_string(), now);
+            }
+        }
+    }
+
+    /// Re-read `primary`, which a local alias pointed at but the store's answer
+    /// for that alias did not name. `before` holds the fingerprint taken before
+    /// the first read, so a local write that landed since is kept.
+    fn refresh_primary(
+        &self,
+        reader: &SharedReader,
+        primary: &str,
+        before: &[(Aor, Option<Fingerprint>)],
+    ) {
+        let Some(outcome) = reader.fetch_blocking(primary) else {
+            return;
+        };
+        match outcome {
+            Ok(shared) if shared.primary == primary => {
+                let seen = before
+                    .iter()
+                    .find(|(name, _)| name == primary)
+                    .map(|(_, print)| print.clone());
+                if self.install_shared(&shared, seen) {
+                    self.shared_fetched
+                        .insert(primary.to_string(), Instant::now());
+                }
+            }
+            // A primary that is itself an alias in the store now: its own
+            // lookup brings it up to date.
+            Ok(_) => {}
+            Err(error) => {
+                tracing::error!(
+                    aor = primary,
+                    %error,
+                    "registrar: the shared store could not be read, serving the local copy"
+                );
             }
         }
     }
