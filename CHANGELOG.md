@@ -13,6 +13,14 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Added
+
+- `PeerReplaced` carries `streams_ended`: the WebSocket streams (`"bridge"`, `"tee"`, `"split"`) attached to the engine call a transfer deleted with the replaced leg, so a controller knows the end of any it has not seen end is on the way and sends no `stream_stop` for them. `[]` when none was deleted, and always for `adopt_peer`. In the Rust (`PeerReplacedPayload::streams_ended`) and TypeScript control SDKs.
+
+### Fixed
+
+- A WebSocket stream's end (`WsSplitEnded`, `WsTeeEnded`, `WsBridgeEnded`), a recording's end or a digit on a re-anchored engine call could be lost after a transfer deleted that engine call. The engine reports the deleted call's summary and its stream ends in no fixed order, and reading the summary dropped the record that maps the engine call to its SIP call; an end handled after it went to the engine call's own id, a dialog no channel or script handler is bound to. The record is now kept until it expires, and when the transfer replaced the caller it follows the call to its new A-leg Call-ID, where the channel moved; so a split ended by a transfer still sends exactly one `WsSplitEnded` to the call's channel and to `@rtpengine.on_ws_split_ended`.
+
 ## [1.22.1] — 2026-12-03
 
 ### Added

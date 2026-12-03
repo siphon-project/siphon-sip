@@ -160,8 +160,8 @@ async fn a_session_on_its_own_call_id_is_its_own_party() {
 }
 
 /// A bridged pair's summary belongs to both parties, anchor first, whether it
-/// arrives while the session lives or after it was removed; it is resolved
-/// once.
+/// arrives while the session lives or after it was removed. Reading it leaves
+/// the record for the events that follow the summary.
 #[tokio::test]
 async fn a_bridged_pairs_summary_belongs_to_both_parties() {
     let store = MediaSessionStore::new();
@@ -176,7 +176,12 @@ async fn a_bridged_pairs_summary_belongs_to_both_parties() {
         store.summary_parties("pair-fresh"),
         ["anchor@example.test", "peer@example.test"]
     );
-    assert_eq!(store.engine_parties_count(), 0, "spent on resolution");
+    assert_eq!(
+        store.engine_parties_count(),
+        1,
+        "kept while the session lives"
+    );
+    store.remove("anchor@example.test");
 
     // After teardown: the summary follows the delete.
     store.insert(session("anchor2@example.test", "pair-fresh-2"));
@@ -187,12 +192,16 @@ async fn a_bridged_pairs_summary_belongs_to_both_parties() {
         &["anchor2@example.test", "peer2@example.test"],
     );
     store.remove("anchor2@example.test");
-    assert_eq!(store.engine_parties_count(), 1, "kept for the late summary");
+    assert_eq!(store.engine_parties_count(), 2, "kept for the late summary");
     assert_eq!(
         store.summary_parties("pair-fresh-2"),
         ["anchor2@example.test", "peer2@example.test"]
     );
-    assert_eq!(store.engine_parties_count(), 0);
+    assert_eq!(
+        store.engine_parties_count(),
+        2,
+        "both released records stay until they expire"
+    );
 }
 
 /// A pair renegotiated in place keeps the anchor's own engine id; the summary
@@ -324,7 +333,7 @@ async fn a_swept_session_releases_its_parties() {
 }
 
 /// Leak gate: after a batch of bridged pairs torn down, the parties map is
-/// back at its baseline, half through their summary and half through expiry.
+/// back at its baseline through expiry, whether or not a summary was read.
 #[tokio::test(start_paused = true)]
 async fn the_parties_map_drains_to_baseline() {
     const PAIRS: usize = 500;
@@ -350,7 +359,184 @@ async fn the_parties_map_drains_to_baseline() {
             2
         );
     }
-    assert_eq!(store.engine_parties_count(), PAIRS / 2);
+    assert_eq!(
+        store.engine_parties_count(),
+        PAIRS,
+        "a summary keeps the record"
+    );
     tokio::time::sleep(CHANNEL_TOMBSTONE_GRACE + std::time::Duration::from_secs(1)).await;
     assert_eq!(store.engine_parties_count(), 0);
+}
+
+/// P33: a transfer puts the call on a fresh engine call and deletes the old
+/// one, whose summary and stream ends then arrive in either order. The summary
+/// must not take the mapping a later end on that engine call still needs.
+#[tokio::test(start_paused = true)]
+async fn an_event_after_the_summary_of_a_replaced_engine_call_still_finds_its_call() {
+    let store = MediaSessionStore::new();
+    store.insert(session("a-leg@example.test", "b2b-old-leg@example.test"));
+    // The transfer's re-anchor replaces the session under the same key.
+    store.insert(session("a-leg@example.test", "b2b-new-leg@example.test"));
+
+    assert_eq!(
+        store.summary_parties("b2b-old-leg@example.test"),
+        ["a-leg@example.test"]
+    );
+    assert_eq!(
+        store
+            .event_party("b2b-old-leg@example.test", "tag-a")
+            .as_deref(),
+        Some("a-leg@example.test"),
+        "a split end after the summary goes to the call, not the engine id"
+    );
+
+    tokio::time::sleep(CHANNEL_TOMBSTONE_GRACE + std::time::Duration::from_secs(1)).await;
+    assert_eq!(
+        store.engine_parties_count(),
+        1,
+        "the released entry expires on its own; the live one stays"
+    );
+}
+
+/// A summary for an engine call a stored session is still on (the engine
+/// ended it on its own) leaves the mapping its later events need.
+#[tokio::test]
+async fn the_summary_of_a_live_engine_call_keeps_its_mapping() {
+    let store = MediaSessionStore::new();
+    store.insert(session("live-leg@example.test", "live-engine"));
+
+    assert_eq!(
+        store.summary_parties("live-engine"),
+        ["live-leg@example.test"]
+    );
+    assert_eq!(
+        store.event_party("live-engine", "tag-a").as_deref(),
+        Some("live-leg@example.test")
+    );
+    store.remove("live-leg@example.test");
+    assert_eq!(store.engine_parties_count(), 1, "released, not yet expired");
+}
+
+/// A teardown landing between `record_parties`' check and its write leaves a
+/// record nothing else will release: it is released by `record_parties`
+/// itself and expires like any other.
+#[tokio::test(start_paused = true)]
+async fn a_teardown_racing_record_parties_still_lets_the_record_expire() {
+    let store = std::sync::Arc::new(MediaSessionStore::new());
+    store.insert(session("racing@example.test", "racing-pair"));
+    let tearing_down = std::sync::Arc::clone(&store);
+    super::record_race::set(move || {
+        tearing_down.remove("racing@example.test");
+    });
+    record(
+        &store,
+        "racing@example.test",
+        "racing-pair",
+        &["racing@example.test", "racing-peer@example.test"],
+    );
+    assert_eq!(store.engine_parties_count(), 1);
+    tokio::time::sleep(CHANNEL_TOMBSTONE_GRACE + std::time::Duration::from_secs(1)).await;
+    assert_eq!(store.engine_parties_count(), 0, "the raced record expired");
+}
+
+/// A replaced caller's old engine call, on its own SIP Call-ID (nothing
+/// recorded) or on an id of its own (recorded), maps to the call's new A-leg
+/// Call-ID once followed, and the record still expires.
+#[tokio::test(start_paused = true)]
+async fn a_followed_engine_call_maps_to_the_new_call_id_and_expires() {
+    let store = MediaSessionStore::new();
+    // On its own SIP Call-ID: nothing recorded before.
+    store.insert(session("old-a@example.test", "old-a@example.test"));
+    store.remove("old-a@example.test");
+    store.follow_released_engine_call(
+        "old-a@example.test",
+        "old-a@example.test",
+        "new-a@example.test",
+    );
+    assert_eq!(
+        store.event_party("old-a@example.test", "any").as_deref(),
+        Some("new-a@example.test")
+    );
+
+    // A bridged pair's record: only the followed party changes.
+    store.insert(session("old-b@example.test", "pair-old"));
+    record(
+        &store,
+        "old-b@example.test",
+        "pair-old",
+        &["old-b@example.test", "peer@example.test"],
+    );
+    store.remove("old-b@example.test");
+    store.follow_released_engine_call("pair-old", "old-b@example.test", "new-b@example.test");
+    assert_eq!(
+        store.summary_parties("pair-old"),
+        ["new-b@example.test", "peer@example.test"]
+    );
+
+    tokio::time::sleep(CHANNEL_TOMBSTONE_GRACE + std::time::Duration::from_secs(1)).await;
+    assert_eq!(
+        store.engine_parties_count(),
+        0,
+        "both followed records expired"
+    );
+}
+
+/// The summary is delivered once: a repeat names only the engine id (nobody),
+/// while the stream ends that follow it still find the call.
+#[tokio::test]
+async fn a_repeated_summary_reaches_nobody_but_later_events_still_map() {
+    let store = MediaSessionStore::new();
+    store.insert(session("once@example.test", "once-engine"));
+    store.remove("once@example.test");
+    assert_eq!(store.summary_parties("once-engine"), ["once@example.test"]);
+    assert_eq!(store.summary_parties("once-engine"), ["once-engine"]);
+    assert_eq!(
+        store.event_party("once-engine", "tag-a").as_deref(),
+        Some("once@example.test")
+    );
+}
+
+/// Two A-leg replacements inside the grace: the first anchor's record follows
+/// the call to the latest Call-ID, not the one in between.
+#[tokio::test(start_paused = true)]
+async fn records_follow_every_replacement_inside_the_grace() {
+    let store = MediaSessionStore::new();
+    store.insert(session("a1@example.test", "anchor-1"));
+    store.remove("a1@example.test");
+    store.follow_released_engine_call("anchor-1", "a1@example.test", "a2@example.test");
+    store.insert(session("a2@example.test", "anchor-2"));
+    store.remove("a2@example.test");
+    store.follow_released_engine_call("anchor-2", "a2@example.test", "a3@example.test");
+    for engine in ["anchor-1", "anchor-2"] {
+        assert_eq!(
+            store.event_party(engine, "tag-a").as_deref(),
+            Some("a3@example.test"),
+            "{engine}"
+        );
+    }
+    tokio::time::sleep(CHANNEL_TOMBSTONE_GRACE + std::time::Duration::from_secs(1)).await;
+    assert_eq!(store.engine_parties_count(), 0);
+}
+
+/// A split event from an engine call the session has left does not move the
+/// flag of the split on the session's current engine call.
+#[tokio::test]
+async fn a_late_split_event_from_an_old_engine_call_leaves_the_flag_alone() {
+    let store = MediaSessionStore::new();
+    store.insert(session("flag@example.test", "new-engine"));
+    store.set_ws_split_attached_on("flag@example.test", "new-engine", true);
+    store.set_ws_split_attached_on("flag@example.test", "old-engine", false);
+    assert!(
+        store
+            .get("flag@example.test")
+            .expect("session")
+            .ws_split_attached
+    );
+    store.set_ws_split_attached_on("flag@example.test", "new-engine", false);
+    assert!(
+        !store
+            .get("flag@example.test")
+            .expect("session")
+            .ws_split_attached
+    );
 }

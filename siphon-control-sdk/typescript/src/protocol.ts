@@ -729,6 +729,14 @@ export interface PeerReplacedPayload {
   origin: string;
   /** For `origin` `"adopt"`: the call the party came from, and its channel. */
   from?: { call_actor_id: string; channel?: string | null } | null;
+  /**
+   * The WebSocket streams (`"bridge"`, `"tee"`, `"split"`, as `stream_start`
+   * names their modes) attached to the engine call siphon released with the
+   * replaced leg and asked the engine to delete. An end event follows for each
+   * one that had not already ended; none needs a `stream_stop`. Empty or absent
+   * when none was (absent from an older siphon).
+   */
+  streams_ended?: string[];
 }
 
 /**

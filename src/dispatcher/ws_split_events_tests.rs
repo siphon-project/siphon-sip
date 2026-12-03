@@ -477,3 +477,48 @@ async fn a_scoped_legs_events_move_its_own_flag_not_the_unscoped_ones() {
         assert_eq!(flags(), expected, "after event {handled}");
     }
 }
+
+/// P33: a transfer moves the call onto a fresh engine call and deletes the old
+/// one. The engine reports the old call's summary and the split's
+/// `call_deleted` end in no fixed order; either way the end reaches the
+/// call's channel, not a channel named after the old engine call.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_split_end_after_a_transfer_reaches_the_call_in_either_order() {
+    for summary_first in [true, false] {
+        let store = pair_store();
+        // The transfer's re-anchor: the same key, on a fresh engine call.
+        let mut moved = store.get("caller@example.com").expect("the pair's session");
+        moved.rtpengine_call_id = "pair-2".to_string();
+        store.insert(moved);
+
+        let mut dispatcher = super::test_dispatcher::test_dispatcher_with_script(SCRIPT);
+        dispatcher.state.rtpengine_sessions = Some(store);
+        crate::control::channel_event_capture::watch("caller@example.com");
+        crate::control::channel_event_capture::watch("pair-1");
+
+        let summary = crate::rtpengine::events::CallSummary {
+            call_id: "pair-1".to_string(),
+            reason: "delete".to_string(),
+            duration_ms: 1_000,
+            legs: Vec::new(),
+        };
+        if summary_first {
+            deliver_media_summary(&dispatcher.state, &summary, |_, _| {});
+            publish_ws_split_ended(&dispatcher.state, &ended("call_deleted"));
+        } else {
+            publish_ws_split_ended(&dispatcher.state, &ended("call_deleted"));
+            deliver_media_summary(&dispatcher.state, &summary, |_, _| {});
+        }
+
+        let caller = crate::control::channel_event_capture::take("caller@example.com");
+        let stray = crate::control::channel_event_capture::take("pair-1");
+        assert!(
+            stray.is_empty(),
+            "summary first: {summary_first}: {stray:?}"
+        );
+        let names: Vec<&str> = caller.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["WsSplitEnded"], "summary first: {summary_first}");
+        assert_eq!(caller[0].1["stream_id"], "split-pair-1");
+        assert_eq!(caller[0].1["isolated"], false);
+    }
+}

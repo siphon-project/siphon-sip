@@ -473,7 +473,9 @@ same way every other verb does — never a hang:
   **`isolated` is true after every end but `detached` and `call_deleted`: the
   parties are still cut off from each other, and stay so until the app sends
   `stream_stop {mode: "split"}`.** Exactly one `WsSplitEnded` per
-  `WsSplitStarted`.
+  `WsSplitStarted`, on the call's channel, also when a transfer deleted the
+  engine call the split ran on (the end then has `reason: call_deleted`, and
+  the transfer's `PeerReplaced` lists `"split"` in `streams_ended`).
 - **WebSocket URI placeholders.** A `ws_uri` may name `{call_id}`,
   `{from_tag}`, `{from_user}` and `{to_user}`, and siphon expands them before
   the engine sees the URI, the same way on every path: `stream_start` (either
@@ -2658,7 +2660,7 @@ ringing. The verdict arrives as an event:
 
 | event | payload | when |
 |---|---|---|
-| `PeerReplaced` | `{target_sip_call_id, replaced_leg_released, origin, from?}` | the target answered, was promoted into the pair, and the replaced leg was released. For `origin: "adopt"` the colleague was moved in from another call (`from: {call_actor_id, channel}`) and the referrer's dialog is parked, not released (`replaced_leg_released: false`) |
+| `PeerReplaced` | `{target_sip_call_id, replaced_leg_released, origin, from?, streams_ended}` | the target answered, was promoted into the pair, and the replaced leg was released. For `origin: "adopt"` the colleague was moved in from another call (`from: {call_actor_id, channel}`) and the referrer's dialog is parked, not released (`replaced_leg_released: false`). `streams_ended` lists the WebSocket streams (`"bridge"`, `"tee"`, `"split"`) attached to the engine call siphon released with the replaced leg and asked the engine to delete: an end event follows on this channel for each one that had not already ended, and none needs a `stream_stop` (a split that ended earlier and left the call isolated is listed too, and is not isolated any more). `[]` when siphon deleted no such engine call (always for `adopt`) |
 | `ReplaceFailed` | `{status, call_kept, origin}` | the target refused, or never answered (`status: 408`). With several contacts ringing: once, when none of them is left, with the best of their responses. For an accepted REFER also when no INVITE could be sent to any target (`status: 503`) |
 
 Branch on `ReplaceFailed.call_kept`: normally the original call is intact and

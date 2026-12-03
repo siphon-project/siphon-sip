@@ -1183,6 +1183,14 @@ pub struct PeerReplacedPayload {
     /// once it has one. `None` for every other origin.
     #[serde(default)]
     pub from: Option<AdoptedFrom>,
+    /// The WebSocket streams (`"bridge"`, `"tee"`, `"split"`, as
+    /// `stream_start` names their modes) attached to the engine call siphon
+    /// released with the replaced leg and asked the engine to delete. An end
+    /// event follows for each one that had not already ended; none needs a
+    /// `stream_stop`. Empty when no such engine call was deleted, and from an
+    /// older siphon that does not send it.
+    #[serde(default)]
+    pub streams_ended: Vec<String>,
 }
 
 /// Where the party of a `PeerReplaced` with `origin` `"adopt"` came from: the
@@ -2196,6 +2204,18 @@ mod tests {
         assert_eq!(from.call_actor_id, "call-9");
         assert_eq!(from.channel.as_deref(), Some("y"));
         assert!(replaced.from.is_none(), "no `from` unless it was adopted");
+        assert!(
+            replaced.streams_ended.is_empty(),
+            "an older siphon sends no streams_ended"
+        );
+        let ended: PeerReplacedPayload = serde_json::from_value(serde_json::json!({
+            "target_sip_call_id": "target@host",
+            "replaced_leg_released": true,
+            "origin": "refer",
+            "streams_ended": ["split", "tee"],
+        }))
+        .expect("PeerReplaced with streams_ended");
+        assert_eq!(ended.streams_ended, ["split", "tee"]);
 
         // Every field defaults, so an older siphon that omits one does not make
         // the whole event unreadable to a newer client.

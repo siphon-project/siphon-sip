@@ -1105,6 +1105,9 @@ fn finish(
                 "target_sip_call_id": swap.colleague_call_id,
                 "replaced_leg_released": false,
                 "origin": "adopt",
+                // The colleague joins the target's engine call in place;
+                // siphon deletes no engine call a stream of this call runs on.
+                "streams_ended": [],
                 "from": { "call_actor_id": source, "channel": y_channel },
             }),
         );

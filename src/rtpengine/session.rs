@@ -173,6 +173,24 @@ impl MediaSession {
         }
     }
 
+    /// The WebSocket streams running on this session's engine call, named as
+    /// `stream_start` names their modes: `"bridge"`, `"tee"` and `"split"`.
+    /// Deleting the engine call ends each of them.
+    pub fn websocket_streams(&self) -> Vec<&'static str> {
+        let mut streams = Vec::new();
+        // A bridge negotiated at offer/answer (`ws_uri`) or taken over mid-call.
+        if self.ws_bridge_attached || self.ws_uri.is_some() {
+            streams.push("bridge");
+        }
+        if self.ws_tee.is_some() {
+            streams.push("tee");
+        }
+        if self.ws_split_attached {
+            streams.push("split");
+        }
+        streams
+    }
+
     /// Whose `received_from` policy pins the media ingress of one party of
     /// this session: the one on [`MediaSession::from_tag`] when `on_from_tag`,
     /// the one on [`MediaSession::to_tag`] otherwise.
@@ -408,6 +426,9 @@ struct EngineParties {
     /// `None` while a stored session is on the engine call; set when it
     /// leaves the store, since the engine's summary follows that delete.
     expires_at: Option<tokio::time::Instant>,
+    /// The engine's summary was delivered: a repeat reaches nobody. The record
+    /// itself stays for the stream ends that follow the summary.
+    summarised: bool,
 }
 
 /// One party of an engine call: its SIP Call-ID, and the engine tag its
@@ -478,6 +499,7 @@ impl MediaSessionStore {
                                 tag: Some(session.from_tag.clone()),
                             }],
                             expires_at: None,
+                            summarised: false,
                         },
                     );
                 }
@@ -509,6 +531,8 @@ impl MediaSessionStore {
         if !stored {
             return;
         }
+        #[cfg(test)]
+        record_race::run();
         let mut unique: Vec<EngineParty> = Vec::with_capacity(parties.len());
         for (sip_call_id, tag) in parties {
             if !unique.iter().any(|kept| kept.sip_call_id == *sip_call_id) {
@@ -523,8 +547,19 @@ impl MediaSessionStore {
             EngineParties {
                 parties: unique,
                 expires_at: None,
+                summarised: false,
             },
         );
+        // A teardown between the check above and this write released nothing
+        // (the record was not there yet) and nothing will release it later:
+        // release it here, so it expires as the teardown's own would have.
+        let still_stored = self
+            .sessions
+            .get(call_id)
+            .is_some_and(|session| session.rtpengine_id() == engine_call_id);
+        if !still_stored {
+            self.release_parties(engine_call_id);
+        }
     }
 
     /// The SIP Call-ID a per-party engine event on `engine_call_id` belongs
@@ -595,25 +630,79 @@ impl MediaSessionStore {
     /// re-anchored session serves, and otherwise `engine_call_id` itself, which
     /// is then the SIP Call-ID.
     ///
-    /// An engine call reports one summary, so what was recorded for it is spent
-    /// here. It is found while a stored session is on the call and for
+    /// It is found while a stored session is on the call and for
     /// [`crate::control::CHANNEL_TOMBSTONE_GRACE`] after it left the store: the
     /// summary follows the engine delete a teardown issues, and the owners it
     /// goes to stay reachable for that same window.
+    ///
+    /// Reading the summary leaves the record in place. The engine reports a
+    /// deleted call's stream ends (`ws_split_ended`, `ws_tee_ended`, a
+    /// recording's end) beside its summary, in no fixed order, and
+    /// [`Self::event_party`] needs the record for those: a record taken here
+    /// sent them to the engine id, which on a re-anchored call is a dialog no
+    /// channel is bound to. The record goes when its release expires, or with
+    /// its session.
     pub fn summary_parties(&self, engine_call_id: &str) -> Vec<String> {
-        match self.parties.remove(engine_call_id) {
-            Some((_, parties))
-                if parties
-                    .expires_at
-                    .is_none_or(|expires_at| expires_at > tokio::time::Instant::now()) =>
+        match self.parties.get_mut(engine_call_id) {
+            Some(mut parties)
+                if !parties.summarised
+                    && parties
+                        .expires_at
+                        .is_none_or(|expires_at| expires_at > tokio::time::Instant::now()) =>
             {
+                parties.summarised = true;
                 parties
                     .parties
-                    .into_iter()
-                    .map(|party| party.sip_call_id)
+                    .iter()
+                    .map(|party| party.sip_call_id.clone())
                     .collect()
             }
             _ => vec![engine_call_id.to_string()],
+        }
+    }
+
+    /// The call whose media was on `engine_call_id` is now known by the SIP
+    /// Call-ID `current` instead of `previous`: a transfer replaced its A-leg
+    /// and its channel followed to the new dialog. The engine call is being
+    /// deleted, so its record is (re)written naming `current` and released:
+    /// the stream ends and summary the delete draws reach the call where its
+    /// channel now is, and the record expires like any other.
+    pub fn follow_released_engine_call(&self, engine_call_id: &str, previous: &str, current: &str) {
+        // Earlier engine calls of this call still within their grace (a
+        // replacement before this one) follow too, so none is left naming a
+        // Call-ID the channel has already left.
+        for mut recorded in self.parties.iter_mut() {
+            if recorded.expires_at.is_none() {
+                continue;
+            }
+            for party in recorded.parties.iter_mut() {
+                if party.sip_call_id == previous {
+                    party.sip_call_id = current.to_string();
+                }
+            }
+        }
+        if !self.parties.contains_key(engine_call_id) {
+            self.parties.insert(
+                engine_call_id.to_string(),
+                EngineParties {
+                    parties: vec![EngineParty {
+                        sip_call_id: current.to_string(),
+                        tag: None,
+                    }],
+                    expires_at: None,
+                    summarised: false,
+                },
+            );
+        }
+        self.release_parties(engine_call_id);
+    }
+
+    /// Remove the session under `old_key`, whose call is now keyed by
+    /// `current` (a transfer replaced its A-leg and the channel followed), and
+    /// let its engine call's late events follow the call there.
+    pub fn remove_followed(&self, old_key: &str, current: &str) {
+        if let Some(session) = self.remove(old_key) {
+            self.follow_released_engine_call(session.rtpengine_id(), old_key, current);
         }
     }
 
@@ -766,6 +855,18 @@ impl MediaSessionStore {
     pub fn set_ws_split_attached(&self, call_id: &str, attached: bool) {
         if let Some(mut entry) = self.sessions.get_mut(call_id) {
             entry.ws_split_attached = attached;
+        }
+    }
+
+    /// [`Self::set_ws_split_attached`] for an engine event: only while the
+    /// session is still on `engine_call_id`. A late end from an engine call a
+    /// transfer deleted reaches the call, but must not clear the flag of a
+    /// split running on the call's new engine call.
+    pub fn set_ws_split_attached_on(&self, call_id: &str, engine_call_id: &str, attached: bool) {
+        if let Some(mut entry) = self.sessions.get_mut(call_id) {
+            if entry.rtpengine_id() == engine_call_id {
+                entry.ws_split_attached = attached;
+            }
         }
     }
 
@@ -1132,6 +1233,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn websocket_streams_names_each_running_stream_by_its_mode() {
+        let mut session = make_session("streams@example.test");
+        assert!(session.websocket_streams().is_empty());
+        session.ws_uri = Some("wss://bot.example.net/negotiated".to_string());
+        assert_eq!(
+            session.websocket_streams(),
+            ["bridge"],
+            "a bridge negotiated through ws_uri counts"
+        );
+        session.ws_uri = None;
+        session.ws_bridge_attached = true;
+        session.ws_tee = Some("wss://tap.example.net/".to_string());
+        session.ws_split_attached = true;
+        assert_eq!(session.websocket_streams(), ["bridge", "tee", "split"]);
+    }
+
     /// Channel 0 is the offerer's dialog, channel 1 the answerer's.
     #[test]
     fn a_splits_channels_name_the_offerer_first() {
@@ -1159,5 +1277,26 @@ mod tests {
             store.split_channels("lone-call", "tag-a"),
             ("lone-call".to_string(), None)
         );
+    }
+}
+
+/// A test hook run between [`MediaSessionStore::record_parties`]' check that
+/// the session is stored and its write, where a teardown can land.
+#[cfg(test)]
+pub(crate) mod record_race {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
+    }
+
+    pub(crate) fn set(hook: impl FnOnce() + 'static) {
+        HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(super) fn run() {
+        if let Some(hook) = HOOK.with(|slot| slot.borrow_mut().take()) {
+            hook();
+        }
     }
 }

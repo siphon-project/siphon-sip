@@ -517,6 +517,7 @@ async fn the_colleagues_answer_completes_the_swap_and_reports_peer_replaced() {
         scene.colleague_on_y()
     );
     assert_eq!(replaced.payload["replaced_leg_released"], false);
+    assert_eq!(replaced.payload["streams_ended"], serde_json::json!([]));
     assert_eq!(
         replaced.payload["from"]["call_actor_id"],
         scene.y.internal_call_id
