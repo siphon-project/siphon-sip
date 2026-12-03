@@ -21,6 +21,7 @@ pub mod destination;
 #[cfg(test)]
 pub(crate) use contact::contact_token_for_tests;
 use contact::default_contact_uri;
+pub use contact::parse_contact_user;
 mod egress;
 #[cfg(test)]
 pub(crate) use egress::{established_ue, rotate_sa_set, rotate_sa_set_against};
@@ -597,6 +598,10 @@ pub struct RegistrantEntry {
     /// `address_str` and `transport` already describe the proxy; this keeps
     /// what they cannot, namely the name a TLS connection to it presents.
     pub outbound_proxy: Option<crate::config::OutboundProxy>,
+    /// User part of the generated Contact in place of the auth username (a
+    /// trunk whose provider routes inbound calls by the Contact user). Ignored
+    /// when `contact_uri` is set; validated by `contact::parse_contact_user`.
+    pub contact_user: Option<String>,
 }
 
 impl RegistrantEntry {
@@ -649,7 +654,16 @@ impl RegistrantEntry {
             require_local_addr: false,
             refresh_window: None,
             outbound_proxy: None,
+            contact_user: None,
         }
+    }
+
+    /// The user part of the Contact siphon generates for this entry: its
+    /// `contact_user`, else the auth username.
+    pub(crate) fn generated_contact_user(&self) -> &str {
+        self.contact_user
+            .as_deref()
+            .unwrap_or(&self.credentials.username)
     }
 
     /// Send this entry's requests to `proxy` ([`destination::RegistrarDestination`]
