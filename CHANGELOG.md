@@ -20,6 +20,7 @@ entry, but a working config keeps working.
 ### Fixed
 
 - A WebSocket stream's end (`WsSplitEnded`, `WsTeeEnded`, `WsBridgeEnded`), a recording's end or a digit on a re-anchored engine call could be lost after a transfer deleted that engine call. The engine reports the deleted call's summary and its stream ends in no fixed order, and reading the summary dropped the record that maps the engine call to its SIP call; an end handled after it went to the engine call's own id, a dialog no channel or script handler is bound to. The record is now kept until it expires, and when the transfer replaced the caller it follows the call to its new A-leg Call-ID, where the channel moved; so a split ended by a transfer still sends exactly one `WsSplitEnded` to the call's channel and to `@rtpengine.on_ws_split_ended`.
+
 ## [1.22.1] — 2026-12-03
 
 ### Added
