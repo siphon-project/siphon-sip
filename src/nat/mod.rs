@@ -292,6 +292,7 @@ mod tests {
             ws: ws_tx,
             wss: wss_tx,
             sctp: Some(sctp_tx),
+            app: None,
         });
 
         let sender = Arc::new(UacSender::new(

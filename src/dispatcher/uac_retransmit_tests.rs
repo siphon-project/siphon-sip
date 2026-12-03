@@ -50,6 +50,7 @@ impl Setup {
             ws: other.clone(),
             wss: other.clone(),
             sctp: Some(other),
+            app: None,
         });
         dispatcher.state.outbound = Arc::clone(&outbound);
         dispatcher.state.uac_sender = Arc::new(UacSender::new(

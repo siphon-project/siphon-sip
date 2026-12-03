@@ -50,6 +50,7 @@ fn context() -> (RegistrationLoopContext, flume::Receiver<OutboundMessage>) {
         ws,
         wss,
         sctp: None,
+        app: None,
     });
     let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
     let pool = Arc::new(ConnectionPool::new(

@@ -47,12 +47,14 @@ use tokio::net::TcpListener;
 use super::MediaBackend;
 
 mod offer_local;
+mod result;
 mod siprec;
 mod split;
 use offer_local::OfferLocalModel;
 pub(crate) use offer_local::{
     NATIVE_ENGINE_ANSWER_REFUSALS, NATIVE_ENGINE_LOCAL_OFFER, NATIVE_ENGINE_OFFER_LOCAL,
 };
+use result::accepted_result;
 use split::SplitModel;
 pub(crate) use split::NATIVE_ENGINE_WS_SPLIT;
 
@@ -274,26 +276,6 @@ fn grown_call_command(command: &Command, grown: &Mutex<HashSet<String>>) -> Opti
             }),
         }),
         _ => None,
-    }
-}
-
-/// The engine's `ok` for a command it accepted: the SDP, playback and
-/// recording identifiers it hands back, nothing else.
-fn accepted_result(
-    sdp: Option<String>,
-    play_id: Option<u64>,
-    recording_id: Option<String>,
-) -> CmdResult {
-    CmdResult::Ok {
-        sdp,
-        duration_ms: None,
-        play_id,
-        recording_id,
-        to_tag: None,
-        stats: None,
-        streams: Vec::new(),
-        video_declined: None,
-        stream_id: None,
     }
 }
 

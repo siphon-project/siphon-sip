@@ -119,6 +119,8 @@ mod advertised_port_tests;
 #[cfg(test)]
 mod answer_after_preview_tests;
 #[cfg(test)]
+mod app_transport_send_tests;
+#[cfg(test)]
 mod async_request_handler_tests;
 #[cfg(test)]
 mod b2bua_bye_retransmission_tests;

@@ -3079,6 +3079,7 @@ fn soft_ue_router() -> (
         ws: dummy.clone(),
         wss: dummy.clone(),
         sctp: Some(dummy),
+        app: None,
     };
     (router, plain.1, protected_client.1, protected_server.1)
 }

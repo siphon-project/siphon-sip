@@ -314,6 +314,7 @@ impl PyDestination {
                 Transport::WebSocket => ";transport=ws",
                 Transport::WebSocketSecure => ";transport=wss",
                 Transport::Sctp => ";transport=sctp",
+                Transport::App => ";transport=app",
                 Transport::Udp => unreachable!(),
             };
             format!("{}{}", dest.uri, param)

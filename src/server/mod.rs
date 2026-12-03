@@ -1492,6 +1492,7 @@ impl SiphonServer {
             ws: ws_outbound_tx,
             wss: wss_outbound_tx,
             sctp: sctp_outbound_tx,
+            app: None,
         });
 
         // --- Start transport listeners ---

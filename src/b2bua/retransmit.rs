@@ -615,6 +615,7 @@ mod tests {
             Transport::WebSocket,
             Transport::WebSocketSecure,
             Transport::Sctp,
+            Transport::App,
         ] {
             let key = RetransmitKey::new(format!("z9hG4bK-{transport}"), Method::Invite);
             assert!(

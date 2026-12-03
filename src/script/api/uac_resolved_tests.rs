@@ -426,6 +426,7 @@ async fn the_via_names_the_nodes_tcp_listener_when_it_has_one() {
         ws: other_tx.clone(),
         wss: other_tx,
         sctp: None,
+        app: None,
     });
     let listen: std::collections::HashMap<Transport, SocketAddr> = [
         (

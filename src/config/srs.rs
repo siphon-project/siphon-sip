@@ -145,6 +145,28 @@ impl SrsConfig {
     }
 }
 
+impl super::Config {
+    /// The `srs:` block against the media backend and the control apps it
+    /// leans on ([`SrsConfig::validate`]).
+    pub(super) fn validate_srs(&self) -> crate::error::Result<()> {
+        let Some(srs) = self.srs.as_ref() else {
+            return Ok(());
+        };
+        let backend = self
+            .media
+            .as_ref()
+            .map(super::MediaConfig::backend)
+            .unwrap_or_default();
+        let apps: Vec<&str> = self
+            .control
+            .as_ref()
+            .map(|control| control.apps.iter().map(|app| app.name.as_str()).collect())
+            .unwrap_or_default();
+        srs.validate(backend, &apps)
+            .map_err(crate::error::SiphonError::Config)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

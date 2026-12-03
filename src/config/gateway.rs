@@ -248,6 +248,15 @@ impl GatewayGroupConfig {
                 crate::transport::Transport::WebSocket => &listen.ws,
                 crate::transport::Transport::WebSocketSecure => &listen.wss,
                 crate::transport::Transport::Sctp => &listen.sctp,
+                // A gateway is a SIP peer; the in-process app transport never
+                // reaches one, and has no `listen` entry to probe from.
+                crate::transport::Transport::App => {
+                    return Err(format!(
+                        "{field}: destination {} names the app transport, which no SIP \
+                         peer can be reached over",
+                        destination.uri
+                    ))
+                }
             };
             let bound = listeners
                 .iter()

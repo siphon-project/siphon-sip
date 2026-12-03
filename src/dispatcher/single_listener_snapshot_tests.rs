@@ -63,6 +63,7 @@ fn one_listener_each(script: &str, advertise: bool) -> OneListenerEach {
         ws: other_sender.clone(),
         wss: other_sender.clone(),
         sctp: Some(other_sender),
+        app: None,
     });
     state.listen_addrs = std::collections::HashMap::from([
         (Transport::Udp, addr(UDP_LISTENER)),

@@ -129,6 +129,7 @@ pub(super) fn with_stream_egress(
         ws: stream_sender.clone(),
         wss: stream_sender,
         sctp: None,
+        app: None,
     });
     dispatcher.udp = udp;
     (dispatcher, stream)

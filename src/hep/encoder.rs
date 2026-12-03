@@ -102,9 +102,13 @@ pub fn encode_hep3(info: &CaptureInfo<'_>) -> BytesMut {
 
     // IP protocol (transport layer)
     let ip_proto = match info.transport {
-        Transport::Tcp | Transport::Tls | Transport::WebSocket | Transport::WebSocketSecure => {
-            IPPROTO_TCP
-        }
+        // An app session's signalling reaches siphon over HTTPS, so its SIP
+        // leg is captured as the TCP it rode in on.
+        Transport::Tcp
+        | Transport::Tls
+        | Transport::WebSocket
+        | Transport::WebSocketSecure
+        | Transport::App => IPPROTO_TCP,
         Transport::Sctp => IPPROTO_SCTP,
         Transport::Udp => IPPROTO_UDP,
     };

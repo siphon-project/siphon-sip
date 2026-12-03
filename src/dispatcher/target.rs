@@ -753,7 +753,15 @@ fn send_to_target_marked(
     relayed: bool,
     state: &DispatcherState,
 ) -> SendOutcome {
-    let transport = target.transport.unwrap_or(fallback_transport);
+    let transport = match (target.transport, fallback_transport) {
+        (Some(transport), _) => transport,
+        // A request that came in from an app session and goes on to a target
+        // that names no transport goes to a SIP peer, which speaks UDP unless
+        // told otherwise (RFC 3263 §4.1); the app transport has no address to
+        // send to.
+        (None, Transport::App) => Transport::Udp,
+        (None, inbound) => inbound,
+    };
     let destination = target.address;
     // A script `send_socket=` egress pin translated to a bind address:
     // - UDP pins the exact `(ip, port)` listener socket (`source_local_addr`).
@@ -1010,6 +1018,18 @@ fn send_to_target_marked(
                     SendOutcome::failed()
                 }
             }
+        }
+        Transport::App => {
+            // An app session is reached only over its own flow (its session's
+            // connection), never by address: it has no address a send could
+            // resolve to. Falling through to the arm below would hand it to the
+            // UDP socket and put an in-process message on the wire.
+            error!(
+                destination = %destination,
+                "refusing an address-routed send over the app transport: an app \
+                 session is reached only through its flow"
+            );
+            SendOutcome::failed()
         }
         _ => {
             // UDP and other transports: use the existing outbound channel.

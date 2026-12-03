@@ -53,6 +53,7 @@ fn over_mtu_harness(pcscf: SocketAddr, body_len: usize) -> OverMtu {
         ws: flume::unbounded().0,
         wss: flume::unbounded().0,
         sctp: None,
+        app: None,
     });
     let mut entry = ue(1, Some(ip(UE_ADDR)));
     entry.destination = pcscf;

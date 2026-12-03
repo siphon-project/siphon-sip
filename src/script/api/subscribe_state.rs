@@ -1078,6 +1078,7 @@ fn format_default_contact(host: &str, port: u16, transport: Transport) -> String
         Transport::WebSocket => ";transport=ws",
         Transport::WebSocketSecure => ";transport=wss",
         Transport::Sctp => ";transport=sctp",
+        Transport::App => ";transport=app",
     };
     format!("<sip:{}:{}{}>", host, port, transport_param)
 }

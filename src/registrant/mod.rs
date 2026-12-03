@@ -2464,6 +2464,7 @@ mod tests {
             ws: ws_tx,
             wss: wss_tx,
             sctp: Some(sctp_tx),
+            app: None,
         });
         (router, udp_rx)
     }

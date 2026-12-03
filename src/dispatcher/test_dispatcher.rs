@@ -61,6 +61,7 @@ pub(super) fn test_dispatcher_with_uac_mtu(
         ws: stream_sender.clone(),
         wss: stream_sender.clone(),
         sctp: Some(stream_sender),
+        app: None,
     });
     let timer_config = TimerConfig::default();
     let connection_pool = Arc::new(ConnectionPool::new(
