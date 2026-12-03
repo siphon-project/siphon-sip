@@ -260,7 +260,7 @@ impl RegistrantManager {
 
         let contact = entry.contact_uri.clone().unwrap_or_else(|| {
             default_contact_uri(
-                &entry.credentials.username,
+                entry.generated_contact_user(),
                 &effective_addr,
                 entry.transport,
                 self.contact_token(entry).as_deref(),
@@ -425,7 +425,7 @@ impl RegistrantManager {
 
         let contact = entry.contact_uri.clone().unwrap_or_else(|| {
             default_contact_uri(
-                &entry.credentials.username,
+                entry.generated_contact_user(),
                 &effective_addr,
                 entry.transport,
                 self.contact_token(entry).as_deref(),
@@ -629,7 +629,7 @@ impl RegistrantManager {
         };
         let contact = entry.contact_uri.clone().unwrap_or_else(|| {
             default_contact_uri(
-                &entry.credentials.username,
+                entry.generated_contact_user(),
                 &via_host,
                 entry.transport,
                 None,

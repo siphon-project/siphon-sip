@@ -20,6 +20,11 @@ entry, but a working config keeps working.
 ### Fixed
 
 - A WebSocket stream's end (`WsSplitEnded`, `WsTeeEnded`, `WsBridgeEnded`), a recording's end or a digit on a re-anchored engine call could be lost after a transfer deleted that engine call. The engine reports the deleted call's summary and its stream ends in no fixed order, and reading the summary dropped the record that maps the engine call to its SIP call; an end handled after it went to the engine call's own id, a dialog no channel or script handler is bound to. The record is now kept until it expires, and when the transfer replaced the caller it follows the call to its new A-leg Call-ID, where the channel moved; so a split ended by a transfer still sends exactly one `WsSplitEnded` to the call's channel and to `@rtpengine.on_ws_split_ended`.
+## [1.22.1] — 2026-12-03
+
+### Added
+
+- **Registrant `contact_user`.** The user part of the Contact siphon generates for a trunk was always the auth username; a provider that keeps the account apart from the number and routes inbound calls by the Contact user then delivers calls for the account name. `contact_user` (on a `registrant.entries[]` item, a registrant source row and `registration.add(contact_user=)`) replaces only that user part, so the address, transport and per-node `rnode` token stay generated and the restart clean-up keeps matching the binding. It must be an RFC 3261 user part (a row with `@` in it is refused); empty or null keeps the username; with `contact` also set, `contact` is used as given and a warning is logged. Part of the source fingerprint, so editing it re-registers. SDK: `RegistrantRow.contact_user` and the mock.
 
 ## [1.22.0] — 2026-12-02
 

@@ -155,6 +155,41 @@ pub(super) fn default_contact_uri(
     format!("sip:{}@{}{}{}", user, address, transport_param, token)
 }
 
+/// Validate an entry's `contact_user`, the user part of the Contact siphon
+/// generates (RFC 3261 §25.1 `user`: unreserved, escaped and user-unreserved
+/// characters, so a number such as `+31201234567` passes and `@` does not).
+/// `None`, or an empty or blank value, is no override: the generated Contact
+/// then carries the auth username. The refusal names `field`.
+pub fn parse_contact_user(field: &str, value: Option<&str>) -> Result<Option<String>, String> {
+    let Some(user) = value.map(str::trim).filter(|user| !user.is_empty()) else {
+        return Ok(None);
+    };
+    let bytes = user.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'%' {
+            let escaped = bytes.get(index + 1..index + 3);
+            if !escaped.is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit)) {
+                return Err(format!(
+                    "{field}: {user:?} has a `%` not followed by two hex digits"
+                ));
+            }
+            index += 3;
+            continue;
+        }
+        let allowed = byte.is_ascii_alphanumeric() || b"-_.!~*'()&=+$,;?/".contains(&byte);
+        if !allowed {
+            return Err(format!(
+                "{field}: {user:?} is not a SIP user part (RFC 3261 §25.1): {:?} is not allowed",
+                char::from(byte)
+            ));
+        }
+        index += 1;
+    }
+    Ok(Some(user.to_string()))
+}
+
 /// The token of `instance_id`'s Contact for `aor`, for the dispatcher's tests.
 #[cfg(test)]
 pub(crate) fn contact_token_for_tests(instance_id: &str, aor: &str) -> String {
@@ -311,6 +346,31 @@ mod tests {
             instance_token("node-b", "sip:trunk@carrier.example"),
             "866ac152f2ad37fa"
         );
+    }
+
+    #[test]
+    fn a_contact_user_accepts_numbers_and_rfc_3261_user_characters() {
+        let parse = |value| parse_contact_user("contact_user", Some(value));
+        assert_eq!(parse("+31201234567"), Ok(Some("+31201234567".to_string())));
+        assert_eq!(parse(" 0201234567 "), Ok(Some("0201234567".to_string())));
+        assert_eq!(parse("trunk-1.a_b"), Ok(Some("trunk-1.a_b".to_string())));
+        assert_eq!(parse("a%20b;x=1"), Ok(Some("a%20b;x=1".to_string())));
+    }
+
+    #[test]
+    fn an_empty_or_absent_contact_user_is_no_override() {
+        assert_eq!(parse_contact_user("contact_user", None), Ok(None));
+        assert_eq!(parse_contact_user("contact_user", Some("")), Ok(None));
+        assert_eq!(parse_contact_user("contact_user", Some("   ")), Ok(None));
+    }
+
+    #[test]
+    fn a_contact_user_that_is_not_a_user_part_is_refused_naming_the_field() {
+        for bad in ["user@host", "with space", "a:b", "<x>", "%2", "%zz", "a\"b"] {
+            let error = parse_contact_user("`contact_user` column", Some(bad))
+                .expect_err(&format!("{bad:?} must be refused"));
+            assert!(error.contains("`contact_user` column"), "{error}");
+        }
     }
 
     #[test]
