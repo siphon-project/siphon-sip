@@ -1,0 +1,266 @@
+//! `app_clients:` listeners for WebRTC app clients that signal over HTTPS
+//! and a data channel instead of SIP (see [`crate::app_client`]).
+
+use std::collections::HashSet;
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use serde::Deserialize;
+
+/// One app-client listener.
+///
+/// ```yaml
+/// app_clients:
+///   - name: apps
+///     listen: "0.0.0.0:9443"
+///     tls:
+///       certificate: /etc/siphon/apps.crt
+///       private_key: /etc/siphon/apps.key
+///     auth:
+///       url: https://auth.example.invalid/verify
+///       timeout_ms: 5000
+///     max_age_ms: 300000
+///     max_future_ms: 30000
+/// ```
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AppClientConfig {
+    /// Names the listener in logs, metrics and the auth request.
+    pub name: String,
+    /// Socket address the HTTPS listener binds, e.g. `0.0.0.0:9443`.
+    pub listen: String,
+    /// The certificate the listener serves. Absent, it speaks plain HTTP, for
+    /// a deployment that terminates TLS in front of siphon; never expose
+    /// that to the internet directly, since `x-sign` and `x-data` cross it.
+    #[serde(default)]
+    pub tls: Option<AppClientTlsConfig>,
+    /// The operator's auth service, which says whose signature a request
+    /// carries (see [`crate::app_client::auth`]).
+    pub auth: AppClientAuthConfig,
+    /// How old a signed `x-data` timestamp may be. Default: 300000 (5 min).
+    #[serde(default = "default_max_age_ms")]
+    pub max_age_ms: u64,
+    /// How far ahead of siphon's clock a signed `x-data` timestamp may be.
+    /// Default: 30000 (30 s).
+    #[serde(default = "default_max_future_ms")]
+    pub max_future_ms: u64,
+}
+
+/// The certificate an app-client listener serves.
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AppClientTlsConfig {
+    /// PEM certificate chain.
+    pub certificate: String,
+    /// PEM private key for `certificate`.
+    pub private_key: String,
+}
+
+/// The auth service an app-client listener verifies requests with.
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AppClientAuthConfig {
+    /// `http://` or `https://` URL siphon POSTs each request's signature to.
+    pub url: String,
+    /// How long to wait for an answer before refusing with 503. Default: 5000.
+    #[serde(default = "default_auth_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+fn default_max_age_ms() -> u64 {
+    300_000
+}
+fn default_max_future_ms() -> u64 {
+    30_000
+}
+fn default_auth_timeout_ms() -> u64 {
+    5_000
+}
+
+impl AppClientConfig {
+    /// The parsed `listen` address. Call after [`validate_app_clients`].
+    pub fn listen_address(&self) -> Result<SocketAddr, String> {
+        self.listen.parse().map_err(|_| {
+            format!(
+                "app_clients[{}].listen is {:?}, which is not a socket address (e.g. \
+                 \"0.0.0.0:9443\")",
+                self.name, self.listen
+            )
+        })
+    }
+
+    /// The x-data window.
+    pub fn window(&self) -> crate::app_client::freshness::Window {
+        crate::app_client::freshness::Window {
+            max_age: Duration::from_millis(self.max_age_ms),
+            max_future: Duration::from_millis(self.max_future_ms),
+        }
+    }
+
+    pub fn auth_timeout(&self) -> Duration {
+        Duration::from_millis(self.auth.timeout_ms)
+    }
+}
+
+/// Refuse an `app_clients:` list siphon could not serve, at load, so a
+/// listener that would bind and refuse every request never starts.
+pub fn validate_app_clients(listeners: &[AppClientConfig]) -> Result<(), String> {
+    let mut names = HashSet::new();
+    let mut addresses = HashSet::new();
+    for listener in listeners {
+        let name = &listener.name;
+        if name.trim().is_empty() {
+            return Err("app_clients: every listener needs a non-empty name".to_string());
+        }
+        if !names.insert(name.as_str()) {
+            return Err(format!(
+                "app_clients: the name {name:?} is used twice; names identify a listener in \
+                 logs, metrics and the auth request"
+            ));
+        }
+        let address = listener.listen_address()?;
+        if !addresses.insert(address) {
+            return Err(format!(
+                "app_clients[{name}].listen {address} is already another listener's"
+            ));
+        }
+        let url = listener.auth.url.trim();
+        if !(url.starts_with("https://") || url.starts_with("http://"))
+            || reqwest::Url::parse(url).is_err()
+        {
+            return Err(format!(
+                "app_clients[{name}].auth.url is {url:?}, which is not an http(s) URL"
+            ));
+        }
+        if listener.auth.timeout_ms == 0 {
+            return Err(format!(
+                "app_clients[{name}].auth.timeout_ms is 0, which would refuse every request"
+            ));
+        }
+        if listener.max_age_ms == 0 {
+            return Err(format!(
+                "app_clients[{name}].max_age_ms is 0, which would refuse every request"
+            ));
+        }
+        if let Some(tls) = &listener.tls {
+            crate::transport::tls::server_config(
+                &tls.certificate,
+                &tls.private_key,
+                None,
+                &format!("app_clients[{name}].tls"),
+            )
+            .map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(yaml: &str) -> Vec<AppClientConfig> {
+        crate::config::yaml::from_str(yaml).expect("app_clients list")
+    }
+
+    const ONE: &str = concat!(
+        "- name: apps\n",
+        "  listen: \"127.0.0.1:9443\"\n",
+        "  auth:\n",
+        "    url: https://auth.example.invalid/verify\n",
+    );
+
+    #[test]
+    fn a_minimal_listener_takes_the_documented_defaults() {
+        let listeners = parse(ONE);
+        assert_eq!(listeners.len(), 1);
+        let listener = &listeners[0];
+        assert_eq!(listener.tls, None);
+        assert_eq!(listener.auth.timeout_ms, 5_000);
+        assert_eq!(listener.max_age_ms, 300_000);
+        assert_eq!(listener.max_future_ms, 30_000);
+        assert_eq!(
+            listener.window(),
+            crate::app_client::freshness::Window {
+                max_age: Duration::from_secs(300),
+                max_future: Duration::from_secs(30),
+            }
+        );
+        assert_eq!(listener.auth_timeout(), Duration::from_secs(5));
+        assert_eq!(validate_app_clients(&listeners), Ok(()));
+    }
+
+    #[test]
+    fn every_knob_is_read() {
+        let listeners = parse(concat!(
+            "- name: apps\n",
+            "  listen: \"127.0.0.1:9443\"\n",
+            "  auth:\n",
+            "    url: http://127.0.0.1:8080/verify\n",
+            "    timeout_ms: 1500\n",
+            "  max_age_ms: 60000\n",
+            "  max_future_ms: 5000\n",
+        ));
+        assert_eq!(listeners[0].auth.timeout_ms, 1_500);
+        assert_eq!(listeners[0].max_age_ms, 60_000);
+        assert_eq!(listeners[0].max_future_ms, 5_000);
+    }
+
+    #[test]
+    fn an_unknown_key_is_refused_rather_than_ignored() {
+        let refused = crate::config::yaml::from_str::<Vec<AppClientConfig>>(concat!(
+            "- name: apps\n",
+            "  listen: \"127.0.0.1:9443\"\n",
+            "  max_skew_ms: 30000\n",
+            "  auth:\n",
+            "    url: https://auth.example.invalid/verify\n",
+        ));
+        assert!(refused.is_err());
+    }
+
+    fn refusal(edit: impl FnOnce(&mut AppClientConfig)) -> String {
+        let mut listeners = parse(ONE);
+        edit(&mut listeners[0]);
+        validate_app_clients(&listeners).expect_err("refused")
+    }
+
+    #[test]
+    fn a_listener_siphon_could_not_serve_is_refused_naming_it() {
+        assert!(refusal(|listener| listener.name = " ".into()).contains("non-empty name"));
+        assert!(
+            refusal(|listener| listener.listen = "localhost:9443".into())
+                .contains("app_clients[apps].listen")
+        );
+        assert!(refusal(|listener| listener.auth.url = "ftp://x".into())
+            .contains("app_clients[apps].auth.url"));
+        assert!(refusal(|listener| listener.auth.url = "https://".into())
+            .contains("app_clients[apps].auth.url"));
+        assert!(refusal(|listener| listener.auth.timeout_ms = 0)
+            .contains("app_clients[apps].auth.timeout_ms"));
+        assert!(
+            refusal(|listener| listener.max_age_ms = 0).contains("app_clients[apps].max_age_ms")
+        );
+        assert!(refusal(|listener| {
+            listener.tls = Some(AppClientTlsConfig {
+                certificate: "/nonexistent/apps.crt".into(),
+                private_key: "/nonexistent/apps.key".into(),
+            })
+        })
+        .contains("app_clients[apps].tls"));
+    }
+
+    #[test]
+    fn two_listeners_may_not_share_a_name_or_an_address() {
+        let mut listeners = parse(ONE);
+        listeners.push(listeners[0].clone());
+        listeners[1].listen = "127.0.0.1:9444".into();
+        assert!(validate_app_clients(&listeners)
+            .expect_err("name")
+            .contains("used twice"));
+        listeners[1].name = "other".into();
+        listeners[1].listen = listeners[0].listen.clone();
+        assert!(validate_app_clients(&listeners)
+            .expect_err("address")
+            .contains("already another listener's"));
+    }
+}

@@ -11,6 +11,7 @@ use serde::Deserialize;
 use std::path::Path;
 
 mod admin;
+mod app_client;
 mod auth;
 mod b2bua;
 mod cdr;
@@ -40,6 +41,9 @@ pub use env::expand_env_vars;
 
 pub use admin::{
     AdminAuthConfig, AdminCaptureConfig, AdminConfig, AdminLogTailConfig, AdminUiConfig, CorsConfig,
+};
+pub use app_client::{
+    validate_app_clients, AppClientAuthConfig, AppClientConfig, AppClientTlsConfig,
 };
 pub use auth::{AkaCredential, AuthBackendType, AuthConfig, DatabaseAuthConfig, HttpAuthConfig};
 pub use b2bua::{B2buaConfig, InboundLimitConfig, SessionRefresher, SessionTimerConfig};
@@ -235,6 +239,10 @@ pub struct Config {
 
     /// External remote-control plane (ARI/ESL-class). `None` = disabled.
     pub control: Option<ControlConfig>,
+
+    /// HTTPS listeners for WebRTC app clients (`crate::app_client`). Empty = none.
+    #[serde(default)]
+    pub app_clients: Vec<AppClientConfig>,
 
     /// Server and User-Agent header values injected into responses.
     pub server: Option<ServerIdentityConfig>,
@@ -548,6 +556,7 @@ impl Config {
         config.validate_header_policies()?;
         config.validate_lawful_intercept()?;
         config.validate_srs()?;
+        validate_app_clients(&config.app_clients).map_err(SiphonError::Config)?;
         config.validate_max_message_bytes()?;
         config.validate_control_tls()?;
         config.validate_admin_tls()?;

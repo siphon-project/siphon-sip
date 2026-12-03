@@ -7,6 +7,7 @@
 pub mod admin;
 pub mod admission;
 pub mod apiban;
+pub mod app_client;
 pub mod auth;
 pub mod b2bua;
 pub mod cache;
