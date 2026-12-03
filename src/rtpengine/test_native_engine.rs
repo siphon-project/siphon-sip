@@ -259,6 +259,7 @@ fn grown_call_command(command: &Command, grown: &Mutex<HashSet<String>>) -> Opti
             to_tag,
             profile,
             sdp,
+            ..
         } if set.contains(call_id) => Some(GrownCall {
             record: Recorded {
                 detail: Some(to_tag.clone()),
@@ -273,6 +274,26 @@ fn grown_call_command(command: &Command, grown: &Mutex<HashSet<String>>) -> Opti
             }),
         }),
         _ => None,
+    }
+}
+
+/// The engine's `ok` for a command it accepted: the SDP, playback and
+/// recording identifiers it hands back, nothing else.
+fn accepted_result(
+    sdp: Option<String>,
+    play_id: Option<u64>,
+    recording_id: Option<String>,
+) -> CmdResult {
+    CmdResult::Ok {
+        sdp,
+        duration_ms: None,
+        play_id,
+        recording_id,
+        to_tag: None,
+        stats: None,
+        streams: Vec::new(),
+        video_declined: None,
+        stream_id: None,
     }
 }
 
@@ -1149,6 +1170,7 @@ impl NativeTestEngine {
                                 from_tag,
                                 profile,
                                 sdp,
+                                ..
                             } => (
                                 Some(Recorded {
                                     profile: Some(profile.clone()),
@@ -1169,6 +1191,7 @@ impl NativeTestEngine {
                                 to_tag,
                                 profile,
                                 sdp,
+                                ..
                             } => (
                                 Some(Recorded {
                                     profile: Some(profile.clone()),
@@ -1301,16 +1324,7 @@ impl NativeTestEngine {
                             _ if refusal.is_some() => CmdResult::Error {
                                 reason: refusal.clone().unwrap_or_default(),
                             },
-                            _ => CmdResult::Ok {
-                                sdp,
-                                duration_ms: None,
-                                play_id,
-                                recording_id,
-                                to_tag: None,
-                                stats: None,
-                                streams: Vec::new(),
-                                video_declined: None,
-                            },
+                            _ => accepted_result(sdp, play_id, recording_id),
                         };
                         held_answer(&request.command, &mut gates).await;
                         let Ok(bytes) = frame::encode(&Response {
