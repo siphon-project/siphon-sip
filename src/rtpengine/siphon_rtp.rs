@@ -50,6 +50,7 @@ const HANDSHAKE_REQUEST_ID: u64 = 0;
 mod app_association;
 mod conference;
 mod connection;
+mod data_channel;
 mod events;
 mod far_leg;
 mod identity;

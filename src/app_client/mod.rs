@@ -9,6 +9,7 @@
 
 pub mod auth;
 pub mod channel;
+pub mod channels;
 pub mod envelope;
 pub mod freshness;
 pub mod ua;

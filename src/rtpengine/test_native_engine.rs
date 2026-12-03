@@ -46,11 +46,13 @@ use tokio::net::TcpListener;
 
 use super::MediaBackend;
 
+mod data_channel;
 mod offer_local;
 mod recorded;
 mod result;
 mod siprec;
 mod split;
+pub(crate) use data_channel::OPENED_STREAM_ID;
 use offer_local::OfferLocalModel;
 pub(crate) use offer_local::{
     NATIVE_ENGINE_ANSWER_REFUSALS, NATIVE_ENGINE_LOCAL_OFFER, NATIVE_ENGINE_OFFER_LOCAL,
@@ -1211,8 +1213,10 @@ impl NativeTestEngine {
                             Command::AttachWsSplit(_) | Command::DetachWsSplit(_) => {
                                 (SplitModel::record(&request.command), None, false, true)
                             }
-                            // A recording or a tee, or nothing the engine records.
-                            _ => recording_command(&request.command),
+                            // A data-channel verb, a recording or a tee, or nothing
+                            // the engine records.
+                            _ => data_channel::record(&request.command)
+                                .unwrap_or_else(|| recording_command(&request.command)),
                         };
                         let mut refused = false;
                         if let (Some(record), Ok(mut live)) = (record.as_ref(), held.lock()) {
@@ -1253,6 +1257,7 @@ impl NativeTestEngine {
                             _ if refusal.is_some() => CmdResult::Error {
                                 reason: refusal.clone().unwrap_or_default(),
                             },
+                            Command::OpenDataChannel { .. } => data_channel::opened(),
                             _ => accepted_result(sdp, play_id, recording_id),
                         };
                         held_answer(&request.command, &mut gates).await;

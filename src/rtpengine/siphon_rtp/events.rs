@@ -8,7 +8,9 @@ use siphon_rtp_proto::{
     WsBridgeEndReason as ProtoWsBridgeEndReason, WsTeeEndReason as ProtoWsTeeEndReason,
     X3EndReason,
 };
-use tracing::debug;
+use std::ops::ControlFlow;
+
+use tracing::{debug, warn};
 
 use super::super::events::{
     ActiveSpeakerEvent, BeepDetectedEvent, CallLegSummary, CallSummary, DtmfEvent, MediaLeg,
@@ -18,6 +20,23 @@ use super::super::events::{
     X3LossEvent, X3StartedEvent,
 };
 use super::ws_tee_direction_from_proto;
+use crate::rtpengine::data_channel::{DataChannelEvent, DataChannelEventKind};
+
+fn data_channel(
+    call_id: String,
+    from_tag: String,
+    label: String,
+    stream_id: u16,
+    kind: DataChannelEventKind,
+) -> RtpEngineEvent {
+    RtpEngineEvent::DataChannel(DataChannelEvent {
+        call_id,
+        from_tag,
+        label,
+        stream_id,
+        kind,
+    })
+}
 
 /// The key an event is delivered under: the call it names, or the room when it
 /// names no call. A seated call leg carries both and stays the call's.
@@ -42,6 +61,10 @@ fn call_or_room(call_id: String, conference_id: Option<String>) -> String {
 /// typed handler yet, so it surfaces through `Unknown` (logged, not dropped)
 /// carrying its stream identifier — a typed Python handler is a follow-up.
 pub(super) fn convert_event(event: Event) -> RtpEngineEvent {
+    let event = match convert_data_channel(event) {
+        ControlFlow::Break(converted) => return converted,
+        ControlFlow::Continue(other) => other,
+    };
     match event {
         Event::Dtmf {
             call_id,
@@ -503,3 +526,66 @@ fn x3_delivery(
         correlation_id: correlation_id?,
     })
 }
+
+/// A data-channel event as siphon's, or the event back when it is another.
+fn convert_data_channel(event: Event) -> ControlFlow<RtpEngineEvent, Event> {
+    ControlFlow::Break(match event {
+        Event::DataChannelOpen {
+            call_id,
+            from_tag,
+            label,
+            stream_id,
+            protocol,
+        } => data_channel(
+            call_id,
+            from_tag,
+            label,
+            stream_id,
+            DataChannelEventKind::Open { protocol },
+        ),
+        Event::DataChannelMessage {
+            call_id,
+            from_tag,
+            label,
+            stream_id,
+            binary,
+            payload,
+        } => match siphon_rtp_proto::decode_data_channel_payload(binary, &payload) {
+            Ok(payload) => data_channel(
+                call_id,
+                from_tag,
+                label,
+                stream_id,
+                DataChannelEventKind::Message { binary, payload },
+            ),
+            Err(error) => {
+                // The engine encodes binary payloads itself; one it cannot have
+                // written is surfaced, not passed on as garbage.
+                warn!(%call_id, %label, %error, "siphon-rtp data channel message is not base64");
+                RtpEngineEvent::Unknown {
+                    event: "data_channel_message".to_string(),
+                    call_id: Some(call_id),
+                    from_tag: Some(from_tag),
+                }
+            }
+        },
+        Event::DataChannelClosed {
+            call_id,
+            from_tag,
+            label,
+            stream_id,
+            reason,
+        } => data_channel(
+            call_id,
+            from_tag,
+            label,
+            stream_id,
+            DataChannelEventKind::Closed { reason },
+        ),
+        other => return ControlFlow::Continue(other),
+    })
+}
+
+#[cfg(test)]
+#[path = "events_tests.rs"]
+mod tests;

@@ -33,6 +33,7 @@ use super::siphon_rtp::{PlayMediaOutcome, SiphonRtpClientSet};
 // local twin would only add a conversion that could be wrong.
 pub use siphon_rtp_proto::X3TargetLeg;
 
+mod app_client;
 mod conference;
 mod release;
 pub use conference::{
@@ -785,34 +786,6 @@ impl MediaBackend {
             Self::RtpEngine(_) | Self::RtpProxy(_) => Err(RtpEngineError::Protocol(
                 "answer_local is only supported by the native siphon-rtp backend".to_string(),
             )),
-        }
-    }
-
-    /// Bind the phone call `call_id` to a WebRTC app's data-only call, so its
-    /// offers and answers ride that call's transport (see
-    /// [`crate::rtpengine::siphon_rtp::AppAssociation`]). Native `siphon-rtp`
-    /// backend only: no other engine can bundle a call onto another's.
-    pub fn bind_app_call(
-        &self,
-        call_id: &str,
-        association: crate::rtpengine::siphon_rtp::AppAssociation,
-    ) -> Result<(), RtpEngineError> {
-        match self {
-            Self::SiphonRtp(client) => {
-                client.bind_app_call(call_id, association);
-                Ok(())
-            }
-            Self::RtpEngine(_) | Self::RtpProxy(_) => Err(RtpEngineError::Protocol(
-                "app clients need the native siphon-rtp backend".to_string(),
-            )),
-        }
-    }
-
-    /// Forget the binding of `call_id`; whether there was one.
-    pub fn unbind_app_call(&self, call_id: &str) -> bool {
-        match self {
-            Self::SiphonRtp(client) => client.unbind_app_call(call_id),
-            Self::RtpEngine(_) | Self::RtpProxy(_) => false,
         }
     }
 
