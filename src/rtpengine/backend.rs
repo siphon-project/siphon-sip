@@ -788,6 +788,34 @@ impl MediaBackend {
         }
     }
 
+    /// Bind the phone call `call_id` to a WebRTC app's data-only call, so its
+    /// offers and answers ride that call's transport (see
+    /// [`crate::rtpengine::siphon_rtp::AppAssociation`]). Native `siphon-rtp`
+    /// backend only: no other engine can bundle a call onto another's.
+    pub fn bind_app_call(
+        &self,
+        call_id: &str,
+        association: crate::rtpengine::siphon_rtp::AppAssociation,
+    ) -> Result<(), RtpEngineError> {
+        match self {
+            Self::SiphonRtp(client) => {
+                client.bind_app_call(call_id, association);
+                Ok(())
+            }
+            Self::RtpEngine(_) | Self::RtpProxy(_) => Err(RtpEngineError::Protocol(
+                "app clients need the native siphon-rtp backend".to_string(),
+            )),
+        }
+    }
+
+    /// Forget the binding of `call_id`; whether there was one.
+    pub fn unbind_app_call(&self, call_id: &str) -> bool {
+        match self {
+            Self::SiphonRtp(client) => client.unbind_app_call(call_id),
+            Self::RtpEngine(_) | Self::RtpProxy(_) => false,
+        }
+    }
+
     /// Single-leg UAS **offer**: the engine's own SDP offer for a call whose
     /// INVITE carried no SDP (RFC 3261 §13.2.1), to go in the 2xx. The caller's
     /// answer, from its ACK, completes it through
@@ -1853,6 +1881,28 @@ mod tests {
     }
 
     // -- backend capability reporting -----------------------------------------
+
+    #[tokio::test]
+    async fn only_the_native_engine_binds_an_app_call() {
+        let association = || crate::rtpengine::siphon_rtp::AppAssociation {
+            data_call_id: "data-1".to_owned(),
+            data_from_tag: "data-tag".to_owned(),
+            app_tag: "app-tag".to_owned(),
+        };
+        for backend in [rtpengine_backend().await, rtpproxy_backend().await] {
+            let refused = backend
+                .bind_app_call("phone-1", association())
+                .expect_err("an engine that cannot bundle refuses");
+            assert!(refused.to_string().contains("siphon-rtp"), "{refused}");
+            assert!(!backend.unbind_app_call("phone-1"));
+        }
+        let native = siphon_rtp_backend();
+        native
+            .bind_app_call("phone-1", association())
+            .expect("the native engine binds");
+        assert!(native.unbind_app_call("phone-1"));
+        assert!(!native.unbind_app_call("phone-1"));
+    }
 
     async fn rtpengine_backend() -> MediaBackend {
         let set = RtpEngineSet::new(vec![(dead_address(), 200, 1)])

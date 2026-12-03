@@ -47,6 +47,7 @@ use super::profile::{NgFlags, WsTeeDirection, WsVadEngine};
 /// requests start at 1.
 const HANDSHAKE_REQUEST_ID: u64 = 0;
 
+mod app_association;
 mod conference;
 mod connection;
 mod events;
@@ -63,6 +64,7 @@ mod tee;
 mod unknown_reason_tests;
 mod waiters;
 mod x3_at_offer;
+pub use app_association::AppAssociation;
 use connection::connection_manager;
 #[cfg(test)]
 pub(crate) use events::ws_split_end_reason_name;
@@ -1168,6 +1170,8 @@ pub struct SiphonRtpClientSet {
     affinity: DashMap<String, usize>,
     /// Who is told of each engine call the set creates or ends.
     calls: CallWatch,
+    /// Phone calls riding an app's data-only call.
+    associations: app_association::AppAssociations,
 }
 
 impl SiphonRtpClientSet {
@@ -1221,6 +1225,7 @@ impl SiphonRtpClientSet {
             counter: AtomicU64::new(0),
             affinity: DashMap::new(),
             calls: CallWatch::default(),
+            associations: app_association::AppAssociations::default(),
         }))
     }
 

@@ -47,6 +47,7 @@ use tokio::net::TcpListener;
 use super::MediaBackend;
 
 mod offer_local;
+mod recorded;
 mod result;
 mod siprec;
 mod split;
@@ -54,6 +55,7 @@ use offer_local::OfferLocalModel;
 pub(crate) use offer_local::{
     NATIVE_ENGINE_ANSWER_REFUSALS, NATIVE_ENGINE_LOCAL_OFFER, NATIVE_ENGINE_OFFER_LOCAL,
 };
+use recorded::Recorded;
 use result::accepted_result;
 use split::SplitModel;
 pub(crate) use split::NATIVE_ENGINE_WS_SPLIT;
@@ -187,21 +189,8 @@ pub(crate) struct NativeCommand {
     /// The `sample_rate` an `attach_ws_split` asked for; `None` when it named
     /// none or the command is another.
     pub(crate) sample_rate: Option<u32>,
-}
-
-/// What a recorded command carried, before the engine decides on it.
-struct Recorded {
-    name: &'static str,
-    call_id: String,
-    from_tag: String,
-    detail: Option<String>,
-    repeat: Option<String>,
-    profile: Option<siphon_rtp_proto::ProfileFlags>,
-    dtmf: Option<String>,
-    sources: Vec<String>,
-    channels: Option<String>,
-    x3_delivery: Option<crate::rtpengine::events::X3Delivery>,
-    sample_rate: Option<u32>,
+    /// The app data-only call an `offer` or `answer` named (`association`).
+    pub(crate) association: Option<siphon_rtp_proto::Association>,
 }
 
 /// What the engine makes of a command on a call `offer_far` grew (or the
@@ -276,50 +265,6 @@ fn grown_call_command(command: &Command, grown: &Mutex<HashSet<String>>) -> Opti
             }),
         }),
         _ => None,
-    }
-}
-
-impl Recorded {
-    /// What the engine keeps of the command, once it has decided on it.
-    fn logged(self, refused: bool, scope: Option<String>) -> NativeCommand {
-        let profile = self.profile.as_ref();
-        NativeCommand {
-            transport_protocol: profile.and_then(|profile| profile.transport_protocol.clone()),
-            received_from: profile.and_then(|profile| profile.received_from),
-            sip_call_id: profile.and_then(|profile| profile.sip_call_id.clone()),
-            ws_uri: profile.and_then(|profile| profile.ws_uri.clone()),
-            ws_tee: profile.and_then(|profile| profile.ws_tee.clone()),
-            address_family: profile.and_then(|profile| profile.address_family.clone()),
-            name: self.name,
-            call_id: self.call_id,
-            from_tag: self.from_tag,
-            detail: self.detail,
-            repeat: self.repeat,
-            refused,
-            dtmf: self.dtmf,
-            sources: self.sources,
-            channels: self.channels,
-            scope,
-            profile: self.profile,
-            x3_delivery: self.x3_delivery,
-            sample_rate: self.sample_rate,
-        }
-    }
-
-    fn new(name: &'static str, call_id: &str, from_tag: &str) -> Self {
-        Recorded {
-            name,
-            call_id: call_id.to_string(),
-            from_tag: from_tag.to_string(),
-            detail: None,
-            repeat: None,
-            profile: None,
-            dtmf: None,
-            sources: Vec::new(),
-            channels: None,
-            x3_delivery: None,
-            sample_rate: None,
-        }
     }
 }
 
@@ -1152,10 +1097,11 @@ impl NativeTestEngine {
                                 from_tag,
                                 profile,
                                 sdp,
-                                ..
+                                association,
                             } => (
                                 Some(Recorded {
                                     profile: Some(profile.clone()),
+                                    association: association.clone(),
                                     ..Recorded::new("offer", call_id, from_tag)
                                 }),
                                 Some(native_engine_sdp(
@@ -1173,10 +1119,11 @@ impl NativeTestEngine {
                                 to_tag,
                                 profile,
                                 sdp,
-                                ..
+                                association,
                             } => (
                                 Some(Recorded {
                                     profile: Some(profile.clone()),
+                                    association: association.clone(),
                                     detail: Some(to_tag.clone()),
                                     ..Recorded::new("answer", call_id, from_tag)
                                 }),
