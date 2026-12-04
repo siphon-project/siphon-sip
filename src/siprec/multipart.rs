@@ -152,6 +152,23 @@ pub fn find_part<'a>(parts: &'a [MimePart], content_type_prefix: &str) -> Option
         .find(|part| part.content_type.starts_with(content_type_prefix))
 }
 
+/// Whether `content_type` names recording metadata. RFC 7865 §5 (and the IANA
+/// registry) name it `application/rs-metadata+xml`, while RFC 7866 §9, the
+/// SIPREC protocol itself, and all of its examples use `application/rs-metadata`;
+/// an SRC that follows RFC 7866 to the letter sends the bare name. Both are
+/// accepted, matched on the media type alone (parameters ignored) and without
+/// regard to case (RFC 2045 §5.1).
+pub fn is_rs_metadata(content_type: &str) -> bool {
+    let media_type = content_type.split(';').next().unwrap_or_default().trim();
+    media_type.eq_ignore_ascii_case("application/rs-metadata")
+        || media_type.eq_ignore_ascii_case("application/rs-metadata+xml")
+}
+
+/// The first recording metadata part (see [`is_rs_metadata`]).
+pub fn find_rs_metadata(parts: &[MimePart]) -> Option<&MimePart> {
+    parts.iter().find(|part| is_rs_metadata(&part.content_type))
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -159,6 +176,43 @@ pub fn find_part<'a>(parts: &'a [MimePart], content_type_prefix: &str) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_rs_metadata_names_are_metadata_in_any_case_and_with_parameters() {
+        for name in [
+            "application/rs-metadata",
+            "application/rs-metadata+xml",
+            "Application/RS-Metadata",
+            "application/rs-metadata+xml; charset=UTF-8",
+            " application/rs-metadata ;x=y",
+        ] {
+            assert!(is_rs_metadata(name), "{name}");
+        }
+        for name in [
+            "application/sdp",
+            "application/rs-metadata-request",
+            "application/rs-metadataxml",
+            "",
+        ] {
+            assert!(!is_rs_metadata(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn find_rs_metadata_takes_the_bare_name() {
+        let parts = vec![
+            MimePart {
+                content_type: "application/sdp".to_string(),
+                body: b"v=0".to_vec(),
+            },
+            MimePart {
+                content_type: "application/rs-metadata".to_string(),
+                body: b"<recording/>".to_vec(),
+            },
+        ];
+        let found = find_rs_metadata(&parts).expect("the metadata part");
+        assert_eq!(found.body, b"<recording/>");
+    }
 
     #[test]
     fn extract_boundary_unquoted() {

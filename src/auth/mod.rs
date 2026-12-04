@@ -325,8 +325,13 @@ impl NonceCounter {
 /// Parse a `WWW-Authenticate` or `Proxy-Authenticate` header value.
 ///
 /// Expects format: `Digest realm="...", nonce="...", ...`
+///
+/// The scheme is matched case-insensitively (RFC 3261 §25.1 `auth-scheme =
+/// token`; RFC 7235 §2.1 / RFC 2617 §1.2: "case-insensitive"), so `DIGEST`
+/// and `digest` are Digest too, and must be followed by whitespace: a longer
+/// token such as `Digestfoo` is another scheme.
 pub fn parse_challenge(header_value: &str) -> Option<DigestChallenge> {
-    let body = header_value.strip_prefix("Digest")?.trim();
+    let body = strip_digest_scheme(header_value)?;
 
     let mut realm = None;
     let mut nonce = None;
@@ -362,6 +367,19 @@ pub fn parse_challenge(header_value: &str) -> Option<DigestChallenge> {
         algorithm,
         stale,
     })
+}
+
+/// The parameters after a leading `Digest` scheme token, any case, or `None`
+/// when the value has another scheme or no parameters at all.
+fn strip_digest_scheme(header_value: &str) -> Option<&str> {
+    const SCHEME: &str = "digest";
+    let value = header_value.trim_start();
+    let scheme = value.get(..SCHEME.len())?;
+    let rest = &value[SCHEME.len()..];
+    if !scheme.eq_ignore_ascii_case(SCHEME) || !rest.starts_with([' ', '\t']) {
+        return None;
+    }
+    Some(rest.trim())
 }
 
 /// Generate a cryptographically random client nonce (cnonce).
@@ -1630,6 +1648,54 @@ mod tests {
         let challenge = parse_challenge(header).unwrap();
         assert_eq!(challenge.realm, "example.com");
         assert!(challenge.stale);
+    }
+
+    #[test]
+    fn parse_challenge_scheme_in_capitals_qop_first_no_spaces() {
+        // The auth-scheme is a case-insensitive token (RFC 3261 §25.1, RFC
+        // 7235 §2.1): a registrar that challenges with `DIGEST`, qop before
+        // nonce and no space after the commas is a valid challenge. Before
+        // this the registrant read it as no challenge at all and only ever
+        // re-sent an unauthenticated REGISTER on back-off.
+        for header in [
+            r#"DIGEST realm="registrar.example",qop="auth",nonce="0123456789abcdef",algorithm=MD5"#,
+            r#"DIGEST qop="auth",nonce="0123456789abcdef",realm="registrar.example",algorithm=MD5"#,
+        ] {
+            let challenge = parse_challenge(header).expect("DIGEST is the Digest scheme");
+            assert_eq!(challenge.realm, "registrar.example", "{header}");
+            assert_eq!(challenge.nonce, "0123456789abcdef", "{header}");
+            assert_eq!(challenge.qop.as_deref(), Some("auth"), "{header}");
+            assert_eq!(challenge.algorithm, DigestAlgorithm::Md5, "{header}");
+        }
+    }
+
+    #[test]
+    fn parse_challenge_scheme_in_lower_case() {
+        let header = r#"digest realm="example.com", nonce="abc123""#;
+        let challenge = parse_challenge(header).expect("digest is the Digest scheme");
+        assert_eq!(challenge.realm, "example.com");
+        assert_eq!(challenge.nonce, "abc123");
+    }
+
+    #[test]
+    fn parse_challenge_scheme_after_leading_whitespace_and_a_tab() {
+        let header = "  Digest\trealm=\"example.com\",nonce=\"abc123\"";
+        let challenge = parse_challenge(header).expect("LWS around the scheme is allowed");
+        assert_eq!(challenge.realm, "example.com");
+    }
+
+    #[test]
+    fn parse_challenge_rejects_a_longer_token_that_starts_with_digest() {
+        // `Digestfoo` is another scheme, not Digest followed by parameters.
+        assert!(parse_challenge(r#"Digestfoo realm="example.com", nonce="abc123""#).is_none());
+        assert!(parse_challenge(r#"DIGESTrealm="example.com", nonce="abc123""#).is_none());
+    }
+
+    #[test]
+    fn parse_challenge_rejects_other_schemes() {
+        assert!(parse_challenge(r#"Basic realm="example.com""#).is_none());
+        assert!(parse_challenge("").is_none());
+        assert!(parse_challenge("Digest").is_none());
     }
 
     #[test]
