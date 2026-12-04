@@ -1678,3 +1678,51 @@ async fn a_timer_started_for_an_ended_transaction_is_not_kept() {
 
     assert!(setup.timer(&built.message, TimerName::E).is_none());
 }
+
+/// A registrar that challenges with the scheme in capitals, qop before nonce
+/// and no space after the commas gets an authenticated retry. The scheme is a
+/// case-insensitive token (RFC 3261 §25.1); read as no challenge at all, this
+/// left the trunk re-sending an unauthenticated REGISTER on back-off forever.
+#[tokio::test]
+async fn a_challenge_with_the_scheme_in_capitals_is_answered_with_credentials() {
+    let setup = Setup::new();
+    setup.registrant.add(trunk(TRUNK));
+    let (built, _first) = setup.send(TRUNK, 3600);
+    setup.answer(
+        &built.message,
+        "401 Unauthorized",
+        "WWW-Authenticate: DIGEST realm=\"carrier.example\",qop=\"auth\",nonce=\"0123456789abcdef\",algorithm=MD5\r\n",
+    );
+    let retry = setup
+        .dispatcher
+        .udp
+        .try_recv()
+        .expect("an authenticated retry");
+    let retry = parse_sent(&retry);
+    let authorization = header(&retry, "Authorization");
+    let request_uri = retry.request_uri().expect("a request").to_string();
+    // The shape a registrar of this kind is known to accept: the scheme as
+    // `Digest`, realm and nonce echoed, uri the REGISTER's Request-URI, and
+    // qop=auth with nc and a cnonce (RFC 2617 §3.2.2).
+    assert!(authorization.starts_with("Digest "), "{authorization}");
+    for expected in [
+        "username=\"trunk\"".to_string(),
+        "realm=\"carrier.example\"".to_string(),
+        "nonce=\"0123456789abcdef\"".to_string(),
+        format!("uri=\"{request_uri}\""),
+        "qop=auth".to_string(),
+        "nc=00000001".to_string(),
+        "cnonce=\"".to_string(),
+        "response=\"".to_string(),
+        "algorithm=MD5".to_string(),
+    ] {
+        assert!(
+            authorization.contains(&expected),
+            "{expected} in {authorization}"
+        );
+    }
+    assert!(
+        !authorization.contains("qop=\"auth\""),
+        "qop is a token in the answer"
+    );
+}

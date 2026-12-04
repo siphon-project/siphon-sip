@@ -268,7 +268,11 @@ fn handle_answer(
                     registrant.handle_failure_for(&aor, &call_id, status_code, retry_after);
                 }
             } else {
-                warn!(aor = %aor, "failed to parse digest challenge from {header_name}");
+                warn!(
+                    aor = %aor,
+                    challenge = %challenge_raw,
+                    "registrant: unparseable digest challenge in {header_name}"
+                );
                 registrant.handle_failure_for(&aor, &call_id, status_code, retry_after);
             }
         }
