@@ -20,10 +20,11 @@ impl MediaBackend {
         &self,
         call_id: &str,
         association: crate::rtpengine::siphon_rtp::AppAssociation,
+        on_release: Option<crate::rtpengine::siphon_rtp::ReleaseNotice>,
     ) -> Result<(), RtpEngineError> {
         match self {
             Self::SiphonRtp(client) => {
-                client.bind_app_call(call_id, association);
+                client.bind_app_call(call_id, association, on_release);
                 Ok(())
             }
             Self::RtpEngine(_) | Self::RtpProxy(_) => Err(native_only("bind_app_call")),

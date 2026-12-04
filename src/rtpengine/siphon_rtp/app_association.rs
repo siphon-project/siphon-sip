@@ -25,36 +25,56 @@ pub struct AppAssociation {
     pub app_tag: String,
 }
 
+/// Who is told, with the phone call's `call_id`, when its binding goes: the
+/// phone call was deleted, so the data-only call's shared transport is the
+/// app's alone again.
+pub type ReleaseNotice = flume::Sender<String>;
+
 /// Phone calls bound to a data-only call, by the phone call's engine
 /// `call_id`.
 #[derive(Debug, Default)]
 pub(crate) struct AppAssociations {
-    by_call: DashMap<String, AppAssociation>,
+    by_call: DashMap<String, (AppAssociation, Option<ReleaseNotice>)>,
 }
 
 impl AppAssociations {
     /// Bind the phone call `call_id` to an app's data-only call, replacing an
-    /// earlier binding of the same call.
-    pub(crate) fn bind(&self, call_id: &str, association: AppAssociation) {
-        self.by_call.insert(call_id.to_owned(), association);
+    /// earlier binding of the same call. `on_release` hears when it goes.
+    pub(crate) fn bind(
+        &self,
+        call_id: &str,
+        association: AppAssociation,
+        on_release: Option<ReleaseNotice>,
+    ) {
+        self.by_call
+            .insert(call_id.to_owned(), (association, on_release));
     }
 
-    /// Forget the binding of `call_id`; whether there was one.
+    /// Forget the binding of `call_id`, telling whoever asked to hear; whether
+    /// there was one.
     pub(crate) fn unbind(&self, call_id: &str) -> bool {
-        self.by_call.remove(call_id).is_some()
+        let Some((_, (_, on_release))) = self.by_call.remove(call_id) else {
+            return false;
+        };
+        if let Some(on_release) = on_release {
+            // A listener that has gone has nothing left to wait for.
+            let _ = on_release.send(call_id.to_owned());
+        }
+        true
     }
 
     /// The data-only call `call_id` is bound to, if any.
     pub(crate) fn data_call(&self, call_id: &str) -> Option<String> {
         self.by_call
             .get(call_id)
-            .map(|binding| binding.data_call_id.clone())
+            .map(|binding| binding.0.data_call_id.clone())
     }
 
     /// The `association` an `offer` or `answer` on `call_id` made with
     /// `from_tag` carries: none for a call no app is on.
     pub(crate) fn for_command(&self, call_id: &str, from_tag: &str) -> Option<Association> {
-        let binding = self.by_call.get(call_id)?;
+        let entry = self.by_call.get(call_id)?;
+        let binding = &entry.0;
         Some(Association {
             call_id: binding.data_call_id.clone(),
             from_tag: binding.data_from_tag.clone(),
@@ -94,7 +114,7 @@ mod tests {
     #[test]
     fn the_apps_own_offer_is_the_near_side_of_the_data_call() {
         let associations = AppAssociations::default();
-        associations.bind("phone-1", binding());
+        associations.bind("phone-1", binding(), None);
         assert_eq!(
             associations.for_command("phone-1", "app-tag"),
             Some(Association {
@@ -108,7 +128,7 @@ mod tests {
     #[test]
     fn a_far_partys_offer_makes_the_app_the_far_side() {
         let associations = AppAssociations::default();
-        associations.bind("phone-1", binding());
+        associations.bind("phone-1", binding(), None);
         let association = associations
             .for_command("phone-1", "desk-tag")
             .expect("bound");
@@ -120,7 +140,7 @@ mod tests {
     fn unbinding_drains_the_store() {
         let associations = AppAssociations::default();
         for call in 0..100 {
-            associations.bind(&format!("phone-{call}"), binding());
+            associations.bind(&format!("phone-{call}"), binding(), None);
         }
         assert_eq!(associations.len(), 100);
         for call in 0..100 {
@@ -140,7 +160,7 @@ mod tests {
                 std::thread::spawn(move || {
                     for call in 0..500 {
                         let id = format!("phone-{thread}-{call}");
-                        associations.bind(&id, binding());
+                        associations.bind(&id, binding(), None);
                         assert!(associations.for_command(&id, "app-tag").is_some());
                         assert!(associations.unbind(&id));
                     }
@@ -150,6 +170,28 @@ mod tests {
         for thread in threads {
             thread.join().expect("no panic");
         }
+        assert_eq!(associations.len(), 0);
+    }
+
+    #[test]
+    fn unbinding_tells_whoever_asked_once() {
+        let associations = AppAssociations::default();
+        let (notice, released) = flume::unbounded();
+        associations.bind("phone-1", binding(), Some(notice));
+        assert!(released.try_recv().is_err(), "nothing released yet");
+        assert!(associations.unbind("phone-1"));
+        assert_eq!(released.try_recv(), Ok("phone-1".to_owned()));
+        assert!(!associations.unbind("phone-1"));
+        assert!(released.try_recv().is_err(), "told once");
+    }
+
+    #[test]
+    fn a_listener_that_has_gone_does_not_stop_the_unbind() {
+        let associations = AppAssociations::default();
+        let (notice, released) = flume::unbounded();
+        associations.bind("phone-1", binding(), Some(notice));
+        drop(released);
+        assert!(associations.unbind("phone-1"));
         assert_eq!(associations.len(), 0);
     }
 }

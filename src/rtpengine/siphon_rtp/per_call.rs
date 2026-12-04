@@ -33,7 +33,7 @@ use super::scope::{require_scope_feature, CallScope};
 use super::x3_at_offer::EngineCallChange;
 use super::{
     expect_ok, expect_sdp, is_codec_change_refusal, profile_flags_from_ng, AppAssociation,
-    SiphonRtpClient, SiphonRtpClientSet,
+    ReleaseNotice, SiphonRtpClient, SiphonRtpClientSet,
 };
 use crate::rtpengine::error::RtpEngineError;
 use crate::rtpengine::profile::NgFlags;
@@ -306,8 +306,13 @@ impl SiphonRtpClientSet {
     /// Bind the phone call `call_id` to an app's data-only call: its offers
     /// and answers name that call and go to the instance that holds it, until
     /// the phone call is deleted or [`Self::unbind_app_call`].
-    pub fn bind_app_call(&self, call_id: &str, association: AppAssociation) {
-        self.associations.bind(call_id, association);
+    pub fn bind_app_call(
+        &self,
+        call_id: &str,
+        association: AppAssociation,
+        on_release: Option<ReleaseNotice>,
+    ) {
+        self.associations.bind(call_id, association, on_release);
     }
 
     /// Forget the binding of `call_id`; whether there was one.

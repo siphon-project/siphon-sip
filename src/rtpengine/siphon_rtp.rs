@@ -65,7 +65,7 @@ mod tee;
 mod unknown_reason_tests;
 mod waiters;
 mod x3_at_offer;
-pub use app_association::AppAssociation;
+pub use app_association::{AppAssociation, ReleaseNotice};
 use connection::connection_manager;
 #[cfg(test)]
 pub(crate) use events::ws_split_end_reason_name;

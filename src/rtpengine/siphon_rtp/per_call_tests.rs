@@ -163,7 +163,7 @@ async fn a_bound_phone_call_names_the_apps_data_call_on_offer_and_answer() {
         .expect("offered");
     assert_eq!(associated(&engine, "offer"), None);
 
-    set.bind_app_call("phone-1", data_call());
+    set.bind_app_call("phone-1", data_call(), None);
     set.offer_in(None, "phone-1", "app-tag", b"v=0\r\n", &flags)
         .await
         .expect("the app's offer");
@@ -180,7 +180,7 @@ async fn a_bound_phone_call_names_the_apps_data_call_on_offer_and_answer() {
         Some(siphon_rtp_proto::AssociationSide::Near)
     );
 
-    set.bind_app_call("phone-2", data_call());
+    set.bind_app_call("phone-2", data_call(), None);
     set.offer_in(None, "phone-2", "desk-tag", b"v=0\r\n", &flags)
         .await
         .expect("a desk phone rings the app");
@@ -199,7 +199,7 @@ async fn deleting_a_bound_phone_call_drains_its_binding() {
     let flags = NgFlags::default();
     for call in 0..20 {
         let call_id = format!("phone-{call}");
-        set.bind_app_call(&call_id, data_call());
+        set.bind_app_call(&call_id, data_call(), None);
         set.offer_in(None, &call_id, "app-tag", b"v=0\r\n", &flags)
             .await
             .expect("offered");
@@ -257,6 +257,7 @@ async fn a_bound_phone_call_follows_the_data_call_to_its_instance() {
                 data_call_id: data_call_id.clone(),
                 ..data_call()
             },
+            None,
         );
         set.offer_in(None, &phone, "app-tag", b"v=0\r\n", &flags)
             .await
@@ -269,4 +270,22 @@ async fn a_bound_phone_call_follows_the_data_call_to_its_instance() {
         );
         assert_eq!(second.holds(&phone), !data_on_first, "call {call}");
     }
+}
+
+#[tokio::test]
+async fn deleting_a_bound_phone_call_tells_the_session_that_bound_it() {
+    let engine = NativeTestEngine::start().await;
+    let (event_tx, _event_rx) = tokio::sync::mpsc::channel(16);
+    let set = SiphonRtpClientSet::new(vec![(engine.address(), 2000, 1)], None, 5_000, event_tx)
+        .expect("a set");
+    let (notice, released) = flume::unbounded();
+    set.bind_app_call("phone-1", data_call(), Some(notice));
+    set.offer_in(None, "phone-1", "app-tag", b"v=0\r\n", &NgFlags::default())
+        .await
+        .expect("offered");
+    assert!(released.try_recv().is_err(), "the phone call is live");
+    set.delete_in(None, "phone-1", "app-tag")
+        .await
+        .expect("deleted");
+    assert_eq!(released.try_recv(), Ok("phone-1".to_owned()));
 }

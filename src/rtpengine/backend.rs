@@ -1864,14 +1864,14 @@ mod tests {
         };
         for backend in [rtpengine_backend().await, rtpproxy_backend().await] {
             let refused = backend
-                .bind_app_call("phone-1", association())
+                .bind_app_call("phone-1", association(), None)
                 .expect_err("an engine that cannot bundle refuses");
             assert!(refused.to_string().contains("siphon-rtp"), "{refused}");
             assert!(!backend.unbind_app_call("phone-1"));
         }
         let native = siphon_rtp_backend();
         native
-            .bind_app_call("phone-1", association())
+            .bind_app_call("phone-1", association(), None)
             .expect("the native engine binds");
         assert!(native.unbind_app_call("phone-1"));
         assert!(!native.unbind_app_call("phone-1"));
