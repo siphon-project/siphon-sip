@@ -413,3 +413,64 @@ fn an_apps_address_is_loopback_and_never_port_zero() {
         assert!(address.port() >= 1_024);
     }
 }
+
+fn listener_config(listen: &str) -> AppClientConfig {
+    crate::config::yaml::from_str(&format!(
+        concat!(
+            "name: apps\n",
+            "listen: \"{}\"\n",
+            "domain: app.example.invalid\n",
+            "auth:\n",
+            "  url: http://127.0.0.1:9/auth\n",
+        ),
+        listen
+    ))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn no_listener_means_no_app_lane() {
+    let engine = NativeTestEngine::start().await;
+    let (inbound, _) = flume::unbounded();
+    assert!(start_all(&[], Some(&engine.backend()), &inbound).is_none());
+}
+
+#[tokio::test]
+async fn an_app_listener_needs_the_native_media_engine() {
+    let (inbound, _) = flume::unbounded();
+    let configs = [listener_config("127.0.0.1:0")];
+    assert!(start_all(&configs, None, &inbound).is_none());
+    let set =
+        crate::rtpengine::client::RtpEngineSet::new(vec![("127.0.0.1:1".parse().unwrap(), 200, 1)])
+            .await
+            .unwrap();
+    let backend = Arc::new(crate::rtpengine::MediaBackend::RtpEngine(Arc::new(set)));
+    assert!(start_all(&configs, Some(&backend), &inbound).is_none());
+}
+
+#[tokio::test]
+async fn a_listener_on_the_native_engine_serves_notify() {
+    let engine = NativeTestEngine::start().await;
+    let (inbound, _) = flume::unbounded();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = probe.local_addr().unwrap();
+    drop(probe);
+    let configs = [listener_config(&address.to_string())];
+    assert!(start_all(&configs, Some(&engine.backend()), &inbound).is_some());
+    let client = reqwest::Client::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let response = loop {
+        match client
+            .request(reqwest::Method::OPTIONS, format!("http://{address}/notify"))
+            .send()
+            .await
+        {
+            Ok(response) => break response,
+            Err(error) => {
+                assert!(tokio::time::Instant::now() < deadline, "{error}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    };
+    assert_eq!(response.status(), reqwest::StatusCode::NO_CONTENT);
+}

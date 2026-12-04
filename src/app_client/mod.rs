@@ -16,3 +16,13 @@ pub mod freshness;
 pub mod listener;
 pub mod session;
 pub mod ua;
+
+/// Start the configured app-client listeners; the app lane for the outbound
+/// router (see [`listener::start_all`]).
+pub fn start(
+    config: &crate::config::Config,
+    media: &crate::dispatcher::RtpEngineComponents,
+    inbound: &flume::Sender<crate::transport::InboundMessage>,
+) -> Option<flume::Sender<crate::transport::OutboundMessage>> {
+    listener::start_all(&config.app_clients, media.0.as_ref(), inbound)
+}

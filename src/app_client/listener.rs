@@ -522,3 +522,59 @@ pub async fn serve(
 #[cfg(test)]
 #[path = "listener_tests.rs"]
 mod tests;
+
+/// Start every `app_clients:` listener, and the distributor that hands their
+/// sessions what siphon sends on the app transport. Returns the app lane for
+/// the outbound router, `None` when there is no listener or no native media
+/// engine to answer an app's data call (the router then refuses app sends).
+pub fn start_all(
+    configs: &[AppClientConfig],
+    backend: Option<&Arc<crate::rtpengine::backend::MediaBackend>>,
+    inbound: &flume::Sender<crate::transport::InboundMessage>,
+) -> Option<flume::Sender<crate::transport::OutboundMessage>> {
+    if configs.is_empty() {
+        return None;
+    }
+    let Some(backend) = backend.filter(|backend| {
+        matches!(
+            ***backend,
+            crate::rtpengine::backend::MediaBackend::SiphonRtp(_)
+        )
+    }) else {
+        tracing::error!(
+            "app_clients needs the native siphon-rtp media engine to answer an app's data \
+             channel; no app client listener is started"
+        );
+        return None;
+    };
+    let (lane, lane_rx) = flume::unbounded();
+    let connections = Arc::new(super::driver::AppConnections::default());
+    driver::spawn_distributor(lane_rx, connections.clone());
+    for config in configs {
+        let address = match config.listen_address() {
+            Ok(address) => address,
+            Err(error) => {
+                tracing::error!(%error, "app client listener not started");
+                continue;
+            }
+        };
+        let context = Context {
+            backend: backend.clone(),
+            inbound: inbound.clone(),
+            connections: connections.clone(),
+            channels: super::channels::channels(),
+            local_addr: address,
+            data_flags: NgFlags::default(),
+        };
+        let listener = match AppListener::new(config, context) {
+            Ok(listener) => Arc::new(listener),
+            Err(error) => {
+                tracing::error!(listener = %config.name, %error, "app client listener not started");
+                continue;
+            }
+        };
+        let tls = config.tls.clone();
+        tokio::spawn(async move { serve(listener, address, tls.as_ref()).await });
+    }
+    Some(lane)
+}
