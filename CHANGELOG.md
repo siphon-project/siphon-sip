@@ -13,6 +13,8 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+## [1.22.2] — 2026-12-04
+
 ### Added
 
 - `PeerReplaced` carries `streams_ended`: the WebSocket streams (`"bridge"`, `"tee"`, `"split"`) attached to the engine call a transfer deleted with the replaced leg, so a controller knows the end of any it has not seen end is on the way and sends no `stream_stop` for them. `[]` when none was deleted, and always for `adopt_peer`. In the Rust (`PeerReplacedPayload::streams_ended`) and TypeScript control SDKs.
