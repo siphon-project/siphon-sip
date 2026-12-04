@@ -70,6 +70,19 @@ impl AppConnections {
             })
     }
 
+    /// Whether the session on `connection_id` is live.
+    pub fn contains(&self, connection_id: ConnectionId) -> bool {
+        self.by_connection.contains_key(&connection_id)
+    }
+
+    /// Hand `input` to the session on `connection_id`; false when it has gone.
+    pub fn send(&self, connection_id: ConnectionId, input: Input) -> bool {
+        self.by_connection
+            .get(&connection_id)
+            .map(|entry| entry.value().clone())
+            .is_some_and(|inputs| inputs.send(input).is_ok())
+    }
+
     /// How many sessions are live.
     pub fn len(&self) -> usize {
         self.by_connection.len()
