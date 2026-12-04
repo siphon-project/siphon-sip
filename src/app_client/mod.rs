@@ -12,4 +12,5 @@ pub mod channel;
 pub mod channels;
 pub mod envelope;
 pub mod freshness;
+pub mod session;
 pub mod ua;

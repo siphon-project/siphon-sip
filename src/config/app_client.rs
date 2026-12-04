@@ -22,6 +22,7 @@ use serde::Deserialize;
 ///       timeout_ms: 5000
 ///     max_age_ms: 300000
 ///     max_future_ms: 30000
+///     idle_timeout_ms: 300000
 /// ```
 #[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -48,7 +49,19 @@ pub struct AppClientConfig {
     /// Default: 30000 (30 s).
     #[serde(default = "default_max_future_ms")]
     pub max_future_ms: u64,
+    /// How long an app's data channel is kept with no call on it before
+    /// siphon closes it. While it is up the app counts as present: a call to
+    /// it rings over the channel instead of waking the app. Default: 300000
+    /// (5 min); 10000 to 3600000.
+    #[serde(default = "default_idle_timeout_ms")]
+    pub idle_timeout_ms: u64,
 }
+
+/// The shortest idle timeout: under it an app hanging up and redialling
+/// would race the close.
+const MIN_IDLE_TIMEOUT_MS: u64 = 10_000;
+/// The longest: an idle channel holds an engine call and a session.
+const MAX_IDLE_TIMEOUT_MS: u64 = 3_600_000;
 
 /// The certificate an app-client listener serves.
 #[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
@@ -80,6 +93,9 @@ fn default_max_future_ms() -> u64 {
 fn default_auth_timeout_ms() -> u64 {
     5_000
 }
+fn default_idle_timeout_ms() -> u64 {
+    300_000
+}
 
 impl AppClientConfig {
     /// The parsed `listen` address. Call after [`validate_app_clients`].
@@ -103,6 +119,11 @@ impl AppClientConfig {
 
     pub fn auth_timeout(&self) -> Duration {
         Duration::from_millis(self.auth.timeout_ms)
+    }
+
+    /// How long a data channel with no call on it is kept.
+    pub fn idle_timeout(&self) -> Duration {
+        Duration::from_millis(self.idle_timeout_ms)
     }
 }
 
@@ -160,6 +181,13 @@ pub fn validate_app_clients(listeners: &[AppClientConfig]) -> Result<(), String>
         if listener.max_age_ms == 0 {
             return Err(format!(
                 "app_clients[{name}].max_age_ms is 0, which would refuse every request"
+            ));
+        }
+        if !(MIN_IDLE_TIMEOUT_MS..=MAX_IDLE_TIMEOUT_MS).contains(&listener.idle_timeout_ms) {
+            return Err(format!(
+                "app_clients[{name}].idle_timeout_ms is {}, outside {MIN_IDLE_TIMEOUT_MS} to \
+                 {MAX_IDLE_TIMEOUT_MS}",
+                listener.idle_timeout_ms
             ));
         }
         if let Some(tls) = &listener.tls {
@@ -318,5 +346,36 @@ mod tests {
             .contains("domain APP.example.invalid is already another listener's"));
         listeners[1].domain = "other.example.invalid".into();
         assert_eq!(validate_app_clients(&listeners), Ok(()));
+    }
+    #[test]
+    fn an_idle_data_channel_is_kept_five_minutes_by_default() {
+        let listener = &parse(ONE)[0];
+        assert_eq!(listener.idle_timeout_ms, 300_000);
+        assert_eq!(listener.idle_timeout(), Duration::from_secs(300));
+        let read = parse(concat!(
+            "- name: apps\n",
+            "  listen: \"127.0.0.1:9443\"\n",
+            "  domain: app.example.invalid\n",
+            "  idle_timeout_ms: 60000\n",
+            "  auth:\n",
+            "    url: https://auth.example.invalid/verify\n",
+        ));
+        assert_eq!(read[0].idle_timeout(), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn the_idle_timeout_is_held_between_ten_seconds_and_an_hour() {
+        for refused in [0, 9_999, 3_600_001] {
+            assert!(
+                refusal(|listener| listener.idle_timeout_ms = refused)
+                    .contains("app_clients[apps].idle_timeout_ms"),
+                "{refused}"
+            );
+        }
+        for kept in [10_000, 3_600_000] {
+            let mut listeners = parse(ONE);
+            listeners[0].idle_timeout_ms = kept;
+            assert_eq!(validate_app_clients(&listeners), Ok(()), "{kept}");
+        }
     }
 }

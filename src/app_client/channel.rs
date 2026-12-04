@@ -271,6 +271,18 @@ pub fn end(parties: &Parties<'_>, inactive_offer: &str, reason: &str) -> [Vec<u8
     ]
 }
 
+/// A hang-up with nothing to renegotiate: `call/end` (iOS CallKit drops the
+/// call on it), then a `signaling/end-call` with no offer, which both apps
+/// take as hang-up-now when the call id matches. Used when the call never
+/// got audio, or siphon refuses it outright.
+pub fn hang_up_now(call_id: Option<&Value>, reason: &str) -> [Vec<u8>; 2] {
+    let mut end = json!({"msgType": "call", "action": "end", "reason": reason});
+    with_call_id(&mut end, call_id);
+    let mut bare = json!({"msgType": "signaling", "action": "end-call", "reason": reason});
+    with_call_id(&mut bare, call_id);
+    [end.to_string().into_bytes(), bare.to_string().into_bytes()]
+}
+
 fn signaling_payload(kind: &str, parties: &Parties<'_>, sdp: &str) -> Value {
     let mut payload = json!({
         "type": kind,

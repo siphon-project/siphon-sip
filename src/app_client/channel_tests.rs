@@ -310,3 +310,25 @@ fn what_siphon_sends_reads_back_as_what_it_means() {
     assert!(matches!(parse(&renegotiate), Ok(Inbound::EndOffer { .. })));
     assert!(matches!(parse(&end), Ok(Inbound::End { .. })));
 }
+
+#[test]
+fn a_bare_hang_up_is_call_end_then_end_call_with_no_offer() {
+    let id = json!(7);
+    let [end, bare] = hang_up_now(Some(&id), "not-allowed");
+    assert_eq!(
+        sent(&end),
+        json!({"msgType": "call", "action": "end", "reason": "not-allowed", "callId": 7})
+    );
+    assert_eq!(
+        sent(&bare),
+        json!({"msgType": "signaling", "action": "end-call", "reason": "not-allowed", "callId": 7})
+    );
+    assert!(matches!(parse(&bare), Ok(Inbound::End { .. })));
+}
+
+#[test]
+fn a_bare_hang_up_without_the_apps_id_names_none() {
+    let [end, bare] = hang_up_now(None, "hangup");
+    assert!(sent(&end).get("callId").is_none());
+    assert!(sent(&bare).get("callId").is_none());
+}
