@@ -12,7 +12,9 @@
 //! fresh `x-sign`/`x-data` that must verify as the attempt's identity before
 //! siphon acts on it, the same way the offer's did. An `ice-batch` hands
 //! the app's trickled candidates to the engine and answers with ours again;
-//! a `cancel` ends the attempt. Follow-ups siphon has nothing to do for are
+//! a `cancel` ends the attempt. An `ice-batch` that arrives before its offer is
+//! answered is held for the attempt ([`super::early_ice`]) and applied once
+//! the attempt exists. Follow-ups siphon has nothing to do for are
 //! answered 200 `{ok, ignored, reason}`, which the shipped app expects.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -31,6 +33,7 @@ use tracing::{info, warn};
 
 use super::auth::{AuthClient, AuthRequest};
 use super::driver::{self, Connection, Context};
+use super::early_ice::{EarlyIce, HeldBatch};
 use super::envelope::{parse_notify, NotifyKind, NotifyRequest};
 use super::freshness::{parse_x_data, ReplayGuard};
 use super::session::{Input, Setup};
@@ -67,6 +70,8 @@ pub struct AppListener {
     guard: ReplayGuard,
     /// Attempts by (`sessionId`, attempt id).
     attempts: DashMap<(String, String), Attempt>,
+    /// Batches trickled before their offer was answered.
+    early_ice: EarlyIce,
     context: Context,
 }
 
@@ -83,6 +88,7 @@ impl AppListener {
             max_session: config.max_session(),
             guard: ReplayGuard::new(config.window()),
             attempts: DashMap::new(),
+            early_ice: EarlyIce::default(),
             context,
         }
     }
@@ -92,10 +98,17 @@ impl AppListener {
         self.attempts.len()
     }
 
-    /// Forget used ids that have left the window, and attempts whose
-    /// session has ended.
+    /// How many attempts early ICE is held for.
+    pub fn early_ice(&self) -> usize {
+        self.early_ice.len()
+    }
+
+    /// Forget used ids that have left the window, attempts whose session has
+    /// ended and early ICE no attempt came for.
     pub fn sweep(&self) {
-        self.guard.sweep((self.context.clock)());
+        let now = (self.context.clock)();
+        self.guard.sweep(now);
+        self.early_ice.sweep(now);
         let connections = &self.context.connections;
         self.attempts
             .retain(|_, attempt| connections.contains(attempt.connection_id));
@@ -197,7 +210,7 @@ fn session_id(from: &str, to: &str) -> String {
     }
 }
 
-async fn offer(listener: &AppListener, request: NotifyRequest) -> Response {
+async fn offer(listener: &Arc<AppListener>, request: NotifyRequest) -> Response {
     let (Some(from), Some(to), Some(sdp), Some(x_sign), Some(x_data)) = (
         request.from.as_deref(),
         request.to.as_deref(),
@@ -217,7 +230,14 @@ async fn offer(listener: &AppListener, request: NotifyRequest) -> Response {
         x_data,
         service_provider: request.service_provider.as_deref(),
     };
+    let session_id = request
+        .session_id
+        .clone()
+        .unwrap_or_else(|| session_id(from, to));
+    let key = (session_id.clone(), attempt_id(&request));
     if let Some(refused) = verify(listener, "offer", &signature).await {
+        // No attempt is coming for whatever was trickled ahead of this offer.
+        listener.early_ice.take(&key, (listener.context.clock)());
         return refused;
     }
 
@@ -233,6 +253,7 @@ async fn offer(listener: &AppListener, request: NotifyRequest) -> Response {
         Ok(answer) => answer,
         Err(error) => {
             warn!(listener = %listener.name, %error, "app offer: the media engine refused it");
+            listener.early_ice.take(&key, (listener.context.clock)());
             return refuse(
                 StatusCode::BAD_GATEWAY,
                 "the media engine refused the offer",
@@ -240,10 +261,6 @@ async fn offer(listener: &AppListener, request: NotifyRequest) -> Response {
         }
     };
 
-    let session_id = request
-        .session_id
-        .clone()
-        .unwrap_or_else(|| session_id(from, to));
     let connection_id = next_connection_id();
     let candidates = candidates_from_sdp(&answer);
     driver::start(
@@ -265,17 +282,20 @@ async fn offer(listener: &AppListener, request: NotifyRequest) -> Response {
         },
         listener.context.clone(),
     );
-    listener.attempts.insert(
-        (session_id.clone(), attempt_id(&request)),
-        Attempt {
-            data_call_id,
-            data_from_tag,
-            connection_id,
-            candidates: candidates.clone(),
-            from: from.to_owned(),
-            to: to.to_owned(),
-        },
-    );
+    let attempt = Attempt {
+        data_call_id,
+        data_from_tag,
+        connection_id,
+        candidates: candidates.clone(),
+        from: from.to_owned(),
+        to: to.to_owned(),
+    };
+    listener.attempts.insert(key.clone(), attempt.clone());
+    let held = listener.early_ice.take(&key, (listener.context.clock)());
+    if !held.is_empty() {
+        // Off the reply: each batch is verified with the auth service first.
+        tokio::spawn(apply_held(Arc::clone(listener), attempt, held));
+    }
     info!(listener = %listener.name, %session_id, "app offer answered");
     reply(
         StatusCode::OK,
@@ -395,30 +415,101 @@ async fn verify_follow_up(
     .await
 }
 
+/// Hand the app's candidates to the engine; false when it refused them.
+async fn apply_candidates(
+    listener: &AppListener,
+    attempt: &Attempt,
+    lines: Vec<String>,
+    end_of_candidates: bool,
+) -> bool {
+    if lines.is_empty() && !end_of_candidates {
+        return true;
+    }
+    match listener
+        .context
+        .backend
+        .ice_candidates(
+            &attempt.data_call_id,
+            &attempt.data_from_tag,
+            lines,
+            end_of_candidates,
+        )
+        .await
+    {
+        Ok(()) => true,
+        Err(error) => {
+            warn!(listener = %listener.name, %error, "app ice-batch: the media engine refused it");
+            false
+        }
+    }
+}
+
+/// Apply the batches held for `attempt`, each only once its own signature
+/// verifies as the attempt's identity.
+async fn apply_held(listener: Arc<AppListener>, attempt: Attempt, held: Vec<HeldBatch>) {
+    for batch in held {
+        let signature = Signature {
+            from: &attempt.from,
+            to: &attempt.to,
+            x_sign: &batch.x_sign,
+            x_data: &batch.x_data,
+            service_provider: batch.service_provider.as_deref(),
+        };
+        if verify(&listener, "early ice-batch", &signature)
+            .await
+            .is_some()
+        {
+            continue;
+        }
+        apply_candidates(&listener, &attempt, batch.lines, batch.end_of_candidates).await;
+    }
+}
+
+/// Hold an `ice-batch` that names no attempt yet, for the offer it follows.
+/// Only a signed one: it is verified when its attempt exists.
+fn hold_early(listener: &AppListener, request: &NotifyRequest) -> Response {
+    let session_id = request
+        .session_id
+        .clone()
+        .or_else(|| Some(session_id(request.from.as_deref()?, request.to.as_deref()?)));
+    let (Some(session_id), Some(x_sign), Some(x_data)) = (
+        session_id,
+        request.x_sign.as_deref(),
+        request.x_data.as_deref(),
+    ) else {
+        return ignored(request, "ice-batch", "session-not-ready");
+    };
+    let (lines, end_of_candidates) = candidate_lines(&request.candidates);
+    let held = listener.early_ice.hold(
+        (session_id, attempt_id(request)),
+        HeldBatch {
+            lines,
+            end_of_candidates,
+            x_sign: x_sign.to_owned(),
+            x_data: x_data.to_owned(),
+            service_provider: request.service_provider.clone(),
+        },
+        (listener.context.clock)(),
+    );
+    if held.is_err() {
+        warn!(listener = %listener.name, "app ice-batch: too much early ICE held; dropped");
+        return ignored(request, "ice-batch", "session-not-ready");
+    }
+    // What the edge answers an early batch with; the app keeps trickling.
+    ignored(request, "ice-batch", "stale-nonce")
+}
+
 async fn ice_batch(listener: &AppListener, request: NotifyRequest) -> Response {
     let Some(attempt) = find_attempt(listener, &request) else {
-        return ignored(&request, "ice-batch", "session-not-ready");
+        return hold_early(listener, &request);
     };
     if let Some(refused) = verify_follow_up(listener, "ice-batch", &request, &attempt).await {
         return refused;
     }
     let (lines, end_of_candidates) = candidate_lines(&request.candidates);
     let applied = lines.len();
-    if !lines.is_empty() || end_of_candidates {
-        if let Err(error) = listener
-            .context
-            .backend
-            .ice_candidates(
-                &attempt.data_call_id,
-                &attempt.data_from_tag,
-                lines,
-                end_of_candidates,
-            )
-            .await
-        {
-            warn!(listener = %listener.name, %error, "app ice-batch: the media engine refused it");
-            return ignored(&request, "ice-batch", "session-not-ready");
-        }
+    if !apply_candidates(listener, &attempt, lines, end_of_candidates).await {
+        return ignored(&request, "ice-batch", "session-not-ready");
     }
     reply(
         StatusCode::OK,

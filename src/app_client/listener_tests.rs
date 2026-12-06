@@ -40,12 +40,18 @@ struct Auth {
     /// `(status, body)` the service answers; a yes for the claimed identity
     /// when unset.
     answer: Mutex<Option<(StatusCode, Value)>>,
+    /// An `x_data` the service says no to, whatever `answer` is.
+    refuse_x_data: Mutex<Option<String>>,
     posted: Mutex<Vec<Value>>,
 }
 
 async fn auth_answer(State(auth): State<Arc<Auth>>, Json(body): Json<Value>) -> Response {
     let from = body["from"].clone();
+    let refused = auth.refuse_x_data.lock().unwrap().as_deref() == body["x_data"].as_str();
     auth.posted.lock().unwrap().push(body);
+    if refused {
+        return (StatusCode::OK, Json(json!({"ok": false}))).into_response();
+    }
     let (status, answer) = auth
         .answer
         .lock()
@@ -412,6 +418,109 @@ async fn a_follow_up_for_no_attempt_is_ignored_not_refused() {
         assert_eq!(reply["ok"], true, "{kind}");
         assert_eq!(reply["ignored"], true, "{kind}");
     }
+    assert_eq!(rig.listener.early_ice(), 0, "an unsigned batch is not held");
+}
+
+/// Wait until the engine has been handed `count` trickles.
+async fn trickled(rig: &Rig, count: usize) -> Vec<String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let trickled = rig.engine.commands("ice_candidate");
+        if trickled.len() >= count {
+            return trickled
+                .into_iter()
+                .filter_map(|command| command.detail)
+                .collect();
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{count} trickles");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn ice_trickled_before_the_offer_is_answered_is_applied_once_it_is() {
+    let rig = rig().await;
+    let (status, _, reply) = post_notify(&rig, follow_up("ice-batch", Some("id-2"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reply["ignored"], true);
+    assert_eq!(reply["reason"], "stale-nonce", "what the edge answers");
+    assert_eq!(rig.listener.early_ice(), 1);
+    assert!(
+        rig.auth.posted.lock().unwrap().is_empty(),
+        "nothing is verified until the attempt exists"
+    );
+
+    assert_eq!(
+        post_notify(&rig, offer_body("id-1")).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        trickled(&rig, 1).await,
+        ["candidate:1 1 udp 2122260223 192.0.2.40 50000 typ host"]
+    );
+    assert_eq!(rig.listener.early_ice(), 0);
+    let posted = rig.auth.posted.lock().unwrap().clone();
+    assert_eq!(posted.len(), 2, "the offer, then the held batch");
+    assert_eq!(
+        posted[1]["from"], "h:aaaa",
+        "verified as the attempt's identity"
+    );
+    assert_eq!(posted[1]["x_data"], format!("id-2:{NOW}"));
+}
+
+#[tokio::test]
+async fn a_held_batch_whose_signature_fails_is_not_applied() {
+    let rig = rig().await;
+    *rig.auth.refuse_x_data.lock().unwrap() = Some(format!("id-2:{NOW}"));
+    post_notify(&rig, follow_up("ice-batch", Some("id-2"))).await;
+    post_notify(&rig, follow_up("ice-batch", Some("id-3"))).await;
+    assert_eq!(rig.listener.early_ice(), 1, "both held for one attempt");
+    assert_eq!(
+        post_notify(&rig, offer_body("id-1")).await.0,
+        StatusCode::OK
+    );
+    trickled(&rig, 1).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while rig.auth.posted.lock().unwrap().len() < 3 {
+        assert!(tokio::time::Instant::now() < deadline, "both verified");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        rig.engine.commands("ice_candidate").len(),
+        1,
+        "only the batch that verified"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_offer_drops_the_ice_held_for_it() {
+    let rig = rig().await;
+    post_notify(&rig, follow_up("ice-batch", Some("id-2"))).await;
+    assert_eq!(rig.listener.early_ice(), 1);
+    *rig.auth.answer.lock().unwrap() = Some((StatusCode::OK, json!({"ok": false})));
+    assert_eq!(
+        post_notify(&rig, offer_body("id-1")).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(rig.listener.early_ice(), 0);
+
+    post_notify(&rig, follow_up("ice-batch", Some("id-3"))).await;
+    *rig.auth.answer.lock().unwrap() = None;
+    let mut body = offer_body("id-4");
+    body["sdp"] = json!(format!("{OFFER_SDP}{NATIVE_ENGINE_REFUSED_OFFER}\r\n"));
+    assert_eq!(post_notify(&rig, body).await.0, StatusCode::BAD_GATEWAY);
+    assert_eq!(rig.listener.early_ice(), 0, "nor when the engine refuses");
+    assert!(rig.engine.commands("ice_candidate").is_empty());
+}
+
+#[tokio::test]
+async fn a_sweep_keeps_early_ice_that_is_still_young() {
+    // The age limit itself is covered by the store's own tests.
+    let rig = rig().await;
+    post_notify(&rig, follow_up("ice-batch", Some("id-2"))).await;
+    rig.listener.sweep();
+    assert_eq!(rig.listener.early_ice(), 1);
 }
 
 #[tokio::test]
