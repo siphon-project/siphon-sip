@@ -45,6 +45,22 @@ pub(super) fn test_dispatcher_with_uac_mtu(
     source: &str,
     mtu: Option<u16>,
 ) -> (TestDispatcher, flume::Receiver<OutboundMessage>) {
+    build(source, mtu, None)
+}
+
+/// [`test_dispatcher`] whose router has the in-process app lane, with its
+/// receiving end: what siphon sends an app-client session.
+pub(super) fn test_dispatcher_with_app_lane() -> (TestDispatcher, flume::Receiver<OutboundMessage>)
+{
+    let (app, lane) = flume::unbounded();
+    (build("", None, Some(app)).0, lane)
+}
+
+fn build(
+    source: &str,
+    mtu: Option<u16>,
+    app: Option<flume::Sender<OutboundMessage>>,
+) -> (TestDispatcher, flume::Receiver<OutboundMessage>) {
     // The connection pool's TLS client config needs a process-wide provider.
     let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
 
@@ -61,7 +77,7 @@ pub(super) fn test_dispatcher_with_uac_mtu(
         ws: stream_sender.clone(),
         wss: stream_sender.clone(),
         sctp: Some(stream_sender),
-        app: None,
+        app,
     });
     let timer_config = TimerConfig::default();
     let connection_pool = Arc::new(ConnectionPool::new(
