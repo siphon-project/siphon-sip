@@ -55,7 +55,12 @@ fn answers(service: &Service, status: StatusCode, body: Value) {
 }
 
 fn client(address: SocketAddr) -> AuthClient {
-    AuthClient::new(format!("http://{address}/auth"), Duration::from_millis(500)).unwrap()
+    AuthClient::new(
+        format!("http://{address}/auth"),
+        Duration::from_millis(500),
+        None,
+    )
+    .unwrap()
 }
 
 fn request() -> AuthRequest<'static> {
@@ -215,4 +220,129 @@ async fn a_service_that_cannot_be_reached_is_a_503() {
         .unwrap();
     let refused = client(address).verify(&request()).await.unwrap_err();
     assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+/// Each post's `Authorization` header and body, as a recording service saw it.
+type Seen = Arc<Mutex<Vec<(Option<String>, Value)>>>;
+
+/// A service answering `answer` to every post, recording each one's
+/// `Authorization` header and body.
+async fn recording(status: StatusCode, answer: &'static str) -> (Seen, SocketAddr) {
+    let seen: Seen = Arc::default();
+    let record = seen.clone();
+    let app = Router::new().route(
+        "/auth",
+        post(
+            move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
+                let record = record.clone();
+                async move {
+                    let bearer = headers
+                        .get("authorization")
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned);
+                    record.lock().unwrap().push((bearer, body));
+                    (status, answer)
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (seen, address)
+}
+
+fn recheck_request() -> RecheckRequest<'static> {
+    RecheckRequest {
+        listener: "apps",
+        identity: "h:aaaa",
+        recheck: true,
+        received_at: 1_764_600_000_100,
+    }
+}
+
+#[tokio::test]
+async fn a_recheck_posts_the_identity_without_a_signature() {
+    let (seen, address) = recording(StatusCode::OK, r#"{"ok": true}"#).await;
+    assert_eq!(
+        client(address).recheck(&recheck_request()).await,
+        Recheck::Allowed
+    );
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen[0].1,
+        json!({"listener": "apps", "identity": "h:aaaa", "recheck": true, "received_at": 1_764_600_000_100_u64})
+    );
+}
+
+#[tokio::test]
+async fn a_refused_recheck_carries_the_services_reason_and_close() {
+    let (_, address) = recording(
+        StatusCode::OK,
+        r#"{"ok": false, "status": "suspended", "close": true}"#,
+    )
+    .await;
+    assert_eq!(
+        client(address).recheck(&recheck_request()).await,
+        Recheck::Refused {
+            reason: "suspended".to_owned(),
+            close: true
+        }
+    );
+    let (_, address) = recording(StatusCode::OK, r#"{"ok": false}"#).await;
+    assert_eq!(
+        client(address).recheck(&recheck_request()).await,
+        Recheck::Refused {
+            reason: "not-allowed".to_owned(),
+            close: false
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_recheck_fails_closed_and_keeps_the_channel() {
+    let unavailable = Recheck::Refused {
+        reason: "auth-unavailable".to_owned(),
+        close: false,
+    };
+    for (status, answer) in [
+        (StatusCode::INTERNAL_SERVER_ERROR, r#"{"ok": true}"#),
+        (StatusCode::FORBIDDEN, r#"{"ok": true}"#),
+        (StatusCode::OK, "not json"),
+    ] {
+        let (_, address) = recording(status, answer).await;
+        assert_eq!(
+            client(address).recheck(&recheck_request()).await,
+            unavailable,
+            "{status} {answer}"
+        );
+    }
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = closed.local_addr().unwrap();
+    drop(closed);
+    assert_eq!(
+        client(address).recheck(&recheck_request()).await,
+        unavailable
+    );
+}
+
+#[tokio::test]
+async fn the_bearer_goes_on_both_the_verify_and_the_recheck() {
+    let (seen, address) = recording(StatusCode::OK, r#"{"ok": true, "identity": "h:aaaa"}"#).await;
+    let bearer = http::HeaderValue::from_static("Bearer s3cr3t-token");
+    let client = AuthClient::new(
+        format!("http://{address}/auth"),
+        Duration::from_millis(500),
+        Some(bearer),
+    )
+    .unwrap();
+    client.verify(&request()).await.unwrap();
+    client.recheck(&recheck_request()).await;
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    for (header, _) in seen.iter() {
+        assert_eq!(header.as_deref(), Some("Bearer s3cr3t-token"));
+    }
 }

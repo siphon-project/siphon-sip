@@ -82,6 +82,35 @@ pub struct AppClientAuthConfig {
     /// How long to wait for an answer before refusing with 503. Default: 5000.
     #[serde(default = "default_auth_timeout_ms")]
     pub timeout_ms: u64,
+    /// A file holding a token siphon sends as `Authorization: Bearer` on every
+    /// call to `url`, so the service can tell siphon from anyone else that
+    /// reaches it (a recheck carries no signature of its own). Needs an
+    /// `https://` URL, or `http://` to a loopback host.
+    #[serde(default)]
+    pub bearer_token_file: Option<String>,
+}
+
+impl AppClientAuthConfig {
+    /// The bearer header from `bearer_token_file`, if one is set.
+    pub fn bearer(&self, listener: &str) -> Result<Option<http::HeaderValue>, String> {
+        let Some(path) = self
+            .bearer_token_file
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+        else {
+            return Ok(None);
+        };
+        crate::sbi::bearer::require_secure_endpoint(
+            &format!("app_clients[{listener}].auth.url"),
+            self.url.trim(),
+        )?;
+        crate::sbi::bearer::read_bearer_token(
+            path,
+            &format!("app_clients[{listener}].auth.bearer_token_file"),
+        )
+        .map(Some)
+    }
 }
 
 fn default_max_age_ms() -> u64 {
@@ -178,6 +207,7 @@ pub fn validate_app_clients(listeners: &[AppClientConfig]) -> Result<(), String>
                 "app_clients[{name}].auth.timeout_ms is 0, which would refuse every request"
             ));
         }
+        listener.auth.bearer(name)?;
         if listener.max_age_ms == 0 {
             return Err(format!(
                 "app_clients[{name}].max_age_ms is 0, which would refuse every request"
@@ -377,5 +407,45 @@ mod tests {
             listeners[0].idle_timeout_ms = kept;
             assert_eq!(validate_app_clients(&listeners), Ok(()), "{kept}");
         }
+    }
+
+    #[test]
+    fn the_auth_service_gets_a_bearer_only_from_a_file_with_a_token_over_a_safe_url() {
+        let listener = &parse(ONE)[0];
+        assert_eq!(listener.auth.bearer_token_file, None);
+        assert_eq!(listener.auth.bearer("apps"), Ok(None));
+
+        let directory = tempfile::tempdir().expect("tempdir");
+        let token = directory.path().join("auth.token");
+        std::fs::write(&token, "s3cr3t-token\n").expect("write");
+        let path = token.to_string_lossy().into_owned();
+
+        let mut listeners = parse(ONE);
+        listeners[0].auth.bearer_token_file = Some(path.clone());
+        let header = listeners[0]
+            .auth
+            .bearer("apps")
+            .expect("loaded")
+            .expect("set");
+        assert_eq!(header, "Bearer s3cr3t-token");
+        assert!(header.is_sensitive());
+        assert_eq!(validate_app_clients(&listeners), Ok(()));
+
+        listeners[0].auth.bearer_token_file = Some("  ".to_owned());
+        assert_eq!(listeners[0].auth.bearer("apps"), Ok(None), "blank is unset");
+
+        assert!(refusal(|listener| {
+            listener.auth.bearer_token_file = Some("/nonexistent/auth.token".into())
+        })
+        .contains("app_clients[apps].auth.bearer_token_file"));
+        assert!(refusal(|listener| {
+            listener.auth.bearer_token_file = Some(path.clone());
+            listener.auth.url = "http://auth.example.invalid/verify".into();
+        })
+        .contains("requires HTTPS"));
+        let mut loopback = parse(ONE);
+        loopback[0].auth.bearer_token_file = Some(path);
+        loopback[0].auth.url = "http://127.0.0.1:8080/verify".into();
+        assert_eq!(validate_app_clients(&loopback), Ok(()));
     }
 }

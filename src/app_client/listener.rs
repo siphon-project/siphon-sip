@@ -79,7 +79,11 @@ impl AppListener {
                 sent_by: context.local_addr.to_string(),
             },
             idle_timeout: config.idle_timeout(),
-            auth: AuthClient::new(config.auth.url.trim().to_owned(), config.auth_timeout())?,
+            auth: AuthClient::new(
+                config.auth.url.trim().to_owned(),
+                config.auth_timeout(),
+                config.auth.bearer(&config.name)?,
+            )?,
             guard: ReplayGuard::new(config.window()),
             attempts: DashMap::new(),
             context,

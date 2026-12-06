@@ -21,6 +21,23 @@
 //! refused too, so one identity's key can never speak for another. A service
 //! that cannot be reached, or does not answer within `timeout`, is a 503: the
 //! request is refused, and the client may retry, rather than let through.
+//!
+//! A recheck asks whether an identity verified earlier may still call. It
+//! carries no signature: the app's next call rides the data channel its
+//! signed offer set up, so the channel is the proof of who it is, and the
+//! service answers from its own state.
+//!
+//! ```text
+//! POST <auth.url>
+//! {"listener": "<name>", "identity": "<identity>", "recheck": true, "received_at": <ms>}
+//!
+//! 200 {"ok": true}
+//! 200 {"ok": false, "status": "<reason the app is told>", "close": <bool>}
+//! ```
+//!
+//! Anything but a 200 with `ok: true` refuses the call; `close: true` ends the
+//! app's channel as well. A service that cannot be reached refuses with
+//! `auth-unavailable` and leaves the channel up.
 
 use std::time::Duration;
 
@@ -45,7 +62,34 @@ struct AuthAnswer {
     identity: Option<String>,
     #[serde(default)]
     status: Option<String>,
+    #[serde(default)]
+    close: bool,
 }
+
+/// What siphon posts to recheck an identity it verified earlier.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RecheckRequest<'a> {
+    pub listener: &'a str,
+    pub identity: &'a str,
+    /// Always `true`: tells the service there is no signature to check.
+    pub recheck: bool,
+    pub received_at: u64,
+}
+
+/// The service's answer to a recheck.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Recheck {
+    /// The identity may still call.
+    Allowed,
+    /// It may not: `reason` is what the app is told, and `close` whether its
+    /// channel ends too.
+    Refused { reason: String, close: bool },
+}
+
+/// The reason a refused recheck gives when the service named none.
+const NOT_ALLOWED: &str = "not-allowed";
+/// The reason when the service could not be asked.
+const AUTH_UNAVAILABLE: &str = "auth-unavailable";
 
 /// Why a request was not authenticated.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -90,10 +134,20 @@ pub struct AuthClient {
 }
 
 impl AuthClient {
-    /// A client posting to `url`, giving up after `timeout`.
-    pub fn new(url: String, timeout: Duration) -> Result<Self, String> {
-        let http = reqwest::Client::builder()
-            .timeout(timeout)
+    /// A client posting to `url`, giving up after `timeout`, sending `bearer`
+    /// as its `Authorization` on every call when set.
+    pub fn new(
+        url: String,
+        timeout: Duration,
+        bearer: Option<http::HeaderValue>,
+    ) -> Result<Self, String> {
+        let mut builder = reqwest::Client::builder().timeout(timeout);
+        if let Some(bearer) = bearer {
+            let mut headers = reqwest::header::HeaderMap::new();
+            headers.insert(reqwest::header::AUTHORIZATION, bearer);
+            builder = builder.default_headers(headers);
+        }
+        let http = builder
             .build()
             .map_err(|error| format!("auth client: {error}"))?;
         Ok(AuthClient { http, url })
@@ -141,6 +195,37 @@ impl AuthClient {
             });
         }
         Ok(signer)
+    }
+
+    /// Ask the service whether `request.identity` may still call.
+    pub async fn recheck(&self, request: &RecheckRequest<'_>) -> Recheck {
+        let unavailable = || Recheck::Refused {
+            reason: AUTH_UNAVAILABLE.to_owned(),
+            close: false,
+        };
+        let Ok(response) = self.http.post(&self.url).json(request).send().await else {
+            return unavailable();
+        };
+        if response.status() != reqwest::StatusCode::OK {
+            return unavailable();
+        }
+        let Ok(body) = response.bytes().await else {
+            return unavailable();
+        };
+        let Ok(answer) = serde_json::from_slice::<AuthAnswer>(&body) else {
+            return unavailable();
+        };
+        if answer.ok {
+            return Recheck::Allowed;
+        }
+        Recheck::Refused {
+            reason: answer
+                .status
+                .map(|status| status.trim().to_owned())
+                .filter(|status| !status.is_empty())
+                .unwrap_or_else(|| NOT_ALLOWED.to_owned()),
+            close: answer.close,
+        }
     }
 }
 

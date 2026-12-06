@@ -7,7 +7,7 @@
 //! Uses `reqwest` for HTTP transport. Full NRF discovery and OAuth2
 //! token management are planned for future implementation.
 
-mod bearer;
+pub(crate) mod bearer;
 #[cfg(test)]
 mod bearer_tests;
 pub mod nbsf;
