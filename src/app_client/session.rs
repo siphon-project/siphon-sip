@@ -23,13 +23,11 @@ use std::time::Duration;
 use serde_json::Value;
 use tracing::{debug, warn};
 
+use super::auth::{Recheck, NOT_ALLOWED};
 use super::channel::{self, AckFor, Inbound, Parties};
 use super::ua::{Action, AppCall, EndCause, Endpoint};
 use crate::rtpengine::siphon_rtp::AppAssociation;
 use crate::sip::message::{Method, SipMessage};
-
-/// The `reason` a ring the session will not place is refused with.
-const NOT_ALLOWED: &str = "not-allowed";
 
 /// Who the session is between and what it holds.
 #[derive(Debug, Clone)]
@@ -50,6 +48,9 @@ pub struct Setup {
     pub idle_timeout: Duration,
     /// How long to wait for the phone call's release after the call ends.
     pub release_grace: Duration,
+    /// How long the session lives at most; a call still up then finishes
+    /// first.
+    pub max_session: Duration,
 }
 
 /// What happened, for the session to act on.
@@ -79,6 +80,12 @@ pub enum Input {
         /// The epoch the timer was set for.
         epoch: u64,
     },
+    /// The auth service's answer to an [`Effect::Recheck`].
+    Rechecked(Recheck),
+    /// The [`Effect::SessionAfter`] ran out: the session has lived its time.
+    SessionExpired,
+    /// The operator revoked the app's identity: end everything now.
+    Revoked,
 }
 
 /// What the driver must do for the session.
@@ -121,6 +128,17 @@ pub enum Effect {
         /// How long to wait.
         timeout: Duration,
     },
+    /// Feed back [`Input::SessionExpired`] after `timeout`.
+    SessionAfter {
+        /// How long the session may live.
+        timeout: Duration,
+    },
+    /// Ask the auth service whether `identity` may still call, and feed the
+    /// answer back as [`Input::Rechecked`].
+    Recheck {
+        /// The app's identity.
+        identity: String,
+    },
     /// The session is over: delete the data call and forget the session.
     Close,
 }
@@ -134,6 +152,14 @@ enum Phase {
         /// The phone call's binding has gone.
         released: bool,
     },
+    /// A ring on a channel that has carried a call, waiting for the auth
+    /// service to allow it.
+    Rechecking {
+        /// The ring's offer.
+        sdp: String,
+        /// The app's id for the call it rang.
+        call_id: Option<Value>,
+    },
     /// The data call is being re-offered.
     Reoffering,
     /// Nothing more to do.
@@ -144,12 +170,14 @@ enum Phase {
 pub struct Session {
     setup: Setup,
     phase: Phase,
-    /// The app has placed its call on this channel.
+    /// The app has placed a call on this channel: its next is rechecked.
     placed: bool,
     /// The app's inactive re-offer, waiting for the phone call to go.
     pending_reoffer: Option<String>,
-    /// The channel closed: close once the call is over.
+    /// Close once the call is over.
     closing: bool,
+    /// The channel closed: nothing more can reach the app.
+    app_gone: bool,
     idle_epoch: u64,
     /// The app's id for its call, echoed on every message about it.
     app_call_id: Option<Value>,
@@ -164,11 +192,15 @@ impl Session {
             placed: false,
             pending_reoffer: None,
             closing: false,
+            app_gone: false,
             idle_epoch: 0,
             app_call_id: None,
         };
         let idle = session.enter_idle();
-        (session, vec![idle])
+        let lifetime = Effect::SessionAfter {
+            timeout: session.setup.max_session,
+        };
+        (session, vec![idle, lifetime])
     }
 
     /// Whether the session is over.
@@ -195,6 +227,15 @@ impl Session {
                     Vec::new()
                 }
             }
+            Input::Rechecked(answer) => self.on_rechecked(answer),
+            Input::SessionExpired => self.on_session_expired(),
+            Input::Revoked => {
+                debug!(
+                    data_call_id = %self.setup.data_call_id,
+                    "app session: the identity was revoked; closing"
+                );
+                self.on_channel_closed()
+            }
         }
     }
 
@@ -211,7 +252,8 @@ impl Session {
                     self.pending_reoffer = Some(sdp);
                     Vec::new()
                 }
-                Phase::Idle => self.reoffer(sdp),
+                // The app gave up on the ring the service is still asked about.
+                Phase::Idle | Phase::Rechecking { .. } => self.reoffer(sdp),
                 Phase::Closed => Vec::new(),
             },
             Inbound::End { .. } => match &mut self.phase {
@@ -219,6 +261,7 @@ impl Session {
                     let actions = call.hang_up();
                     self.on_actions(actions)
                 }
+                Phase::Rechecking { .. } => vec![self.enter_idle()],
                 _ => Vec::new(),
             },
             Inbound::Dtmf { .. } | Inbound::Transfer { .. } => {
@@ -249,9 +292,64 @@ impl Session {
     }
 
     fn on_ring(&mut self, sdp: &str, call_id: Option<Value>) -> Vec<Effect> {
-        if self.placed || !matches!(self.phase, Phase::Idle) {
+        if !matches!(self.phase, Phase::Idle) {
             return refuse(call_id.as_ref(), NOT_ALLOWED);
         }
+        if !self.placed {
+            // The signed offer this channel came from vouches for this ring.
+            return self.place(sdp, call_id);
+        }
+        self.phase = Phase::Rechecking {
+            sdp: sdp.to_owned(),
+            call_id,
+        };
+        vec![Effect::Recheck {
+            identity: self.setup.identity.clone(),
+        }]
+    }
+
+    fn on_rechecked(&mut self, answer: Recheck) -> Vec<Effect> {
+        let Phase::Rechecking { sdp, call_id } = std::mem::replace(&mut self.phase, Phase::Idle)
+        else {
+            return Vec::new();
+        };
+        match answer {
+            Recheck::Allowed => self.place(&sdp, call_id),
+            Recheck::Refused { reason, close } => {
+                debug!(
+                    data_call_id = %self.setup.data_call_id,
+                    %reason, close, "app session: the auth service refused the call"
+                );
+                let mut effects = refuse(call_id.as_ref(), &reason);
+                if close {
+                    effects.extend(self.close());
+                } else {
+                    effects.push(self.enter_idle());
+                }
+                effects
+            }
+        }
+    }
+
+    /// The session has lived its time: close now, or once the call is over.
+    fn on_session_expired(&mut self) -> Vec<Effect> {
+        debug!(
+            data_call_id = %self.setup.data_call_id,
+            "app session: the session reached its maximum age"
+        );
+        match self.phase {
+            Phase::InCall { .. } => {
+                self.closing = true;
+                self.pending_reoffer = None;
+                Vec::new()
+            }
+            Phase::Idle | Phase::Rechecking { .. } | Phase::Reoffering => self.close(),
+            Phase::Closed => Vec::new(),
+        }
+    }
+
+    /// Place the app's call: bind it, ack the ring and send the INVITE.
+    fn place(&mut self, sdp: &str, call_id: Option<Value>) -> Vec<Effect> {
         self.placed = true;
         let placed = AppCall::place(
             self.setup.endpoint.clone(),
@@ -329,7 +427,7 @@ impl Session {
                 }
                 Action::Ended { cause, tell_app } => {
                     ended = true;
-                    if tell_app && !self.closing {
+                    if tell_app && !self.app_gone {
                         effects.extend(refuse(self.app_call_id.as_ref(), cause.reason()));
                     }
                 }
@@ -417,6 +515,7 @@ impl Session {
 
     fn on_channel_closed(&mut self) -> Vec<Effect> {
         self.closing = true;
+        self.app_gone = true;
         self.pending_reoffer = None;
         match &mut self.phase {
             Phase::InCall { call, .. } if !call.is_ended() => {
@@ -424,7 +523,7 @@ impl Session {
                 self.on_actions(actions)
             }
             Phase::InCall { .. } => Vec::new(),
-            Phase::Idle | Phase::Reoffering => self.close(),
+            Phase::Idle | Phase::Rechecking { .. } | Phase::Reoffering => self.close(),
             Phase::Closed => Vec::new(),
         }
     }

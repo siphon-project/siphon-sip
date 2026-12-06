@@ -61,34 +61,28 @@ pub struct AppListener {
     name: String,
     endpoint: Endpoint,
     idle_timeout: Duration,
-    auth: AuthClient,
+    max_session: Duration,
     guard: ReplayGuard,
     /// Attempts by (`sessionId`, attempt id).
     attempts: DashMap<(String, String), Attempt>,
     context: Context,
-    clock: fn() -> u64,
 }
 
 impl AppListener {
     /// The listener for `config`, its sessions run with `context`.
-    pub fn new(config: &AppClientConfig, context: Context) -> Result<Self, String> {
-        Ok(AppListener {
+    pub fn new(config: &AppClientConfig, context: Context) -> Self {
+        AppListener {
             name: config.name.clone(),
             endpoint: Endpoint {
                 domain: config.domain.trim().to_owned(),
                 sent_by: context.local_addr.to_string(),
             },
             idle_timeout: config.idle_timeout(),
-            auth: AuthClient::new(
-                config.auth.url.trim().to_owned(),
-                config.auth_timeout(),
-                config.auth.bearer(&config.name)?,
-            )?,
+            max_session: config.max_session(),
             guard: ReplayGuard::new(config.window()),
             attempts: DashMap::new(),
             context,
-            clock: now_ms,
-        })
+        }
     }
 
     /// How many attempts are remembered.
@@ -99,14 +93,15 @@ impl AppListener {
     /// Forget used ids that have left the window, and attempts whose
     /// session has ended.
     pub fn sweep(&self) {
-        self.guard.sweep((self.clock)());
+        self.guard.sweep((self.context.clock)());
         let connections = &self.context.connections;
         self.attempts
             .retain(|_, attempt| connections.contains(attempt.connection_id));
     }
 }
 
-fn now_ms() -> u64 {
+/// The wall clock, in ms since the epoch.
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
@@ -213,7 +208,7 @@ async fn offer(listener: &AppListener, request: NotifyRequest) -> Response {
             "an offer needs from, to, sdp, x-sign and x-data",
         );
     };
-    let received_at = (listener.clock)();
+    let received_at = (listener.context.clock)();
     let signed = match parse_x_data(x_data) {
         Ok(signed) => signed,
         Err(error) => return refuse(StatusCode::FORBIDDEN, error),
@@ -222,6 +217,7 @@ async fn offer(listener: &AppListener, request: NotifyRequest) -> Response {
         return refuse(StatusCode::FORBIDDEN, error);
     }
     let verified = listener
+        .context
         .auth
         .verify(&AuthRequest {
             listener: &listener.name,
@@ -238,7 +234,7 @@ async fn offer(listener: &AppListener, request: NotifyRequest) -> Response {
     }
     // Recorded only now, once the signature is verified, so a forged request
     // cannot burn an id the real app is about to use.
-    if let Err(error) = listener.guard.accept(&signed, (listener.clock)()) {
+    if let Err(error) = listener.guard.accept(&signed, (listener.context.clock)()) {
         return refuse(StatusCode::FORBIDDEN, error);
     }
 
@@ -277,6 +273,7 @@ async fn offer(listener: &AppListener, request: NotifyRequest) -> Response {
             data_from_tag: data_from_tag.clone(),
             idle_timeout: listener.idle_timeout,
             release_grace: RELEASE_GRACE,
+            max_session: listener.max_session,
         },
         Connection {
             connection_id,
@@ -552,13 +549,26 @@ pub fn start_all(
         return None;
     };
     let (lane, lane_rx) = flume::unbounded();
-    let connections = Arc::new(super::driver::AppConnections::default());
+    let connections = super::connections_or_init();
     driver::spawn_distributor(lane_rx, connections.clone());
     for config in configs {
         let address = match config.listen_address() {
             Ok(address) => address,
             Err(error) => {
                 tracing::error!(%error, "app client listener not started");
+                continue;
+            }
+        };
+        let auth = match config.auth.bearer(&config.name).and_then(|bearer| {
+            AuthClient::new(
+                config.auth.url.trim().to_owned(),
+                config.auth_timeout(),
+                bearer,
+            )
+        }) {
+            Ok(auth) => auth,
+            Err(error) => {
+                tracing::error!(listener = %config.name, %error, "app client listener not started");
                 continue;
             }
         };
@@ -569,14 +579,11 @@ pub fn start_all(
             channels: super::channels::channels(),
             local_addr: address,
             data_flags: NgFlags::default(),
+            auth,
+            listener: Arc::from(config.name.as_str()),
+            clock: now_ms,
         };
-        let listener = match AppListener::new(config, context) {
-            Ok(listener) => Arc::new(listener),
-            Err(error) => {
-                tracing::error!(listener = %config.name, %error, "app client listener not started");
-                continue;
-            }
-        };
+        let listener = Arc::new(AppListener::new(config, context));
         let tls = config.tls.clone();
         tokio::spawn(async move { serve(listener, address, tls.as_ref()).await });
     }

@@ -86,8 +86,9 @@ pub enum Recheck {
     Refused { reason: String, close: bool },
 }
 
-/// The reason a refused recheck gives when the service named none.
-const NOT_ALLOWED: &str = "not-allowed";
+/// The reason a call is refused with when the service named none, or the
+/// session will not place it.
+pub const NOT_ALLOWED: &str = "not-allowed";
 /// The reason when the service could not be asked.
 const AUTH_UNAVAILABLE: &str = "auth-unavailable";
 

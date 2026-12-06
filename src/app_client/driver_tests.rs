@@ -54,7 +54,62 @@ fn setup() -> Setup {
         data_from_tag: "dtag-1".to_owned(),
         idle_timeout: Duration::from_secs(300),
         release_grace: Duration::from_secs(5),
+        max_session: Duration::from_secs(43_200),
     }
+}
+
+/// The test clock, in ms since the epoch.
+fn fixed_clock() -> u64 {
+    1_764_600_000_000
+}
+
+/// A session context whose auth service is at `auth_url`.
+fn context(
+    backend: Arc<MediaBackend>,
+    inbound: flume::Sender<InboundMessage>,
+    connections: Arc<AppConnections>,
+    channels: &'static AppChannels,
+    auth_url: String,
+) -> Context {
+    Context {
+        backend,
+        inbound,
+        connections,
+        channels,
+        local_addr: "192.0.2.1:9443".parse().expect("address"),
+        data_flags: NgFlags::default(),
+        auth: AuthClient::new(auth_url, Duration::from_secs(1), None).expect("client"),
+        listener: Arc::from("apps"),
+        clock: fixed_clock,
+    }
+}
+
+/// An auth URL nothing listens on: a session that never rechecks.
+const NO_AUTH: &str = "http://127.0.0.1:9/auth";
+
+/// An auth service answering every recheck with `answer`, recording each.
+async fn auth_service(answer: Value) -> (String, Arc<std::sync::Mutex<Vec<Value>>>) {
+    let posted: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
+    let record = posted.clone();
+    let service = axum::Router::new().route(
+        "/auth",
+        axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+            let record = record.clone();
+            let answer = answer.clone();
+            async move {
+                record.lock().expect("lock").push(body);
+                axum::Json(answer)
+            }
+        }),
+    );
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let address = socket.local_addr().expect("address");
+    tokio::spawn(async move {
+        axum::serve(socket, service).await.expect("serve");
+    });
+    (format!("http://{address}/auth"), posted)
 }
 
 struct Rig {
@@ -66,26 +121,29 @@ struct Rig {
 }
 
 async fn rig() -> Rig {
+    rig_with(setup(), NO_AUTH.to_owned()).await
+}
+
+async fn rig_with(setup: Setup, auth_url: String) -> Rig {
     let engine = NativeTestEngine::start().await;
-    engine.admit("data-1");
+    engine.admit(&setup.data_call_id);
     let backend = engine.backend();
     let channels: &'static AppChannels = Box::leak(Box::default());
     let connections = Arc::new(AppConnections::default());
     let (inbound_tx, inbound) = flume::unbounded();
     start(
-        setup(),
+        setup,
         Connection {
             connection_id: CONNECTION,
             remote_addr: "192.0.2.200:1".parse().expect("address"),
         },
-        Context {
-            backend: backend.clone(),
-            inbound: inbound_tx,
-            connections: connections.clone(),
+        context(
+            backend.clone(),
+            inbound_tx,
+            connections.clone(),
             channels,
-            local_addr: "192.0.2.1:9443".parse().expect("address"),
-            data_flags: NgFlags::default(),
-        },
+            auth_url,
+        ),
     );
     Rig {
         engine,
@@ -336,14 +394,13 @@ async fn an_idle_channel_is_closed_once_the_timeout_passes() {
             connection_id: CONNECTION,
             remote_addr: "192.0.2.200:1".parse().expect("address"),
         },
-        Context {
-            backend: engine.backend(),
-            inbound: inbound_tx,
-            connections: connections.clone(),
+        context(
+            engine.backend(),
+            inbound_tx,
+            connections.clone(),
             channels,
-            local_addr: "192.0.2.1:9443".parse().expect("address"),
-            data_flags: NgFlags::default(),
-        },
+            NO_AUTH.to_owned(),
+        ),
     );
     until("the idle data call is deleted", || !engine.holds("data-1")).await;
     until("the session is forgotten", || {
@@ -369,14 +426,13 @@ async fn many_sessions_leave_nothing_behind() {
                 connection_id: ConnectionId(10_000 + index),
                 remote_addr: "192.0.2.200:1".parse().expect("address"),
             },
-            Context {
-                backend: backend.clone(),
-                inbound: inbound_tx.clone(),
-                connections: connections.clone(),
+            context(
+                backend.clone(),
+                inbound_tx.clone(),
+                connections.clone(),
                 channels,
-                local_addr: "192.0.2.1:9443".parse().expect("address"),
-                data_flags: NgFlags::default(),
-            },
+                NO_AUTH.to_owned(),
+            ),
         );
     }
     assert_eq!(connections.len(), 50);
@@ -394,4 +450,129 @@ async fn many_sessions_leave_nothing_behind() {
     })
     .await;
     until("every data call is deleted", || engine.held_count() == 0).await;
+}
+
+/// Ring, answer and hang up the app's first call, the phone call released
+/// and the app's audio renegotiated away, as the app does after a call.
+async fn first_call_done(rig: &Rig) {
+    rig.channels.deliver(event(DataChannelEventKind::Open {
+        protocol: String::new(),
+    }));
+    app_says(
+        rig,
+        json!({"msgType": "signaling", "payload": {"type": "offer", "sdp": RING_SDP, "callId": 41}}),
+    );
+    let invite = to_siphon(rig).await;
+    let phone_call_id = invite.headers.get("Call-ID").cloned().expect("call-id");
+    from_siphon(rig, success(&invite), Vec::new());
+    assert_eq!(to_siphon(rig).await.method(), Some(&Method::Ack));
+    from_siphon(rig, bye_from_siphon(&invite), Vec::new());
+    assert_eq!(to_siphon(rig).await.status_code(), Some(200));
+    told_app(rig, 5).await;
+    rig.engine.admit(&phone_call_id);
+    rig.backend
+        .delete(&phone_call_id, "b2b-1")
+        .await
+        .expect("deleted");
+    app_says(
+        rig,
+        json!({"msgType": "signaling", "action": "end-call", "payload": {"type": "offer", "sdp": INACTIVE_SDP}}),
+    );
+    assert_eq!(told_app(rig, 6).await[5]["payload"]["type"], "answer");
+}
+
+#[tokio::test]
+async fn a_second_call_on_the_channel_is_placed_once_the_auth_service_allows_it() {
+    let (auth_url, posted) = auth_service(json!({"ok": true})).await;
+    let rig = rig_with(setup(), auth_url).await;
+    first_call_done(&rig).await;
+    app_says(
+        &rig,
+        json!({"msgType": "signaling", "payload": {"type": "offer", "sdp": RING_SDP, "callId": 42}}),
+    );
+    let invite = to_siphon(&rig).await;
+    assert_eq!(invite.method(), Some(&Method::Invite));
+    assert_eq!(
+        posted.lock().expect("lock").clone(),
+        vec![json!({
+            "listener": "apps",
+            "identity": "h:aaaa",
+            "recheck": true,
+            "received_at": fixed_clock(),
+        })]
+    );
+    assert_eq!(told_app(&rig, 7).await[6]["ackFor"], "ring");
+}
+
+#[tokio::test]
+async fn a_second_call_the_auth_service_refuses_with_close_ends_the_channel() {
+    let (auth_url, _) =
+        auth_service(json!({"ok": false, "status": "suspended", "close": true})).await;
+    let rig = rig_with(setup(), auth_url).await;
+    first_call_done(&rig).await;
+    app_says(
+        &rig,
+        json!({"msgType": "signaling", "payload": {"type": "offer", "sdp": RING_SDP, "callId": 42}}),
+    );
+    let told = told_app(&rig, 8).await;
+    assert_eq!(told[6]["reason"], "suspended");
+    assert_eq!(told[7]["action"], "end-call");
+    until("the data call is deleted", || !rig.engine.holds("data-1")).await;
+    until("the session is forgotten", || rig.connections.is_empty()).await;
+    assert!(rig.inbound.is_empty(), "no INVITE went");
+}
+
+#[tokio::test]
+async fn revoking_an_identity_ends_its_sessions_and_no_other() {
+    let engine = NativeTestEngine::start().await;
+    let backend = engine.backend();
+    let channels: &'static AppChannels = Box::leak(Box::default());
+    let connections = Arc::new(AppConnections::default());
+    let (inbound_tx, _inbound) = flume::unbounded();
+    for (index, identity) in ["h:aaaa", "h:aaaa", "h:bbbb"].into_iter().enumerate() {
+        let mut setup = setup();
+        setup.identity = identity.to_owned();
+        setup.data_call_id = format!("data-{index}");
+        engine.admit(&setup.data_call_id);
+        start(
+            setup,
+            Connection {
+                connection_id: ConnectionId(20_000 + index as u64),
+                remote_addr: "192.0.2.200:1".parse().expect("address"),
+            },
+            context(
+                backend.clone(),
+                inbound_tx.clone(),
+                connections.clone(),
+                channels,
+                NO_AUTH.to_owned(),
+            ),
+        );
+    }
+    assert_eq!(connections.revoke("h:aaaa"), 2);
+    until("the revoked data calls are deleted", || {
+        !engine.holds("data-0") && !engine.holds("data-1")
+    })
+    .await;
+    until("the revoked sessions are forgotten", || {
+        connections.len() == 1
+    })
+    .await;
+    assert!(engine.holds("data-2"), "another identity's session stays");
+    assert_eq!(connections.revoke("h:cccc"), 0);
+}
+
+#[tokio::test]
+async fn a_session_is_closed_at_its_maximum_age_however_busy() {
+    let mut setup = setup();
+    setup.max_session = Duration::from_millis(50);
+    let rig = rig_with(setup, NO_AUTH.to_owned()).await;
+    until("the aged data call is deleted", || {
+        !rig.engine.holds("data-1")
+    })
+    .await;
+    until("the session is forgotten", || {
+        rig.connections.is_empty() && rig.channels.is_empty()
+    })
+    .await;
 }

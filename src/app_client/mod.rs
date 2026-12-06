@@ -17,6 +17,22 @@ pub mod listener;
 pub mod session;
 pub mod ua;
 
+use std::sync::{Arc, OnceLock};
+
+use driver::AppConnections;
+
+/// Every listener's live sessions, once a listener has started.
+static CONNECTIONS: OnceLock<Arc<AppConnections>> = OnceLock::new();
+
+/// The live app sessions, `None` when no app-client listener runs.
+pub fn connections() -> Option<&'static Arc<AppConnections>> {
+    CONNECTIONS.get()
+}
+
+fn connections_or_init() -> Arc<AppConnections> {
+    CONNECTIONS.get_or_init(Arc::default).clone()
+}
+
 /// Start the configured app-client listeners; the app lane for the outbound
 /// router (see [`listener::start_all`]).
 pub fn start(

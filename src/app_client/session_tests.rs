@@ -37,6 +37,7 @@ const ANSWER_SDP: &str = concat!(
 
 const IDLE: Duration = Duration::from_secs(300);
 const GRACE: Duration = Duration::from_secs(5);
+const LIFETIME: Duration = Duration::from_secs(43_200);
 
 fn setup() -> Setup {
     Setup {
@@ -51,6 +52,7 @@ fn setup() -> Setup {
         data_from_tag: "dtag-1".to_owned(),
         idle_timeout: IDLE,
         release_grace: GRACE,
+        max_session: LIFETIME,
     }
 }
 
@@ -58,7 +60,8 @@ fn started() -> Session {
     let (session, effects) = Session::new(setup());
     assert!(matches!(
         effects.as_slice(),
-        [Effect::IdleAfter { epoch: 1, timeout }] if *timeout == IDLE
+        [Effect::IdleAfter { epoch: 1, timeout: idle }, Effect::SessionAfter { timeout: lifetime }]
+            if *idle == IDLE && *lifetime == LIFETIME
     ));
     session
 }
@@ -398,15 +401,164 @@ fn refused_not_allowed(effects: &[Effect], call_id: Value) {
         .any(|effect| matches!(effect, Effect::Bind { .. })));
 }
 
-#[test]
-fn a_ring_on_a_channel_whose_call_ended_is_refused_on_the_channel() {
+/// A session whose first call is over and released, idle again.
+fn after_a_call() -> (Session, SipMessage) {
     let (mut session, invite) = answered();
     session.handle(Input::Sip(bye_from_siphon(&invite)));
     session.handle(Input::Released {
         phone_call_id: phone_call_id(&invite),
     });
+    (session, invite)
+}
+
+fn rechecking() -> Session {
+    let (mut session, _) = after_a_call();
     let effects = session.handle(ring(json!(42)));
-    refused_not_allowed(&effects, json!(42));
+    assert!(
+        matches!(effects.as_slice(), [Effect::Recheck { identity }] if identity == "h:aaaa"),
+        "{effects:?}"
+    );
+    session
+}
+
+fn refused(reason: &str, close: bool) -> Input {
+    Input::Rechecked(Recheck::Refused {
+        reason: reason.to_owned(),
+        close,
+    })
+}
+
+#[test]
+fn a_ring_on_a_channel_that_carried_a_call_is_rechecked_before_it_is_placed() {
+    let mut session = rechecking();
+    let effects = session.handle(Input::Rechecked(Recheck::Allowed));
+    let invite = to_siphon(&effects).remove(0);
+    assert_eq!(method(&invite), Some(Method::Invite));
+    assert!(effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::Bind { .. })));
+    assert_eq!(
+        to_app(&effects),
+        vec![json!({"msgType": "call", "action": "ack", "ackFor": "ring", "callId": 42})]
+    );
+    let effects = session.handle(Input::Sip(success(&invite)));
+    assert_eq!(to_app(&effects)[0]["callId"], 42, "the new call's id");
+}
+
+#[test]
+fn a_refused_recheck_tells_the_app_the_services_reason_and_keeps_the_channel() {
+    let mut session = rechecking();
+    let effects = session.handle(refused("suspended", false));
+    assert_eq!(
+        to_app(&effects),
+        vec![
+            json!({"msgType": "call", "action": "end", "reason": "suspended", "callId": 42}),
+            json!({"msgType": "signaling", "action": "end-call", "reason": "suspended", "callId": 42}),
+        ]
+    );
+    assert!(to_siphon(&effects).is_empty());
+    assert!(matches!(
+        effects.last(),
+        Some(Effect::IdleAfter { epoch: 3, .. })
+    ));
+    assert!(!session.is_closed());
+    assert!(matches!(
+        session.handle(ring(json!(43))).as_slice(),
+        [Effect::Recheck { .. }]
+    ));
+}
+
+#[test]
+fn a_refused_recheck_that_asks_to_close_closes_the_session() {
+    let mut session = rechecking();
+    let effects = session.handle(refused("auth-unavailable", true));
+    assert_eq!(to_app(&effects)[0]["reason"], "auth-unavailable");
+    assert!(matches!(effects.last(), Some(Effect::Close)));
+    assert!(session.is_closed());
+}
+
+#[test]
+fn a_ring_while_a_recheck_is_out_is_refused_and_the_first_goes_on() {
+    let mut session = rechecking();
+    let effects = session.handle(ring(json!(43)));
+    refused_not_allowed(&effects, json!(43));
+    let effects = session.handle(Input::Rechecked(Recheck::Allowed));
+    assert_eq!(method(&to_siphon(&effects)[0]), Some(Method::Invite));
+}
+
+#[test]
+fn a_channel_that_closes_during_a_recheck_closes_and_the_answer_is_ignored() {
+    let mut session = rechecking();
+    assert!(matches!(
+        session.handle(Input::ChannelClosed).as_slice(),
+        [Effect::Close]
+    ));
+    assert!(session
+        .handle(Input::Rechecked(Recheck::Allowed))
+        .is_empty());
+}
+
+#[test]
+fn an_app_that_gives_up_its_ring_during_a_recheck_places_nothing() {
+    let mut session = rechecking();
+    let effects = session.handle(Input::App(Inbound::End {
+        reason: "hangup".to_owned(),
+    }));
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::IdleAfter { epoch: 3, .. }]
+    ));
+    assert!(session
+        .handle(Input::Rechecked(Recheck::Allowed))
+        .is_empty());
+}
+
+#[test]
+fn an_idle_session_closes_at_its_maximum_age() {
+    let mut session = started();
+    assert!(matches!(
+        session.handle(Input::SessionExpired).as_slice(),
+        [Effect::Close]
+    ));
+    assert!(session.is_closed());
+}
+
+#[test]
+fn a_call_up_at_the_maximum_age_finishes_before_the_session_closes() {
+    let (mut session, invite) = answered();
+    assert!(session.handle(Input::SessionExpired).is_empty());
+    let effects = session.handle(Input::Sip(bye_from_siphon(&invite)));
+    assert_eq!(
+        to_app(&effects)[0]["reason"],
+        "hangup",
+        "the call ended on its own"
+    );
+    let effects = session.handle(Input::Released {
+        phone_call_id: phone_call_id(&invite),
+    });
+    assert!(matches!(effects.as_slice(), [Effect::Close]));
+}
+
+#[test]
+fn a_revoked_identity_hangs_up_its_call_and_closes() {
+    let (mut session, invite) = answered();
+    let effects = session.handle(Input::Revoked);
+    let bye = to_siphon(&effects).remove(0);
+    assert_eq!(method(&bye), Some(Method::Bye));
+    session.handle(Input::Sip(response(&bye, 200, "OK")));
+    let effects = session.handle(Input::Released {
+        phone_call_id: phone_call_id(&invite),
+    });
+    assert!(matches!(effects.as_slice(), [Effect::Close]));
+}
+
+#[test]
+fn a_revoked_identity_with_no_call_closes_at_once() {
+    let mut session = started();
+    assert!(matches!(
+        session.handle(Input::Revoked).as_slice(),
+        [Effect::Close]
+    ));
 }
 
 #[test]

@@ -16,6 +16,7 @@ use bytes::Bytes;
 use dashmap::DashMap;
 use tracing::{error, warn};
 
+use super::auth::{AuthClient, RecheckRequest};
 use super::channel;
 use super::channels::AppChannels;
 use super::session::{Effect, Input, Session, Setup};
@@ -25,15 +26,38 @@ use crate::rtpengine::profile::NgFlags;
 use crate::sip::parser::parse_sip_message_bytes;
 use crate::transport::{ConnectionId, InboundMessage, OutboundMessage, Transport};
 
+/// A live session's inputs and whose session it is.
+#[derive(Debug)]
+struct Live {
+    inputs: flume::Sender<Input>,
+    identity: String,
+}
+
 /// Live sessions by the app-transport connection their SIP rides.
 #[derive(Debug, Default)]
 pub struct AppConnections {
-    by_connection: DashMap<ConnectionId, flume::Sender<Input>>,
+    by_connection: DashMap<ConnectionId, Live>,
 }
 
 impl AppConnections {
-    fn insert(&self, connection_id: ConnectionId, inputs: flume::Sender<Input>) {
-        self.by_connection.insert(connection_id, inputs);
+    fn insert(&self, connection_id: ConnectionId, inputs: flume::Sender<Input>, identity: String) {
+        self.by_connection
+            .insert(connection_id, Live { inputs, identity });
+    }
+
+    /// End every session of `identity` now: a call on one is hung up and
+    /// its data call deleted. How many sessions were told.
+    pub fn revoke(&self, identity: &str) -> usize {
+        let targets: Vec<flume::Sender<Input>> = self
+            .by_connection
+            .iter()
+            .filter(|entry| entry.value().identity == identity)
+            .map(|entry| entry.value().inputs.clone())
+            .collect();
+        targets
+            .into_iter()
+            .filter(|inputs| inputs.send(Input::Revoked).is_ok())
+            .count()
     }
 
     fn remove(&self, connection_id: ConnectionId) {
@@ -48,7 +72,7 @@ impl AppConnections {
         let Some(inputs) = self
             .by_connection
             .get(&connection_id)
-            .map(|entry| entry.value().clone())
+            .map(|entry| entry.value().inputs.clone())
         else {
             warn!(
                 connection_id = connection_id.0,
@@ -79,7 +103,7 @@ impl AppConnections {
     pub fn send(&self, connection_id: ConnectionId, input: Input) -> bool {
         self.by_connection
             .get(&connection_id)
-            .map(|entry| entry.value().clone())
+            .map(|entry| entry.value().inputs.clone())
             .is_some_and(|inputs| inputs.send(input).is_ok())
     }
 
@@ -118,6 +142,12 @@ pub struct Context {
     pub local_addr: SocketAddr,
     /// The flags the data call was answered with, for its re-offers.
     pub data_flags: NgFlags,
+    /// The listener's auth service, for rechecks.
+    pub auth: AuthClient,
+    /// The listener's name, as the auth service knows it.
+    pub listener: Arc<str>,
+    /// The wall clock in ms since the epoch, for `received_at`.
+    pub clock: fn() -> u64,
 }
 
 /// One session's own addresses on the app transport.
@@ -137,9 +167,11 @@ pub fn start(setup: Setup, connection: Connection, context: Context) {
     context
         .channels
         .subscribe(&setup.data_call_id, &setup.data_from_tag, events_tx);
-    context
-        .connections
-        .insert(connection.connection_id, inputs_tx.clone());
+    context.connections.insert(
+        connection.connection_id,
+        inputs_tx.clone(),
+        setup.identity.clone(),
+    );
     let (session, effects) = Session::new(setup.clone());
     let task = Task {
         session,
@@ -313,6 +345,32 @@ impl Task {
             }
             Effect::IdleAfter { epoch, timeout } => {
                 self.after(timeout, Input::IdleExpired { epoch });
+                None
+            }
+            Effect::SessionAfter { timeout } => {
+                self.after(timeout, Input::SessionExpired);
+                None
+            }
+            Effect::Recheck { identity } => {
+                // Off the session's loop, so a close or a revoke is not held
+                // up by a slow auth service.
+                let auth = self.context.auth.clone();
+                let listener = self.context.listener.clone();
+                let received_at = (self.context.clock)();
+                let inputs = self.inputs_tx.downgrade();
+                tokio::spawn(async move {
+                    let answer = auth
+                        .recheck(&RecheckRequest {
+                            listener: &listener,
+                            identity: &identity,
+                            recheck: true,
+                            received_at,
+                        })
+                        .await;
+                    if let Some(inputs) = inputs.upgrade() {
+                        let _ = inputs.send(Input::Rechecked(answer));
+                    }
+                });
                 None
             }
             Effect::Close => {

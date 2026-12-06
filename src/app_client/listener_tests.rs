@@ -88,7 +88,9 @@ async fn rig() -> Rig {
         auth_address
     ))
     .unwrap();
-    let mut listener = AppListener::new(
+    let auth_client =
+        AuthClient::new(config.auth.url.clone(), config.auth_timeout(), None).unwrap();
+    let listener = AppListener::new(
         &config,
         Context {
             backend: engine.backend(),
@@ -97,10 +99,11 @@ async fn rig() -> Rig {
             channels,
             local_addr: "127.0.0.1:9443".parse().unwrap(),
             data_flags: NgFlags::default(),
+            auth: auth_client,
+            listener: Arc::from("apps"),
+            clock: fixed_clock,
         },
-    )
-    .unwrap();
-    listener.clock = fixed_clock;
+    );
     Rig {
         engine,
         auth,

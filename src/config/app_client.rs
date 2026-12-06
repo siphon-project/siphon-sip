@@ -23,6 +23,7 @@ use serde::Deserialize;
 ///     max_age_ms: 300000
 ///     max_future_ms: 30000
 ///     idle_timeout_ms: 300000
+///     max_session_ms: 43200000
 /// ```
 #[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -55,6 +56,11 @@ pub struct AppClientConfig {
     /// (5 min); 10000 to 3600000.
     #[serde(default = "default_idle_timeout_ms")]
     pub idle_timeout_ms: u64,
+    /// How long an app's data channel lives at most, however busy, before
+    /// the app has to sign a new offer. A call still up then finishes first.
+    /// Default: 43200000 (12 h); 60000 to 86400000.
+    #[serde(default = "default_max_session_ms")]
+    pub max_session_ms: u64,
 }
 
 /// The shortest idle timeout: under it an app hanging up and redialling
@@ -62,6 +68,11 @@ pub struct AppClientConfig {
 const MIN_IDLE_TIMEOUT_MS: u64 = 10_000;
 /// The longest: an idle channel holds an engine call and a session.
 const MAX_IDLE_TIMEOUT_MS: u64 = 3_600_000;
+/// The shortest session lifetime: one minute, enough for a short call.
+const MIN_SESSION_MS: u64 = 60_000;
+/// The longest: a day, so a channel set up by one signed offer never
+/// outlives the operator's view of who the app is by much.
+const MAX_SESSION_MS: u64 = 86_400_000;
 
 /// The certificate an app-client listener serves.
 #[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
@@ -125,6 +136,9 @@ fn default_auth_timeout_ms() -> u64 {
 fn default_idle_timeout_ms() -> u64 {
     300_000
 }
+fn default_max_session_ms() -> u64 {
+    43_200_000
+}
 
 impl AppClientConfig {
     /// The parsed `listen` address. Call after [`validate_app_clients`].
@@ -153,6 +167,11 @@ impl AppClientConfig {
     /// How long a data channel with no call on it is kept.
     pub fn idle_timeout(&self) -> Duration {
         Duration::from_millis(self.idle_timeout_ms)
+    }
+
+    /// How long a data channel lives at most.
+    pub fn max_session(&self) -> Duration {
+        Duration::from_millis(self.max_session_ms)
     }
 }
 
@@ -218,6 +237,13 @@ pub fn validate_app_clients(listeners: &[AppClientConfig]) -> Result<(), String>
                 "app_clients[{name}].idle_timeout_ms is {}, outside {MIN_IDLE_TIMEOUT_MS} to \
                  {MAX_IDLE_TIMEOUT_MS}",
                 listener.idle_timeout_ms
+            ));
+        }
+        if !(MIN_SESSION_MS..=MAX_SESSION_MS).contains(&listener.max_session_ms) {
+            return Err(format!(
+                "app_clients[{name}].max_session_ms is {}, outside {MIN_SESSION_MS} to \
+                 {MAX_SESSION_MS}",
+                listener.max_session_ms
             ));
         }
         if let Some(tls) = &listener.tls {
@@ -405,6 +431,38 @@ mod tests {
         for kept in [10_000, 3_600_000] {
             let mut listeners = parse(ONE);
             listeners[0].idle_timeout_ms = kept;
+            assert_eq!(validate_app_clients(&listeners), Ok(()), "{kept}");
+        }
+    }
+
+    #[test]
+    fn a_data_channel_lives_twelve_hours_at_most_by_default() {
+        let listener = &parse(ONE)[0];
+        assert_eq!(listener.max_session_ms, 43_200_000);
+        assert_eq!(listener.max_session(), Duration::from_secs(12 * 3_600));
+        let read = parse(concat!(
+            "- name: apps\n",
+            "  listen: \"127.0.0.1:9443\"\n",
+            "  domain: app.example.invalid\n",
+            "  max_session_ms: 600000\n",
+            "  auth:\n",
+            "    url: https://auth.example.invalid/verify\n",
+        ));
+        assert_eq!(read[0].max_session(), Duration::from_secs(600));
+    }
+
+    #[test]
+    fn the_session_lifetime_is_held_between_a_minute_and_a_day() {
+        for refused in [0, 59_999, 86_400_001] {
+            assert!(
+                refusal(|listener| listener.max_session_ms = refused)
+                    .contains("app_clients[apps].max_session_ms"),
+                "{refused}"
+            );
+        }
+        for kept in [60_000, 86_400_000] {
+            let mut listeners = parse(ONE);
+            listeners[0].max_session_ms = kept;
             assert_eq!(validate_app_clients(&listeners), Ok(()), "{kept}");
         }
     }
