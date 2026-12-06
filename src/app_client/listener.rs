@@ -8,7 +8,9 @@
 //! engine gathers before it answers, so they are all in the answer SDP.
 //!
 //! Follow-ups name their attempt by the app's `sessionId` and its per-attempt
-//! id (`callNonce`, or `callId` on clients without one). An `ice-batch` hands
+//! id (`callNonce`, or `callId` on clients without one), and each carries a
+//! fresh `x-sign`/`x-data` that must verify as the attempt's identity before
+//! siphon acts on it, the same way the offer's did. An `ice-batch` hands
 //! the app's trickled candidates to the engine and answers with ours again;
 //! a `cancel` ends the attempt. Follow-ups siphon has nothing to do for are
 //! answered 200 `{ok, ignored, reason}`, which the shipped app expects.
@@ -170,7 +172,7 @@ async fn notify(
         }
         NotifyKind::Offer => offer(&listener, request).await,
         NotifyKind::IceBatch => ice_batch(&listener, request).await,
-        NotifyKind::Cancel => cancel(&listener, request),
+        NotifyKind::Cancel => cancel(&listener, request).await,
         NotifyKind::Answer => ignored(&request, "answer", "no-call-offered"),
         NotifyKind::Reject => ignored(&request, "reject", "no-call-offered"),
         NotifyKind::Other(kind) => ignored(&request, kind, "unknown-type"),
@@ -208,35 +210,15 @@ async fn offer(listener: &AppListener, request: NotifyRequest) -> Response {
             "an offer needs from, to, sdp, x-sign and x-data",
         );
     };
-    let received_at = (listener.context.clock)();
-    let signed = match parse_x_data(x_data) {
-        Ok(signed) => signed,
-        Err(error) => return refuse(StatusCode::FORBIDDEN, error),
+    let signature = Signature {
+        from,
+        to,
+        x_sign,
+        x_data,
+        service_provider: request.service_provider.as_deref(),
     };
-    if let Err(error) = listener.guard.precheck(&signed, received_at) {
-        return refuse(StatusCode::FORBIDDEN, error);
-    }
-    let verified = listener
-        .context
-        .auth
-        .verify(&AuthRequest {
-            listener: &listener.name,
-            from,
-            to,
-            x_sign,
-            x_data,
-            received_at,
-            service_provider: request.service_provider.as_deref(),
-        })
-        .await;
-    if let Err(refusal) = verified {
-        warn!(listener = %listener.name, reason = refusal.reason(), %refusal, "app offer refused");
-        return refuse(refusal.status(), refusal);
-    }
-    // Recorded only now, once the signature is verified, so a forged request
-    // cannot burn an id the real app is about to use.
-    if let Err(error) = listener.guard.accept(&signed, (listener.context.clock)()) {
-        return refuse(StatusCode::FORBIDDEN, error);
+    if let Some(refused) = verify(listener, "offer", &signature).await {
+        return refused;
     }
 
     let uuid = uuid::Uuid::new_v4().as_simple().to_string();
@@ -335,10 +317,91 @@ fn find_attempt(listener: &AppListener, request: &NotifyRequest) -> Option<Attem
     Some(only.value().clone())
 }
 
+/// What a request is signed with, and who it claims to be between.
+struct Signature<'a> {
+    from: &'a str,
+    to: &'a str,
+    x_sign: &'a str,
+    x_data: &'a str,
+    service_provider: Option<&'a str>,
+}
+
+/// Check a signed request: its `x-data` fresh and never used, the auth
+/// service saying the signature is `from`'s, and only then its id recorded,
+/// so a forged request cannot burn an id the real app is about to use.
+/// `None` when it passes, else the refusal to send back.
+async fn verify(listener: &AppListener, kind: &str, signature: &Signature<'_>) -> Option<Response> {
+    let received_at = (listener.context.clock)();
+    let signed = match parse_x_data(signature.x_data) {
+        Ok(signed) => signed,
+        Err(error) => return Some(refuse(StatusCode::FORBIDDEN, error)),
+    };
+    if let Err(error) = listener.guard.precheck(&signed, received_at) {
+        return Some(refuse(StatusCode::FORBIDDEN, error));
+    }
+    let verified = listener
+        .context
+        .auth
+        .verify(&AuthRequest {
+            listener: &listener.name,
+            from: signature.from,
+            to: signature.to,
+            x_sign: signature.x_sign,
+            x_data: signature.x_data,
+            received_at,
+            service_provider: signature.service_provider,
+        })
+        .await;
+    if let Err(refusal) = verified {
+        warn!(listener = %listener.name, kind, reason = refusal.reason(), %refusal, "app request refused");
+        return Some(refuse(refusal.status(), refusal));
+    }
+    listener
+        .guard
+        .accept(&signed, (listener.context.clock)())
+        .err()
+        .map(|error| refuse(StatusCode::FORBIDDEN, error))
+}
+
+/// Check a follow-up's own signature against the attempt it names: it must
+/// be the attempt's identity's, as the offer's was. Every follow-up carries a
+/// fresh one; without it, anyone who knew the two parties and the attempt id
+/// could cancel the attempt or point its ICE elsewhere.
+async fn verify_follow_up(
+    listener: &AppListener,
+    kind: &str,
+    request: &NotifyRequest,
+    attempt: &Attempt,
+) -> Option<Response> {
+    let (Some(x_sign), Some(x_data)) = (request.x_sign.as_deref(), request.x_data.as_deref())
+    else {
+        warn!(listener = %listener.name, kind, "app follow-up without a signature refused");
+        return Some(refuse(
+            StatusCode::FORBIDDEN,
+            format!("a {kind} needs x-sign and x-data"),
+        ));
+    };
+    verify(
+        listener,
+        kind,
+        &Signature {
+            from: &attempt.from,
+            to: &attempt.to,
+            x_sign,
+            x_data,
+            service_provider: request.service_provider.as_deref(),
+        },
+    )
+    .await
+}
+
 async fn ice_batch(listener: &AppListener, request: NotifyRequest) -> Response {
     let Some(attempt) = find_attempt(listener, &request) else {
         return ignored(&request, "ice-batch", "session-not-ready");
     };
+    if let Some(refused) = verify_follow_up(listener, "ice-batch", &request, &attempt).await {
+        return refused;
+    }
     let (lines, end_of_candidates) = candidate_lines(&request.candidates);
     let applied = lines.len();
     if !lines.is_empty() || end_of_candidates {
@@ -371,10 +434,13 @@ async fn ice_batch(listener: &AppListener, request: NotifyRequest) -> Response {
     )
 }
 
-fn cancel(listener: &AppListener, request: NotifyRequest) -> Response {
+async fn cancel(listener: &AppListener, request: NotifyRequest) -> Response {
     let Some(attempt) = find_attempt(listener, &request) else {
         return ignored(&request, "cancel", "session-not-ready");
     };
+    if let Some(refused) = verify_follow_up(listener, "cancel", &request, &attempt).await {
+        return refused;
+    }
     listener
         .context
         .connections

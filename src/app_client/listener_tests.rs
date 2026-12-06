@@ -307,6 +307,8 @@ async fn an_ice_batch_reaches_the_engine_and_is_answered_with_our_candidates() {
             "callNonce": "n-1",
             "from": "h:aaaa",
             "to": "+15550100",
+            "x-sign": "cd34",
+            "x-data": format!("id-2:{NOW}"),
             "candidates": [
                 {"candidate": "candidate:1 1 udp 2122260223 192.0.2.40 50000 typ host", "sdpMid": "0", "sdpMLineIndex": 0},
                 {"candidate": "", "sdpMid": "0", "sdpMLineIndex": 0},
@@ -326,6 +328,75 @@ async fn an_ice_batch_reaches_the_engine_and_is_answered_with_our_candidates() {
         Some("candidate:1 1 udp 2122260223 192.0.2.40 50000 typ host\nend-of-candidates")
     );
     assert!(trickled[0].call_id.starts_with("app-dc-"));
+    let posted = rig.auth.posted.lock().unwrap().clone();
+    assert_eq!(posted.len(), 2, "the offer and the follow-up");
+    assert_eq!(
+        posted[1]["from"], "h:aaaa",
+        "verified as the attempt's identity"
+    );
+    assert_eq!(posted[1]["x_data"], format!("id-2:{NOW}"));
+}
+
+fn follow_up(kind: &str, x_data_id: Option<&str>) -> Value {
+    let mut body = json!({
+        "type": kind,
+        "sessionId": "+15550100|h:aaaa",
+        "callNonce": "n-1",
+        "candidates": ["candidate:1 1 udp 2122260223 192.0.2.40 50000 typ host"],
+    });
+    if let Some(id) = x_data_id {
+        body["x-sign"] = json!("cd34");
+        body["x-data"] = json!(format!("{id}:{NOW}"));
+    }
+    body
+}
+
+/// Whether the attempt's session is still up and its ICE untouched.
+fn untouched(rig: &Rig) -> bool {
+    sessions(rig) == 1 && rig.engine.commands("ice_candidate").is_empty()
+}
+
+#[tokio::test]
+async fn a_follow_up_without_a_signature_is_refused_and_changes_nothing() {
+    let rig = rig().await;
+    post_notify(&rig, offer_body("id-1")).await;
+    for kind in ["ice-batch", "cancel"] {
+        let (status, _, reply) = post_notify(&rig, follow_up(kind, None)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{kind}");
+        assert!(
+            reply["error"].as_str().unwrap().contains("x-sign"),
+            "{reply}"
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(untouched(&rig));
+    assert_eq!(rig.auth.posted.lock().unwrap().len(), 1, "only the offer");
+}
+
+#[tokio::test]
+async fn a_follow_up_signed_by_another_identity_is_refused_and_changes_nothing() {
+    let rig = rig().await;
+    post_notify(&rig, offer_body("id-1")).await;
+    *rig.auth.answer.lock().unwrap() =
+        Some((StatusCode::OK, json!({"ok": true, "identity": "h:bbbb"})));
+    for (kind, id) in [("ice-batch", "id-2"), ("cancel", "id-3")] {
+        let (status, _, _) = post_notify(&rig, follow_up(kind, Some(id))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{kind}");
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(untouched(&rig));
+}
+
+#[tokio::test]
+async fn a_follow_ups_x_data_is_used_once() {
+    let rig = rig().await;
+    post_notify(&rig, offer_body("id-1")).await;
+    let (status, _, _) = post_notify(&rig, follow_up("ice-batch", Some("id-2"))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, reply) = post_notify(&rig, follow_up("cancel", Some("id-2"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{reply}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(sessions(&rig), 1, "the replayed cancel ended nothing");
 }
 
 #[tokio::test]
@@ -348,12 +419,8 @@ async fn a_cancel_ends_the_attempt_and_a_sweep_forgets_it() {
     let rig = rig().await;
     post_notify(&rig, offer_body("id-1")).await;
     let data_call = rig.engine.commands("answer_local")[0].call_id.clone();
-    let (status, _, reply) = post_notify(
-        &rig,
-        json!({"type": "cancel", "sessionId": "+15550100|h:aaaa", "callNonce": "n-1"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let (status, _, reply) = post_notify(&rig, follow_up("cancel", Some("id-2"))).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
     assert!(reply.get("ignored").is_none());
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while sessions(&rig) != 0 || rig.engine.holds(&data_call) {
