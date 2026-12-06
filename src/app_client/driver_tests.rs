@@ -55,6 +55,7 @@ fn setup() -> Setup {
         idle_timeout: Duration::from_secs(300),
         release_grace: Duration::from_secs(5),
         max_session: Duration::from_secs(43_200),
+        service_provider: None,
     }
 }
 

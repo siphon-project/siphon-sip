@@ -121,6 +121,7 @@ fn offer_body(x_data_id: &str) -> Value {
         "sessionId": "+15550100|h:aaaa",
         "sdp": OFFER_SDP,
         "callNonce": "n-1",
+        "serviceProvider": "provider-a",
         "x-sign": "ab12",
         "x-data": format!("{x_data_id}:{NOW}"),
     })
@@ -190,6 +191,7 @@ async fn a_verified_offer_is_answered_as_a_data_call_and_starts_a_session() {
     assert_eq!(posted[0]["listener"], "apps");
     assert_eq!(posted[0]["from"], "h:aaaa");
     assert_eq!(posted[0]["received_at"], NOW);
+    assert_eq!(posted[0]["service_provider"], "provider-a");
 
     let answered = rig.engine.commands("answer_local");
     assert_eq!(answered.len(), 1);

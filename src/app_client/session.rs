@@ -51,6 +51,8 @@ pub struct Setup {
     /// How long the session lives at most; a call still up then finishes
     /// first.
     pub max_session: Duration,
+    /// The signed offer's `serviceProvider`, for the auth service's rechecks.
+    pub service_provider: Option<String>,
 }
 
 /// What happened, for the session to act on.
@@ -138,6 +140,8 @@ pub enum Effect {
     Recheck {
         /// The app's identity.
         identity: String,
+        /// The signed offer's `serviceProvider`.
+        service_provider: Option<String>,
     },
     /// The session is over: delete the data call and forget the session.
     Close,
@@ -305,6 +309,7 @@ impl Session {
         };
         vec![Effect::Recheck {
             identity: self.setup.identity.clone(),
+            service_provider: self.setup.service_provider.clone(),
         }]
     }
 

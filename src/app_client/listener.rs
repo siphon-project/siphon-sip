@@ -226,6 +226,7 @@ async fn offer(listener: &AppListener, request: NotifyRequest) -> Response {
             x_sign,
             x_data,
             received_at,
+            service_provider: request.service_provider.as_deref(),
         })
         .await;
     if let Err(refusal) = verified {
@@ -274,6 +275,7 @@ async fn offer(listener: &AppListener, request: NotifyRequest) -> Response {
             idle_timeout: listener.idle_timeout,
             release_grace: RELEASE_GRACE,
             max_session: listener.max_session,
+            service_provider: request.service_provider.clone(),
         },
         Connection {
             connection_id,

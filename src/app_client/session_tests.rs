@@ -53,6 +53,7 @@ fn setup() -> Setup {
         idle_timeout: IDLE,
         release_grace: GRACE,
         max_session: LIFETIME,
+        service_provider: Some("provider-a".to_owned()),
     }
 }
 
@@ -415,7 +416,11 @@ fn rechecking() -> Session {
     let (mut session, _) = after_a_call();
     let effects = session.handle(ring(json!(42)));
     assert!(
-        matches!(effects.as_slice(), [Effect::Recheck { identity }] if identity == "h:aaaa"),
+        matches!(
+            effects.as_slice(),
+            [Effect::Recheck { identity, service_provider }]
+                if identity == "h:aaaa" && service_provider.as_deref() == Some("provider-a")
+        ),
         "{effects:?}"
     );
     session

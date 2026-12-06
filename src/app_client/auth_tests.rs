@@ -71,6 +71,7 @@ fn request() -> AuthRequest<'static> {
         x_sign: "ab12",
         x_data: "0f8e2c1a-7b3d-4e5f-9a6b-1c2d3e4f5a6b:1764600000000",
         received_at: 1_764_600_000_100,
+        service_provider: None,
     }
 }
 
@@ -107,6 +108,25 @@ async fn siphon_posts_its_own_contract() {
             "x_data": "0f8e2c1a-7b3d-4e5f-9a6b-1c2d3e4f5a6b:1764600000000",
             "received_at": 1_764_600_000_100u64,
         })]
+    );
+}
+
+#[tokio::test]
+async fn the_apps_service_provider_goes_to_the_service_when_it_sent_one() {
+    let (service, address) = start().await;
+    answers(
+        &service,
+        StatusCode::OK,
+        json!({"ok": true, "identity": "h:aaaa"}),
+    );
+    let request = AuthRequest {
+        service_provider: Some("provider-a"),
+        ..request()
+    };
+    client(address).verify(&request).await.unwrap();
+    assert_eq!(
+        service.posted.lock().unwrap()[0]["service_provider"],
+        "provider-a"
     );
 }
 
@@ -260,6 +280,7 @@ fn recheck_request() -> RecheckRequest<'static> {
         identity: "h:aaaa",
         recheck: true,
         received_at: 1_764_600_000_100,
+        service_provider: None,
     }
 }
 
@@ -275,6 +296,17 @@ async fn a_recheck_posts_the_identity_without_a_signature() {
         seen[0].1,
         json!({"listener": "apps", "identity": "h:aaaa", "recheck": true, "received_at": 1_764_600_000_100_u64})
     );
+}
+
+#[tokio::test]
+async fn a_recheck_carries_the_offers_service_provider() {
+    let (seen, address) = recording(StatusCode::OK, r#"{"ok": true}"#).await;
+    let request = RecheckRequest {
+        service_provider: Some("provider-a"),
+        ..recheck_request()
+    };
+    client(address).recheck(&request).await;
+    assert_eq!(seen.lock().unwrap()[0].1["service_provider"], "provider-a");
 }
 
 #[tokio::test]

@@ -351,7 +351,10 @@ impl Task {
                 self.after(timeout, Input::SessionExpired);
                 None
             }
-            Effect::Recheck { identity } => {
+            Effect::Recheck {
+                identity,
+                service_provider,
+            } => {
                 // Off the session's loop, so a close or a revoke is not held
                 // up by a slow auth service.
                 let auth = self.context.auth.clone();
@@ -365,6 +368,7 @@ impl Task {
                             identity: &identity,
                             recheck: true,
                             received_at,
+                            service_provider: service_provider.as_deref(),
                         })
                         .await;
                     if let Some(inputs) = inputs.upgrade() {

@@ -10,7 +10,8 @@
 //! ```text
 //! POST <auth.url>
 //! {"listener": "<name>", "from": "<identity the app claims>", "to": "<dialled>",
-//!  "x_sign": "<signature>", "x_data": "<signed value>", "received_at": <ms since epoch>}
+//!  "x_sign": "<signature>", "x_data": "<signed value>", "received_at": <ms since epoch>,
+//!  "service_provider": "<the app's serviceProvider, when it sent one>"}
 //!
 //! 200 {"ok": true, "identity": "<whose signature it is>"}
 //! 200 {"ok": false, "status": "<why, for the log>"}
@@ -29,7 +30,8 @@
 //!
 //! ```text
 //! POST <auth.url>
-//! {"listener": "<name>", "identity": "<identity>", "recheck": true, "received_at": <ms>}
+//! {"listener": "<name>", "identity": "<identity>", "recheck": true, "received_at": <ms>,
+//!  "service_provider": "<the signed offer's serviceProvider, when it carried one>"}
 //!
 //! 200 {"ok": true}
 //! 200 {"ok": false, "status": "<reason the app is told>", "close": <bool>}
@@ -52,6 +54,10 @@ pub struct AuthRequest<'a> {
     pub x_sign: &'a str,
     pub x_data: &'a str,
     pub received_at: u64,
+    /// The app's `serviceProvider`, so one service can verify for several
+    /// providers. Left out when the app sent none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_provider: Option<&'a str>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -74,6 +80,9 @@ pub struct RecheckRequest<'a> {
     /// Always `true`: tells the service there is no signature to check.
     pub recheck: bool,
     pub received_at: u64,
+    /// The `serviceProvider` of the signed offer the channel came from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_provider: Option<&'a str>,
 }
 
 /// The service's answer to a recheck.
