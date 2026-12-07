@@ -15,6 +15,10 @@ entry, but a working config keeps working.
 
 ## [1.22.3] — 2026-12-07
 
+### Security
+
+- `serde_json` 1.0.157, for RUSTSEC-2026-0650 (parsing untrusted JSON into a `Value` could overflow the stack) and RUSTSEC-2026-0649 (a `RawValue` deserialized from a map skipped validation).
+
 ### Changed
 
 - Diameter: the peer's `received <command> from peer` line for every application request is DEBUG, not INFO. The handler of the request logs it with its outcome; at INFO the line doubled every request in the log without saying more.
