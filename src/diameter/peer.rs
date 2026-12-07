@@ -14,7 +14,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, watch, Mutex, Notify};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::diameter::transport::DiameterStream;
 
@@ -995,7 +995,9 @@ where
                                     flush_close_r.notify_one();
                                     break;
                                 } else {
-                                    info!("Diameter: received {} from peer", cmd);
+                                    // Whatever handles the request logs it with its
+                                    // outcome; one line per request here is noise.
+                                    debug!("Diameter: received {} from peer", cmd);
                                     if let Err(refused) = incoming_tx.try_send(IncomingRequest {
                                         command_code: decoded.command_code,
                                         application_id: decoded.application_id,
@@ -2212,6 +2214,92 @@ mod tests {
             dictionary::CMD_AUTHENTICATION_INFORMATION
         );
         assert_eq!(request.hop_by_hop, 0x4242);
+    }
+
+    /// Log lines written while a test runs, at most at the level given.
+    #[derive(Clone, Default)]
+    struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl LogBuffer {
+        fn rendered(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+        }
+    }
+    impl std::io::Write for LogBuffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'writer> tracing_subscriber::fmt::MakeWriter<'writer> for LogBuffer {
+        type Writer = LogBuffer;
+        fn make_writer(&'writer self) -> Self::Writer {
+            self.clone()
+        }
+    }
+    fn capture(level: tracing::Level) -> (LogBuffer, tracing::subscriber::DefaultGuard) {
+        let buffer = LogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(level)
+            .with_writer(buffer.clone())
+            .finish();
+        (buffer, tracing::subscriber::set_default(subscriber))
+    }
+
+    /// The same for an accounting request this node sends: the answer is
+    /// what matters, and a failed one is a warning of its own.
+    #[tokio::test]
+    async fn a_sent_acr_is_not_logged_at_info() {
+        for (level, logged) in [(tracing::Level::INFO, false), (tracing::Level::DEBUG, true)] {
+            let (buffer, _guard) = capture(level);
+            let (peer, _incoming_rx) = loopback_peer_answering(2001).await;
+            crate::diameter::rf::send_acr_start(&peer, None, None, None)
+                .await
+                .expect("answered");
+            assert_eq!(
+                buffer.rendered().contains("Rf: sending ACR"),
+                logged,
+                "{level}: {}",
+                buffer.rendered()
+            );
+        }
+    }
+
+    /// Every application request is logged by whatever handles it, with its
+    /// outcome; the peer's own line says only its command, once per request,
+    /// so it is DEBUG (kept for tracing a connection), never INFO.
+    #[tokio::test]
+    async fn an_application_request_is_not_logged_at_info() {
+        use tokio::io::AsyncWriteExt;
+
+        for (level, logged) in [(tracing::Level::INFO, false), (tracing::Level::DEBUG, true)] {
+            let (buffer, _guard) = capture(level);
+            let (client_side, mut server_side) = tokio::io::duplex(8192);
+            let (incoming_tx, mut incoming_rx) = mpsc::channel(8);
+            let _peer = spawn_connection_tasks(test_config(), client_side, incoming_tx);
+            let air = encode_diameter_message(
+                FLAG_REQUEST | FLAG_PROXIABLE,
+                dictionary::CMD_AUTHENTICATION_INFORMATION,
+                dictionary::S6A_APP_ID,
+                0x4242,
+                0x4343,
+                &encode_avp_utf8(avp::SESSION_ID, "diam;1;1"),
+            );
+            server_side.write_all(&air).await.unwrap();
+            let request = tokio::time::timeout(Duration::from_secs(2), incoming_rx.recv())
+                .await
+                .expect("the request is delivered")
+                .expect("channel open");
+            assert_eq!(request.hop_by_hop, 0x4242);
+            let rendered = buffer.rendered();
+            assert_eq!(
+                rendered.contains("Diameter: received"),
+                logged,
+                "{level}: {rendered}"
+            );
+        }
     }
 
     #[tokio::test]
