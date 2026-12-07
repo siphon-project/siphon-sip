@@ -13,6 +13,10 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Changed
+
+- Diameter: the peer's `received <command> from peer` line for every application request is DEBUG, not INFO. The handler of the request logs it with its outcome; at INFO the line doubled every request in the log without saying more.
+
 ## [1.22.2] — 2026-12-04
 
 ### Added
