@@ -170,10 +170,18 @@ pub fn retry_originated_refer_with_credentials(
     status_code: u16,
     state: &DispatcherState,
 ) -> bool {
+    // A call the trunk sent siphon carries no outbound credentials, but the
+    // trunk may still challenge the REFER: answer with the peer gateway's.
     let Some(credentials) = state
         .call_actors
         .get_call(&pending.call_id)
         .and_then(|call| call.outbound_credentials.clone())
+        .or_else(|| {
+            state
+                .call_actors
+                .clone_leg(&pending.call_id, pending.on_a_leg)
+                .and_then(|leg| peer_credentials(&pending.call_id, pending.on_a_leg, &leg, state))
+        })
     else {
         return false;
     };

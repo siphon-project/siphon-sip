@@ -16,6 +16,8 @@
 
 pub mod address;
 pub mod aka;
+mod inbound_credentials;
+pub use inbound_credentials::credentials_for_inbound;
 mod contact;
 pub mod destination;
 #[cfg(test)]

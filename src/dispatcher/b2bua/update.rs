@@ -713,6 +713,23 @@ pub fn handle_b2bua_update(inbound: InboundMessage, message: SipMessage, state: 
     }
 }
 
+/// The Request-URI of a request siphon sends inside a leg's dialog: the remote
+/// target (RFC 3261 §12.2.1.1). It is also the digest `uri` a credentialed
+/// retry of such a request must carry (RFC 7616 §3.4.6).
+pub fn in_dialog_request_uri(dialog: &crate::b2bua::actor::Dialog) -> SipUri {
+    dialog
+        .remote_contact
+        .as_deref()
+        .and_then(|uri_str| parse_uri_standalone(uri_str).ok())
+        .unwrap_or_else(|| {
+            dialog
+                .target_uri
+                .as_deref()
+                .and_then(|uri_str| parse_uri_standalone(uri_str).ok())
+                .unwrap_or_else(|| SipUri::new("invalid".to_string()))
+        })
+}
+
 /// Build an in-dialog request (NOTIFY, REFER, …) toward a leg, using that
 /// leg's own dialog identity (Call-ID / tags / Route set / remote target).
 ///
@@ -734,18 +751,7 @@ pub fn build_b2bua_in_dialog_request(
     let dialog = &leg.dialog;
     let method_str = method.as_str().to_string();
 
-    // R-URI: the remote target (Contact), RFC 3261 §12.2.1.1.
-    let ruri = dialog
-        .remote_contact
-        .as_deref()
-        .and_then(|uri_str| parse_uri_standalone(uri_str).ok())
-        .unwrap_or_else(|| {
-            dialog
-                .target_uri
-                .as_deref()
-                .and_then(|uri_str| parse_uri_standalone(uri_str).ok())
-                .unwrap_or_else(|| SipUri::new("invalid".to_string()))
-        });
+    let ruri = in_dialog_request_uri(dialog);
 
     let transport_str = format!("{}", leg.transport.transport).to_uppercase();
     let branch = TransactionKey::generate_branch();

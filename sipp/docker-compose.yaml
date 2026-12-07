@@ -8364,7 +8364,9 @@ services:
       siphon-rtp-engine-ready:
         condition: service_completed_successfully
     volumes:
-      - ./control/siphon-bridge.yaml:/etc/siphon/siphon.yaml:ro
+      # BRIDGE_VARIANT=-auth runs the same test against trunks that challenge
+      # every INVITE (siphon-bridge-auth.yaml, bridge_auth_*.xml).
+      - ./control/siphon-bridge${BRIDGE_VARIANT:-}.yaml:/etc/siphon/siphon.yaml:ro
       - ./control:/etc/siphon/scripts:ro
       - bridge-cdr:/var/log/siphon
     networks:
@@ -8437,7 +8439,7 @@ services:
     entrypoint:
       - sipp
       - -sf
-      - /sipp/scenarios/bridge_uas.xml
+      - /sipp/scenarios/bridge${BRIDGE_VARIANT:+_auth}_uas.xml
       - -p
       - "5060"
       - -mi
@@ -8470,7 +8472,7 @@ services:
       - sipp
       - "172.20.0.170:5060"
       - -sf
-      - /sipp/scenarios/bridge_uac.xml
+      - /sipp/scenarios/bridge${BRIDGE_VARIANT:+_auth}_uac.xml
       - -mi
       - "172.20.0.173"
       - -m

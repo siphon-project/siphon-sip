@@ -28,6 +28,7 @@ pub use adoption::{AdoptedSwap, AdoptionIndex};
 pub use failure::FailureConclusion;
 mod final_answer;
 mod fork;
+mod in_dialog_retry;
 mod local_offer;
 mod peer_adoption;
 #[cfg(test)]

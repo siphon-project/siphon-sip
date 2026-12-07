@@ -24,6 +24,18 @@ pub fn forward_reinvite_response(
     state: &DispatcherState,
     snapshot: &BLegResponseSnapshot,
 ) -> bool {
+    // A challenge to a re-INVITE siphon originated (a session refresh, a hold, a
+    // media re-anchor) is answered with credentials, and the retry's response
+    // settles the re-INVITE.
+    let tracked_reinvite = snapshot
+        .b_leg_target
+        .as_deref()
+        .is_some_and(|target| target.starts_with("reinvite:"));
+    if tracked_reinvite
+        && retry_if_originated(call_id, branch, message, status_code, snapshot, state)
+    {
+        return true;
+    }
     forward_reinvite_response_from(
         call_id,
         branch,

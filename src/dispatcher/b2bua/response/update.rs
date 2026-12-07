@@ -23,6 +23,17 @@ pub fn forward_update_response(
         .and_then(|t| t.strip_prefix("update:"));
 
     if let Some(direction) = update_direction {
+        // A challenge to an UPDATE siphon originated is answered.
+        if retry_if_originated(
+            call_id,
+            &snapshot.branch,
+            message,
+            status_code,
+            snapshot,
+            state,
+        ) {
+            return true;
+        }
         let is_a2b = direction == "a2b";
         // As for a re-INVITE: the offer `@b2bua.on_reoffer_answered` is shown.
         let reoffer = take_reoffer_for_final(call_id, &snapshot.branch, status_code, state);

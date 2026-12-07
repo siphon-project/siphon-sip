@@ -199,7 +199,7 @@ pub(super) fn lists_option_tag(message: &SipMessage, header: &str, tag: &str) ->
 
 /// The callee answers a request siphon sent it with `status_code`, carrying
 /// `headers` and `body`, through the re-INVITE response arm.
-fn callee_answers_reinvite(
+pub(super) fn callee_answers_reinvite(
     dispatcher: &TestDispatcher,
     call_id: &str,
     request: &SipMessage,
@@ -232,7 +232,7 @@ fn callee_answers_reinvite(
 
 /// A call whose callee named siphon the refresher of a 90 second session, with
 /// siphon's refresh of it out. Returns the call and the refresh.
-fn call_with_refresh_out(dispatcher: &TestDispatcher) -> (String, SipMessage) {
+pub(super) fn call_with_refresh_out(dispatcher: &TestDispatcher) -> (String, SipMessage) {
     let call_id = ringing_call_from(dispatcher, &[]);
     callee_answers(
         dispatcher,
