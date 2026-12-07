@@ -9,7 +9,7 @@ use crate::b2bua::session_timer::SessionTimerDue;
 use super::*;
 
 /// The A-leg of `call`, or its winning B-leg.
-fn dialog_leg(call: &mut CallActor, on_a_leg: bool) -> Option<&mut Leg> {
+pub(super) fn dialog_leg(call: &mut CallActor, on_a_leg: bool) -> Option<&mut Leg> {
     if on_a_leg {
         Some(&mut call.a_leg)
     } else {

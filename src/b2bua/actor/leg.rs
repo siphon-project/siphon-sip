@@ -401,6 +401,10 @@ pub struct Leg {
     /// responder accepts it with a 2xx, so a refused offer, a hold the far end
     /// turned down, never becomes what a later session refresh offers again.
     pub offered_sdp: Option<Vec<u8>>,
+    /// On the tracking leg of an in-dialog request siphon originated: what it
+    /// takes to send that request again with credentials when the peer
+    /// challenges it (RFC 3261 §22.2). `None` on every other leg.
+    pub originated_retry: Option<Box<OriginatedRetry>>,
     /// On a B-leg: the SDP of the last early media response from it that siphon
     /// relayed to the caller, as the caller got it. The session description in
     /// force on the caller's dialog when this leg answers with a 2xx that carries
@@ -472,6 +476,7 @@ impl Leg {
             pending_cancel: false,
             auth_challenged: false,
             offered_sdp: None,
+            originated_retry: None,
             early_answer_sent: None,
             early_answer_withheld: None,
             early_answer_revised: None,
@@ -534,6 +539,7 @@ impl Leg {
             pending_cancel: false,
             auth_challenged: false,
             offered_sdp: None,
+            originated_retry: None,
             early_answer_sent: None,
             early_answer_withheld: None,
             early_answer_revised: None,
@@ -780,6 +786,26 @@ impl BranchEntry {
 /// Tracked so a 401/407 can be retried with the call's credentials
 /// (`call.set_credentials()`); without this the challenge matches no branch at
 /// all and the transfer fails silently.
+/// An in-dialog request siphon originated, kept on its tracking leg so a 401 or
+/// 407 to it can be answered by the same request with credentials: a new
+/// transaction in the same dialog at the next CSeq (RFC 3261 §22.2), carrying
+/// the same body.
+#[derive(Debug, Clone)]
+pub struct OriginatedRetry {
+    /// Which of the call's legs the request went out on (`true` = A-leg).
+    pub on_a_leg: bool,
+    /// INVITE or UPDATE.
+    pub method: crate::sip::message::Method,
+    /// The headers the request carried on top of what the dialog gives it.
+    pub extra_headers: Vec<(String, String)>,
+    /// The body as it went on the wire when it framed the SDP in another part
+    /// (RFC 5621): its `Content-Type` and bytes.
+    pub framed: Option<(String, Vec<u8>)>,
+    /// Credentialed retries already sent for this request, capped so a peer
+    /// that challenges unconditionally cannot drive an unbounded loop.
+    pub auth_retries: u32,
+}
+
 #[derive(Debug, Clone)]
 pub struct OriginatedRefer {
     /// Internal call id the REFER was sent on.

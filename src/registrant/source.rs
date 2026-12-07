@@ -336,7 +336,8 @@ pub fn entry_from_desired(
     let planned =
         super::destination::RegistrarDestination::plan(&desired.registrar, entry_transport, proxy);
     let transport = planned.transport;
-    let destination = planned.resolve(&format!("registrar {registrar_host:?}"))?;
+    let (destination, peer_addresses) =
+        planned.resolve_all(&format!("registrar {registrar_host:?}"))?;
     let is_hostname = planned.is_hostname();
     let address_str = planned.address_str;
     let proxy = planned.proxy;
@@ -356,6 +357,7 @@ pub fn entry_from_desired(
     )
     .from_source(desired.fingerprint());
     entry.hold_secs = desired.hold_secs;
+    entry.peer_addresses = peer_addresses;
 
     // Only a hostname gets re-resolved on failure; a literal has nothing to
     // re-resolve to.
