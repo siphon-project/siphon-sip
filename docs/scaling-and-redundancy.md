@@ -82,17 +82,21 @@ When you set `registrar.backend: redis` (or `postgres`):
 - **Every REGISTER is written through to the backend** for durability.
 - **At startup, a node loads the _entire_ registrar snapshot from the backend** —
   all AoRs, their contacts, service-routes, P-Associated-URIs, and iFC profiles.
-- **At runtime, lookups read the local in-memory map only.** `registrar.lookup()`,
-  `is_registered()` and friends never query the backend on the hot path. The only
-  call that consults the backend live is `registrar.aor_count()` (so a cluster-wide
-  count is authoritative).
+- **At runtime, lookups read the local in-memory map** with `postgres`, or with
+  `redis` and `read_through_ttl_ms: 0`: `registrar.lookup()`, `is_registered()` and
+  friends never query the backend on the hot path. With `redis` and read-through on
+  (the default) a lookup re-reads the AoR from Redis once the node's copy is older
+  than the window; see [Several nodes over one Redis](#several-nodes-over-one-redis-read-through-and-single-owner-expiry).
+  `registrar.aor_count()` always consults the backend (so a cluster-wide count is
+  authoritative).
 
 The consequence, stated plainly:
 
-> The Redis backend is **restart/crash durability + a boot-time snapshot**. It is
-> **not** live cross-node location replication. A REGISTER that lands on node A is
-> **not** visible to a lookup on node B until B is restarted (and reloads the
-> snapshot) or the subscriber re-registers on B.
+> Without read-through the backend is **restart/crash durability + a boot-time
+> snapshot**, not live cross-node location replication: a REGISTER that lands on
+> node A is **not** visible to a lookup on node B until B is restarted (and reloads
+> the snapshot) or the subscriber re-registers on B. With Redis and read-through on,
+> B sees it within the read-through window.
 
 That sounds like a limitation, and it is — but it almost never bites, because of how
 you deploy (next section). It also means the backend's job is exactly the one you

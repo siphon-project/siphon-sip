@@ -123,7 +123,7 @@ assert "GET /admin/health (liveness) -> 200" "$(httpcode http://127.0.0.1:$BE1_A
 assert "GET /admin/ready (readiness) -> 200" "$(httpcode http://127.0.0.1:$BE1_ADMIN/admin/ready)"  200
 
 echo
-info "PHASE A — front LB + DNS-SRV-style spread + node-local registrar"
+info "PHASE A — front LB + DNS-SRV-style spread"
 # Register through the LB; the LB hashes the AoR to one backend, which saves it.
 assert "REGISTER alice via LB -> 200"        "$(sip register 127.0.0.1 $FE_PORT alice 127.0.0.1 7777)" 200
 # Terminating INVITE through the LB hashes alice to the SAME backend -> lookup hit.
@@ -134,8 +134,11 @@ info "PHASE B — Redis durability + restart recovery (the one claim worth provi
 # Talk DIRECTLY to backend1 so we know exactly which node holds the binding.
 assert "REGISTER bob on backend1 -> 200"     "$(sip register 127.0.0.1 $BE1_PORT bob 127.0.0.1 7778)"  200
 assert "INVITE bob on backend1 -> not 404"   "$(sip invite   127.0.0.1 $BE1_PORT bob)"                 not404
-# Honest limitation: backend2 never saw bob's REGISTER (no live cross-node sync).
-assert "INVITE bob on backend2 -> 404"       "$(sip invite   127.0.0.1 $BE2_PORT bob)"                 404
+# backend2 never saw bob's REGISTER: it finds bob by reading Redis through
+# (registrar.redis.read_through_ttl_ms, on by default).
+assert "INVITE bob on backend2 -> not 404 (read-through)" "$(sip invite 127.0.0.1 $BE2_PORT bob)"      not404
+# Control: a user nobody registered is still 404 there, so the line above is a real lookup hit.
+assert "INVITE nobody on backend2 -> 404"    "$(sip invite   127.0.0.1 $BE2_PORT nobody)"              404
 # Persistence is in Redis, independent of the siphon process.
 assert "bob's binding present in Redis"      "$(rcli KEYS 'siphon:reg:*' | grep -c bob || true)"       1
 
