@@ -291,10 +291,6 @@ pub(super) async fn attach_registrar_backend<B: RegistrarBackend + 'static>(
     };
     match restored {
         Ok((aors, contacts)) => {
-            if let Some(metrics) = crate::metrics::try_metrics() {
-                let held = if late { registrar.aor_count() } else { aors };
-                metrics.registrations_active.set(held as i64);
-            }
             info!(
                 aors,
                 contacts, late, "restored contacts from {label} backend"
