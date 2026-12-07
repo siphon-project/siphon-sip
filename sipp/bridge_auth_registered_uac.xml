@@ -118,6 +118,7 @@ Content-Length: 0
     <action>
       <ereg regexp="([0-9]+)" search_in="hdr" header="CSeq:" assign_to="refer_cseq_all_a,refer_cseq_a" />
       <log message="REFER challenged: CSeq [$refer_cseq_a]" />
+      <log message="matched: refer_cseq_all_a=[$refer_cseq_all_a]" />
     </action>
   </recv>
 
@@ -147,6 +148,8 @@ Content-Length: 0
       <todouble assign_to="refer_cseq_b_n" variable="refer_cseq_b" />
       <test assign_to="refer_cseq_not_advanced" variable="refer_cseq_b_n" compare="less_than_equal" variable2="refer_cseq_a_n" />
       <log message="REFER retried: CSeq [$refer_cseq_a] -> [$refer_cseq_b]" />
+      <log message="matched: refer_nonce=[$refer_nonce] refer_to=[$refer_to] refer_cseq_all_b=[$refer_cseq_all_b]" />
+      <log message="matched: refer_auth_valid=[$refer_auth_valid]" />
     </action>
   </recv>
 
@@ -196,6 +199,7 @@ SIP/2.0 603 Declined
       <ereg regexp="([0-9]+)" search_in="hdr" header="CSeq:" assign_to="cseq_all_1a,cseq_1a" />
       <ereg regexp="m=audio [0-9]+" search_in="body" assign_to="offer_1a" />
       <log message="uac re-INVITE #1 challenged: CSeq [$cseq_1a] [$offer_1a]" />
+      <log message="matched: cseq_all_1a=[$cseq_all_1a]" />
     </action>
   </recv>
 
@@ -235,6 +239,7 @@ Content-Length: 0
       <ereg regexp="a=sendonly"
             search_in="body" check_it_inverse="true" assign_to="bridge_not_held" />
       <log message="bridge re-INVITE: anchored=[$bridge_anchored] not_held=[$bridge_not_held]" />
+      <log message="matched: cseq_all_1b=[$cseq_all_1b] auth_1_user=[$auth_1_user] auth_1_realm=[$auth_1_realm] auth_1_nonce=[$auth_1_nonce] auth_1_nc=[$auth_1_nc]" />
     </action>
   </recv>
 
@@ -282,6 +287,7 @@ a=ptime:30
       <ereg regexp="([0-9]+)" search_in="hdr" header="CSeq:" assign_to="cseq_all_2a,cseq_2a" />
       <ereg regexp="m=audio [0-9]+" search_in="body" assign_to="offer_2a" />
       <log message="uac re-INVITE #2 challenged: CSeq [$cseq_2a] [$offer_2a]" />
+      <log message="matched: cseq_all_2a=[$cseq_all_2a]" />
     </action>
   </recv>
 
@@ -319,6 +325,7 @@ Content-Length: 0
       <ereg regexp="a=sendonly"
             search_in="body" check_it="true" assign_to="held" />
       <log message="unbridge re-INVITE holds the leg: [$held]" />
+      <log message="matched: cseq_all_2b=[$cseq_all_2b] auth_2_user=[$auth_2_user] auth_2_realm=[$auth_2_realm] auth_2_nonce=[$auth_2_nonce] auth_2_nc=[$auth_2_nc]" />
     </action>
   </recv>
 
@@ -359,6 +366,7 @@ a=recvonly
       <ereg regexp="([0-9]+)" search_in="hdr" header="CSeq:" assign_to="cseq_all_3a,cseq_3a" />
       <ereg regexp="m=audio [0-9]+" search_in="body" assign_to="offer_3a" />
       <log message="uac re-INVITE #3 challenged: CSeq [$cseq_3a] [$offer_3a]" />
+      <log message="matched: cseq_all_3a=[$cseq_all_3a]" />
     </action>
   </recv>
 
@@ -398,6 +406,7 @@ Content-Length: 0
       <ereg regexp="a=sendonly"
             search_in="body" check_it_inverse="true" assign_to="rebridge_not_held" />
       <log message="re-bridge re-INVITE: anchored=[$rebridge_anchored] not_held=[$rebridge_not_held]" />
+      <log message="matched: cseq_all_3b=[$cseq_all_3b] auth_3_user=[$auth_3_user] auth_3_realm=[$auth_3_realm] auth_3_nonce=[$auth_3_nonce] auth_3_nc=[$auth_3_nc]" />
     </action>
   </recv>
 

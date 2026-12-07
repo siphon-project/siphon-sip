@@ -37,6 +37,7 @@ Content-Length: 0
       <test assign_to="register_auth_invalid" variable="register_auth_bad" compare="equal" value="1" />
       <ereg regexp="&lt;[^&gt;]*&gt;" search_in="hdr" header="Contact:" assign_to="registered_contact" />
       <log message="REGISTER with credentials, Contact [$registered_contact]" />
+      <log message="matched: register_auth_valid=[$register_auth_valid]" />
     </action>
   </recv>
 
