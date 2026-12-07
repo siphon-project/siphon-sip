@@ -389,9 +389,6 @@ impl Registrar {
                 dashmap::mapref::entry::Entry::Occupied(mut entry) => {
                     if merged.is_empty() {
                         entry.remove();
-                        if let Some(metrics) = crate::metrics::try_metrics() {
-                            metrics.registrations_active.dec();
-                        }
                     } else {
                         *entry.get_mut() = merged;
                     }
@@ -399,9 +396,6 @@ impl Registrar {
                 dashmap::mapref::entry::Entry::Vacant(entry) => {
                     if !merged.is_empty() {
                         entry.insert(merged);
-                        if let Some(metrics) = crate::metrics::try_metrics() {
-                            metrics.registrations_active.inc();
-                        }
                     }
                 }
             }

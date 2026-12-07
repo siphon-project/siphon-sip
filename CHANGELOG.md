@@ -20,6 +20,9 @@ entry, but a working config keeps working.
 ### Added
 
 - SMS charging: `rf_acr_*` take `message_id`, `message_size` and `delivery_report_requested` (the SM's TP-MR, TP-UDL and TP-SRR). They go in `MMS-Information` (877) beside `SMS-Information`, where TS 32.274 table 6.3.1.1.1 puts them; a CDF's SMS records (TS 32.298 `messageReference`) need the Message Id. `SmsChargingData` has the three fields, and the Diameter dictionary knows `MMS-Information` (grouped), `Message-ID`, `Message-Size` and `Delivery-Report-Requested`, so a CDF on this library reads them by name.
+### Fixed
+
+- `siphon_registrations_active` on `/metrics` is the registrar's count of registered AoRs, taken at the scrape as `/admin/metrics.json` already did. It was a running sum of increments and decrements from every path that adds or removes bindings (REGISTER, expiry, de-REGISTER, shared-store merge, restore eviction, force-unregister); they did not agree, and on a busy node the gauge went negative.
 
 ## [1.22.2] — 2026-12-04
 

@@ -354,7 +354,8 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 // ---------------------------------------------------------------------------
 
 /// `GET /metrics` — Prometheus text format scrape endpoint.
-async fn metrics_handler() -> impl IntoResponse {
+async fn metrics_handler(State(state): State<AdminState>) -> impl IntoResponse {
+    refresh_live_gauges(&state);
     let body = crate::metrics::encode_metrics();
     (
         StatusCode::OK,
@@ -779,6 +780,35 @@ async fn stats_handler(State(state): State<AdminState>) -> impl IntoResponse {
     })
 }
 
+/// Gauges read at the moment they are asked for, by `/metrics` and
+/// `/admin/metrics.json` alike, so the two never disagree.
+///
+/// `siphon_registrations_active` is the registrar's own count, not a running
+/// sum: the paths that add and remove bindings (REGISTER, expiry, de-REGISTER,
+/// a shared-store merge, force-unregister) each nudged it, and on a live node
+/// their sum walked below zero. The store gauges are otherwise only published
+/// by the 30 s dispatcher sweep, far too coarse for a dashboard polling every
+/// 2 s; their inputs are O(1) `len()` reads.
+fn refresh_live_gauges(state: &AdminState) {
+    crate::metrics::update_uptime();
+    let Some(metrics) = crate::metrics::try_metrics() else {
+        return;
+    };
+    state.registrar.publish_registration_count();
+    crate::dispatcher::publish_store_gauges(
+        metrics,
+        state
+            .draining
+            .as_ref()
+            .map(|drain| drain.transaction_count())
+            .unwrap_or(0),
+        crate::b2bua::actor::global_call_store()
+            .map(|store| store.count())
+            .unwrap_or(0),
+        metrics.proxy_dialog_sessions.get().max(0) as usize,
+    );
+}
+
 /// `GET /admin/metrics.json` — a curated JSON snapshot of the live gauges and
 /// counters for the embedded dashboard. Deliberately not the Prometheus text
 /// format: the browser polls this and diffs the cumulative counters over time
@@ -792,29 +822,7 @@ async fn metrics_json_handler(State(state): State<AdminState>) -> impl IntoRespo
     let registrations = state.registrar.aor_count();
     let version = env!("CARGO_PKG_VERSION");
 
-    // The store gauges are otherwise only published by the 30 s dispatcher
-    // sweep, which is far too coarse for a dashboard polling every 2 s — a live
-    // transaction count that updates twice a minute reads as broken. Both
-    // inputs are O(1) `len()` reads. Also refreshes the Prometheus side, so a
-    // scrape landing between sweeps sees the same numbers the dashboard does.
-    crate::metrics::update_uptime();
-    if let Some(metrics) = crate::metrics::try_metrics() {
-        metrics
-            .registrations_active
-            .set(state.registrar.aor_count() as i64);
-        crate::dispatcher::publish_store_gauges(
-            metrics,
-            state
-                .draining
-                .as_ref()
-                .map(|drain| drain.transaction_count())
-                .unwrap_or(0),
-            crate::b2bua::actor::global_call_store()
-                .map(|store| store.count())
-                .unwrap_or(0),
-            metrics.proxy_dialog_sessions.get().max(0) as usize,
-        );
-    }
+    refresh_live_gauges(&state);
 
     let Some(metrics) = crate::metrics::try_metrics() else {
         return Json(serde_json::json!({
@@ -1187,16 +1195,6 @@ async fn registration_delete_handler(
     }
 
     state.registrar.remove_all(&aor);
-
-    // Re-read the count rather than decrementing by one. This gauge is set
-    // absolutely everywhere else (the registrar's own change hook), and the AoR
-    // just removed may have held any number of contacts, so a fixed `dec()` here
-    // walked the gauge away from the truth on every force-unregister.
-    if let Some(metrics) = crate::metrics::try_metrics() {
-        metrics
-            .registrations_active
-            .set(state.registrar.aor_count() as i64);
-    }
 
     (
         StatusCode::OK,
@@ -2038,6 +2036,35 @@ mod tests {
             .unwrap();
         let text = String::from_utf8(body.to_vec()).unwrap();
         assert!(text.contains("siphon_"));
+    }
+
+    /// The Prometheus scrape reports the registrations the registrar holds,
+    /// as `/admin/metrics.json` does, not a running sum of increments and
+    /// decrements: removal paths that each subtract (expiry, de-REGISTER, a
+    /// shared-store merge, force-unregister) walked that sum below zero on a
+    /// live S-CSCF.
+    #[tokio::test]
+    async fn metrics_scrape_reports_the_registrations_held() {
+        crate::metrics::init().unwrap();
+        let app = test_app();
+        crate::metrics::try_metrics()
+            .expect("metrics")
+            .registrations_active
+            .set(-38);
+
+        let response = app
+            .oneshot(Request::get("/metrics").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("siphon_registrations_active "))
+            .expect("the gauge");
+        assert_eq!(line, "siphon_registrations_active 0", "{line}");
     }
 
     #[tokio::test]
