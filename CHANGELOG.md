@@ -16,6 +16,7 @@ entry, but a working config keeps working.
 ### Changed
 
 - Diameter: the peer's `received <command> from peer` line for every application request is DEBUG, not INFO. The handler of the request logs it with its outcome; at INFO the line doubled every request in the log without saying more.
+- Diameter Rf: `Rf: sending ACR` is DEBUG, not INFO. A failed ACR is already a warning; a successful one is the CDF's to log.
 
 ## [1.22.2] — 2026-12-04
 

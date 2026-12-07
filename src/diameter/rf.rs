@@ -13,7 +13,7 @@
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use tracing::info;
+use tracing::debug;
 
 use crate::diameter::codec::*;
 use crate::diameter::dictionary::{self, avp};
@@ -310,7 +310,9 @@ pub async fn send_acr(
         &payload,
     );
 
-    info!(
+    // One per accounting request: the answer is what the caller logs, a
+    // failure at warning level.
+    debug!(
         session = %session_id,
         record_type = %params.record_type.label(),
         record_number = params.record_number,
