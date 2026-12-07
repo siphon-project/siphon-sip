@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE scenario SYSTEM "sipp.dtd">
+
+<!--
+  The carrier's registrar for the `bridge` -auth-registered variant: siphon
+  registers its trunk here (an outbound registration), and the same carrier
+  then sends the call in (sipp/bridge_auth_registered_uac.xml, same address).
+
+  recv REGISTER -> 401 -> recv REGISTER (credentials, verified) -> 200
+
+  The credentials verified here are the registration's own; the caller's
+  scenario then requires siphon to answer the challenges on the inbound call
+  with the same ones, which it can only find through the registration.
+-->
+<scenario name="bridge carrier registrar">
+
+  <recv request="REGISTER" crlf="true" />
+
+  <send>
+    <![CDATA[
+SIP/2.0 401 Unauthorized
+[last_Via:]
+[last_From:]
+[last_To:];tag=[pid]Reg[call_number]
+[last_Call-ID:]
+[last_CSeq:]
+WWW-Authenticate: Digest realm="bridge-caller", nonce="register-nonce", qop="auth", algorithm=MD5
+Content-Length: 0
+
+]]>
+  </send>
+
+  <recv request="REGISTER" crlf="true">
+    <action>
+      <verifyauth assign_to="register_auth_valid" username="caller-trunk" password="caller-secret" />
+      <assign assign_to="register_auth_bad" value="1" condexec="register_auth_valid" condexec_inverse="true" />
+      <test assign_to="register_auth_invalid" variable="register_auth_bad" compare="equal" value="1" />
+      <ereg regexp="&lt;[^&gt;]*&gt;" search_in="hdr" header="Contact:" assign_to="registered_contact" />
+      <log message="REGISTER with credentials, Contact [$registered_contact]" />
+    </action>
+  </recv>
+
+  <nop next="bad_credentials" test="register_auth_invalid" />
+
+  <send>
+    <![CDATA[
+SIP/2.0 200 OK
+[last_Via:]
+[last_From:]
+[last_To:];tag=[pid]Reg[call_number]
+[last_Call-ID:]
+[last_CSeq:]
+Contact: [$registered_contact];expires=3600
+Content-Length: 0
+
+]]>
+  </send>
+
+  <nop next="done" />
+
+  <label id="bad_credentials" />
+  <nop><action><log message="BAD CREDENTIALS: the REGISTER digest does not verify" /></action></nop>
+  <recv request="BAD_CREDENTIALS" timeout="100" />
+
+  <label id="done" />
+
+</scenario>

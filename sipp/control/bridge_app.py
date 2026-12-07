@@ -56,6 +56,12 @@ PEER_CHANNEL = os.environ.get("BRIDGE_PEER_CHANNEL", "bridge-b")
 PEER_TARGET = os.environ.get("BRIDGE_PEER_TO", "sip:+15551000002@172.20.0.172:5060")
 PEER_FROM = os.environ.get("BRIDGE_PEER_FROM", "sip:+15550000002@bridge.test")
 
+# Set in the -auth-registered variant: before anything else the caller is
+# REFERred here. The caller's trunk challenges the REFER, which siphon can only
+# answer with the credentials of the outbound registration the call came in on;
+# the target then declines, so the call stays up for the bridge.
+REFER_TARGET = os.environ.get("BRIDGE_REFER_TARGET", "")
+
 # How long the two parties are left bridged, in seconds. Long enough for SIPp to
 # stream its sample through the engine in both directions so the media CDR has
 # something to count.
@@ -224,6 +230,43 @@ async def run() -> bool:
             fail(checks, "answer_accepted", json.dumps(answered_caller))
             return verdict(checks)
         ok(checks, "answer_accepted")
+
+        if REFER_TARGET:
+            # Let the caller's ACK land first: the REFER belongs to a confirmed
+            # dialog.
+            await session.drain(1.0)
+            referred = await session.command(
+                "refer", {"to": REFER_TARGET}, target={"channel": caller}
+            )
+            if referred.get("status") != "ok":
+                fail(checks, "refer_sent", json.dumps(referred))
+                return verdict(checks)
+            ok(checks, "refer_sent")
+
+            def transfer_stage(event: dict) -> str:
+                return (event.get("payload") or {}).get("stage", "")
+
+            challenged = await session.wait_event(
+                lambda e: e.get("channel") == caller
+                and e.get("event") in ("TransferProgress", "TransferFailed")
+                and transfer_stage(e) in ("challenged", "unauthorized"),
+                EVENT_TIMEOUT_SECS,
+            )
+            if transfer_stage(challenged) != "challenged":
+                fail(checks, "refer_challenge_answered", json.dumps(challenged))
+                return verdict(checks)
+            ok(checks, "refer_challenge_answered")
+            # The target's 603 in the sipfrag: refused by the target, which is
+            # only reachable once the trunk accepted the credentialed REFER.
+            outcome = await session.wait_event(
+                lambda e: e.get("channel") == caller
+                and e.get("event") in ("TransferFailed", "TransferCompleted"),
+                EVENT_TIMEOUT_SECS,
+            )
+            if transfer_stage(outcome) != "refused":
+                fail(checks, "refer_reached_the_target", json.dumps(outcome))
+                return verdict(checks)
+            ok(checks, "refer_reached_the_target", json.dumps(outcome.get("payload")))
 
         # --- 1: the refusals that need no second leg ------------------------
         expect_error(

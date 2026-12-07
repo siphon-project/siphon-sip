@@ -604,6 +604,11 @@ pub struct RegistrantEntry {
     /// trunk whose provider routes inbound calls by the Contact user). Ignored
     /// when `contact_uri` is set; validated by `contact::parse_contact_user`.
     pub contact_user: Option<String>,
+    /// Every address the registrar (or outbound proxy) name resolved to when it
+    /// was last looked up: the peers a call on this registration may come from
+    /// ([`credentials_for_inbound`]). The destination alone when it is a
+    /// literal.
+    pub peer_addresses: Vec<std::net::IpAddr>,
 }
 
 impl RegistrantEntry {
@@ -657,6 +662,7 @@ impl RegistrantEntry {
             refresh_window: None,
             outbound_proxy: None,
             contact_user: None,
+            peer_addresses: vec![destination.ip()],
         }
     }
 
@@ -1374,6 +1380,7 @@ impl RegistrantManager {
             // attached threads, which must not wait on a lookup.
             if let Some((address_str, old)) = re_resolve {
                 if let Ok(addrs) = crate::script::waits::resolve_socket_addrs(&address_str) {
+                    self.refresh_peer_addresses(aor, &address_str, &addrs);
                     let new_addr = addrs
                         .iter()
                         .copied()

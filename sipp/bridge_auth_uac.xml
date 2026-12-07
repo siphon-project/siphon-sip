@@ -137,9 +137,9 @@ Content-Length: 0
       <ereg regexp="m=audio [0-9]+" search_in="body" assign_to="offer_1b" />
       <strcmp assign_to="offer_1_compared" variable="offer_1a" variable2="offer_1b" />
       <test assign_to="offer_1_changed" variable="offer_1_compared" compare="not_equal" value="0" />
-      <ereg regexp="username=\"caller-trunk\"" search_in="hdr" header="Proxy-Authorization:" check_it="true" assign_to="auth_1_user" />
-      <ereg regexp="realm=\"bridge-caller\"" search_in="hdr" header="Proxy-Authorization:" check_it="true" assign_to="auth_1_realm" />
-      <ereg regexp="nonce=\"uac-1-nonce\"" search_in="hdr" header="Proxy-Authorization:" check_it="true" assign_to="auth_1_nonce" />
+      <ereg regexp="username=&quot;caller-trunk&quot;" search_in="hdr" header="Proxy-Authorization:" check_it="true" assign_to="auth_1_user" />
+      <ereg regexp="realm=&quot;bridge-caller&quot;" search_in="hdr" header="Proxy-Authorization:" check_it="true" assign_to="auth_1_realm" />
+      <ereg regexp="nonce=&quot;uac-1-nonce&quot;" search_in="hdr" header="Proxy-Authorization:" check_it="true" assign_to="auth_1_nonce" />
       <ereg regexp="nc=00000001" search_in="hdr" header="Proxy-Authorization:" check_it="true" assign_to="auth_1_nc" />
       <log message="re-INVITE #1 retried: CSeq [$cseq_1a] -> [$cseq_1b], offer [$offer_1b]" />
       <ereg regexp="c=IN IP4 172\.20\.0\.130"
@@ -223,9 +223,9 @@ Content-Length: 0
       <ereg regexp="m=audio [0-9]+" search_in="body" assign_to="offer_2b" />
       <strcmp assign_to="offer_2_compared" variable="offer_2a" variable2="offer_2b" />
       <test assign_to="offer_2_changed" variable="offer_2_compared" compare="not_equal" value="0" />
-      <ereg regexp="username=\"caller-trunk\"" search_in="hdr" header="Proxy-Authorization:" check_it="true" assign_to="auth_2_user" />
-      <ereg regexp="realm=\"bridge-caller\"" search_in="hdr" header="Proxy-Authorization:" check_it="true" assign_to="auth_2_realm" />
-      <ereg regexp="nonce=\"uac-2-nonce\"" search_in="hdr" header="Proxy-Authorization:" check_it="true" assign_to="auth_2_nonce" />
+      <ereg regexp="username=&quot;caller-trunk&quot;" search_in="hdr" header="Proxy-Authorization:" check_it="true" assign_to="auth_2_user" />
+      <ereg regexp="realm=&quot;bridge-caller&quot;" search_in="hdr" header="Proxy-Authorization:" check_it="true" assign_to="auth_2_realm" />
+      <ereg regexp="nonce=&quot;uac-2-nonce&quot;" search_in="hdr" header="Proxy-Authorization:" check_it="true" assign_to="auth_2_nonce" />
       <ereg regexp="nc=00000001" search_in="hdr" header="Proxy-Authorization:" check_it="true" assign_to="auth_2_nc" />
       <log message="re-INVITE #2 retried: CSeq [$cseq_2a] -> [$cseq_2b], offer [$offer_2b]" />
       <ereg regexp="a=sendonly"
@@ -300,9 +300,9 @@ Content-Length: 0
       <ereg regexp="m=audio [0-9]+" search_in="body" assign_to="offer_3b" />
       <strcmp assign_to="offer_3_compared" variable="offer_3a" variable2="offer_3b" />
       <test assign_to="offer_3_changed" variable="offer_3_compared" compare="not_equal" value="0" />
-      <ereg regexp="username=\"caller-trunk\"" search_in="hdr" header="Proxy-Authorization:" check_it="true" assign_to="auth_3_user" />
-      <ereg regexp="realm=\"bridge-caller\"" search_in="hdr" header="Proxy-Authorization:" check_it="true" assign_to="auth_3_realm" />
-      <ereg regexp="nonce=\"uac-3-nonce\"" search_in="hdr" header="Proxy-Authorization:" check_it="true" assign_to="auth_3_nonce" />
+      <ereg regexp="username=&quot;caller-trunk&quot;" search_in="hdr" header="Proxy-Authorization:" check_it="true" assign_to="auth_3_user" />
+      <ereg regexp="realm=&quot;bridge-caller&quot;" search_in="hdr" header="Proxy-Authorization:" check_it="true" assign_to="auth_3_realm" />
+      <ereg regexp="nonce=&quot;uac-3-nonce&quot;" search_in="hdr" header="Proxy-Authorization:" check_it="true" assign_to="auth_3_nonce" />
       <ereg regexp="nc=00000001" search_in="hdr" header="Proxy-Authorization:" check_it="true" assign_to="auth_3_nc" />
       <log message="re-INVITE #3 retried: CSeq [$cseq_3a] -> [$cseq_3b], offer [$offer_3b]" />
       <ereg regexp="c=IN IP4 172\.20\.0\.130"

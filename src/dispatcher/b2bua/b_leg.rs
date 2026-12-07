@@ -60,17 +60,34 @@ pub(crate) fn gateway_credentials_for(
         .hostname_destination_for(&host_port)
         .or_else(|| manager.destination_for_address(destination))?;
 
-    // A destination linked to an outbound registration (`registers:`) and
-    // carrying no credentials of its own answers with that registration's, so
-    // one trunk's secret is defined once instead of on both halves.
-    let credentials = match gateway_destination.credentials.clone() {
-        Some(credentials) => credentials,
+    Some((group, destination_credentials(&gateway_destination)?))
+}
+
+/// The credentials of the gateway whose address is `peer`, matched on that
+/// address alone: for a peer that challenges siphon inside a dialog, whose
+/// Contact it writes itself and so must not choose which gateway's credentials
+/// answer it.
+pub(crate) fn gateway_credentials_at(
+    manager: &crate::gateway::DispatcherManager,
+    peer: std::net::SocketAddr,
+) -> Option<(String, Arc<crate::auth::StoredCredentials>)> {
+    let (group, gateway_destination) = manager.destination_for_address(peer)?;
+    Some((group, destination_credentials(&gateway_destination)?))
+}
+
+/// A gateway destination's own credentials, or else those of the outbound
+/// registration it is linked to (`registers:`), so one trunk's secret is
+/// defined once instead of on both halves.
+fn destination_credentials(
+    gateway_destination: &crate::gateway::Destination,
+) -> Option<Arc<crate::auth::StoredCredentials>> {
+    match gateway_destination.credentials.clone() {
+        Some(credentials) => Some(credentials),
         None => {
             let aor = gateway_destination.registers.as_deref()?;
-            crate::registrant::credentials_for(aor)?
+            crate::registrant::credentials_for(aor)
         }
-    };
-    Some((group, credentials))
+    }
 }
 
 /// Send a B-leg INVITE for a B2BUA call.
@@ -1348,6 +1365,29 @@ mod tests {
             "203.0.113.10:5060".parse().expect("test address"),
         )
         .is_none());
+    }
+
+    /// Inside a dialog only the address the peer sends from picks the gateway:
+    /// a Contact naming another trunk's host gets that trunk nothing.
+    #[test]
+    fn a_challenging_peer_is_matched_on_its_address_alone() {
+        let manager = manager_with(vec![hostname_destination(true)]);
+        let gateway: std::net::SocketAddr = "203.0.113.10:5060".parse().expect("test address");
+        let elsewhere: std::net::SocketAddr = "198.51.100.7:5060".parse().expect("test address");
+
+        assert!(gateway_credentials_at(&manager, gateway).is_some());
+        assert!(gateway_credentials_at(&manager, elsewhere).is_none());
+        // Where the Contact-host match would have found it.
+        assert!(
+            gateway_credentials_for(&manager, "sip:gw1.carrier.example:5060", elsewhere).is_some()
+        );
+    }
+
+    #[test]
+    fn a_challenging_peer_at_a_gateway_without_credentials_gets_none() {
+        let manager = manager_with(vec![hostname_destination(false)]);
+        let gateway: std::net::SocketAddr = "203.0.113.10:5060".parse().expect("test address");
+        assert!(gateway_credentials_at(&manager, gateway).is_none());
     }
 
     #[test]

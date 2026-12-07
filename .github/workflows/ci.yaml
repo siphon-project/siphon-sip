@@ -2018,9 +2018,30 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: ["", "-auth"]
+        include:
+          - variant: ""
+            uas: bridge_uas.xml
+            uac: bridge_uac.xml
+            registrar: ""
+            refer: ""
+          - variant: "-auth"
+            uas: bridge_auth_uas.xml
+            uac: bridge_auth_uac.xml
+            registrar: ""
+            refer: ""
+          # The caller is a carrier siphon registers to: its REFER and
+          # re-INVITEs are answered from the registration's credentials.
+          - variant: "-auth-registered"
+            uas: bridge_auth_uas.xml
+            uac: bridge_auth_registered_uac.xml
+            registrar: bridge_registrar_uas.xml
+            refer: "sip:refer-target@192.0.2.50"
     env:
       BRIDGE_VARIANT: ${{ matrix.variant }}
+      BRIDGE_UAS_SCENARIO: ${{ matrix.uas }}
+      BRIDGE_UAC_SCENARIO: ${{ matrix.uac }}
+      BRIDGE_REGISTRAR_SCENARIO: ${{ matrix.registrar }}
+      BRIDGE_REFER_TARGET: ${{ matrix.refer }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

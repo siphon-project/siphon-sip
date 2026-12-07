@@ -71,9 +71,14 @@ pub fn retry_challenged_in_dialog_request(
         .clone()
         .or_else(|| peer_credentials(call_id, retry.on_a_leg, &leg, state))
     else {
+        // Name what was looked for, so a carrier's challenge from an address
+        // no registration or gateway knows is plain in the log.
         warn!(%call_id, status = status_code, %tracking,
-            "B2BUA: in-dialog request challenged, not retried: the call has no credentials \
-             and the peer is no gateway with credentials");
+            peer = %leg.transport.remote_addr,
+            request_user = %inbound_request_user(call_id, state).unwrap_or_default(),
+            "B2BUA: in-dialog request challenged, not retried: the call has no credentials, \
+             no outbound registration has this request user from this peer, and the peer is \
+             no gateway with credentials");
         return false;
     };
     let (challenge_header, auth_header_name) = if status_code == 401 {
@@ -214,7 +219,7 @@ pub fn peer_credentials(
 }
 
 /// The user part of the Request-URI of the INVITE that opened the call.
-fn inbound_request_user(call_id: &str, state: &DispatcherState) -> Option<String> {
+pub fn inbound_request_user(call_id: &str, state: &DispatcherState) -> Option<String> {
     let invite = state.call_actors.get_call(call_id)?.a_leg_invite.clone()?;
     let invite = invite.lock().ok()?;
     invite.request_uri()?.user.clone()
@@ -225,9 +230,7 @@ fn inbound_request_user(call_id: &str, state: &DispatcherState) -> Option<String
 /// credentials, yet the trunk may challenge siphon's re-INVITE on it.
 fn peer_gateway_credentials(leg: &Leg) -> Option<Arc<crate::auth::StoredCredentials>> {
     let manager = crate::script::api::gateway_manager()?;
-    let target = in_dialog_request_uri(&leg.dialog).to_string();
-    let (group, credentials) =
-        gateway_credentials_for(manager, &target, leg.transport.remote_addr)?;
+    let (group, credentials) = gateway_credentials_at(manager, leg.transport.remote_addr)?;
     debug!(%group, username = %credentials.username,
         "B2BUA: answering the in-dialog challenge with the peer gateway's credentials");
     Some(credentials)

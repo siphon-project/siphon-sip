@@ -139,9 +139,9 @@ Content-Length: 0
       <verifyauth assign_to="auth_1_valid" username="callee-trunk" password="callee-secret" />
       <assign assign_to="auth_1_bad" value="1" condexec="auth_1_valid" condexec_inverse="true" />
       <test assign_to="auth_1_invalid" variable="auth_1_bad" compare="equal" value="1" />
-      <ereg regexp="username=\"callee-trunk\"" search_in="hdr" header="Authorization:" check_it="true" assign_to="auth_1_user" />
-      <ereg regexp="realm=\"bridge-callee\"" search_in="hdr" header="Authorization:" check_it="true" assign_to="auth_1_realm" />
-      <ereg regexp="nonce=\"uas-1-nonce\"" search_in="hdr" header="Authorization:" check_it="true" assign_to="auth_1_nonce" />
+      <ereg regexp="username=&quot;callee-trunk&quot;" search_in="hdr" header="Authorization:" check_it="true" assign_to="auth_1_user" />
+      <ereg regexp="realm=&quot;bridge-callee&quot;" search_in="hdr" header="Authorization:" check_it="true" assign_to="auth_1_realm" />
+      <ereg regexp="nonce=&quot;uas-1-nonce&quot;" search_in="hdr" header="Authorization:" check_it="true" assign_to="auth_1_nonce" />
       <ereg regexp="nc=00000001" search_in="hdr" header="Authorization:" check_it="true" assign_to="auth_1_nc" />
       <log message="re-INVITE #1 retried: CSeq [$cseq_1a] -> [$cseq_1b], offer [$offer_1b]" />
       <ereg regexp="c=IN IP4 172\.20\.0\.130"
@@ -227,9 +227,9 @@ Content-Length: 0
       <verifyauth assign_to="auth_2_valid" username="callee-trunk" password="callee-secret" />
       <assign assign_to="auth_2_bad" value="1" condexec="auth_2_valid" condexec_inverse="true" />
       <test assign_to="auth_2_invalid" variable="auth_2_bad" compare="equal" value="1" />
-      <ereg regexp="username=\"callee-trunk\"" search_in="hdr" header="Authorization:" check_it="true" assign_to="auth_2_user" />
-      <ereg regexp="realm=\"bridge-callee\"" search_in="hdr" header="Authorization:" check_it="true" assign_to="auth_2_realm" />
-      <ereg regexp="nonce=\"uas-2-nonce\"" search_in="hdr" header="Authorization:" check_it="true" assign_to="auth_2_nonce" />
+      <ereg regexp="username=&quot;callee-trunk&quot;" search_in="hdr" header="Authorization:" check_it="true" assign_to="auth_2_user" />
+      <ereg regexp="realm=&quot;bridge-callee&quot;" search_in="hdr" header="Authorization:" check_it="true" assign_to="auth_2_realm" />
+      <ereg regexp="nonce=&quot;uas-2-nonce&quot;" search_in="hdr" header="Authorization:" check_it="true" assign_to="auth_2_nonce" />
       <ereg regexp="nc=00000001" search_in="hdr" header="Authorization:" check_it="true" assign_to="auth_2_nc" />
       <log message="re-INVITE #2 retried: CSeq [$cseq_2a] -> [$cseq_2b], offer [$offer_2b]" />
       <ereg regexp="a=sendonly"
@@ -308,9 +308,9 @@ Content-Length: 0
       <verifyauth assign_to="auth_3_valid" username="callee-trunk" password="callee-secret" />
       <assign assign_to="auth_3_bad" value="1" condexec="auth_3_valid" condexec_inverse="true" />
       <test assign_to="auth_3_invalid" variable="auth_3_bad" compare="equal" value="1" />
-      <ereg regexp="username=\"callee-trunk\"" search_in="hdr" header="Authorization:" check_it="true" assign_to="auth_3_user" />
-      <ereg regexp="realm=\"bridge-callee\"" search_in="hdr" header="Authorization:" check_it="true" assign_to="auth_3_realm" />
-      <ereg regexp="nonce=\"uas-3-nonce\"" search_in="hdr" header="Authorization:" check_it="true" assign_to="auth_3_nonce" />
+      <ereg regexp="username=&quot;callee-trunk&quot;" search_in="hdr" header="Authorization:" check_it="true" assign_to="auth_3_user" />
+      <ereg regexp="realm=&quot;bridge-callee&quot;" search_in="hdr" header="Authorization:" check_it="true" assign_to="auth_3_realm" />
+      <ereg regexp="nonce=&quot;uas-3-nonce&quot;" search_in="hdr" header="Authorization:" check_it="true" assign_to="auth_3_nonce" />
       <ereg regexp="nc=00000001" search_in="hdr" header="Authorization:" check_it="true" assign_to="auth_3_nc" />
       <log message="re-INVITE #3 retried: CSeq [$cseq_3a] -> [$cseq_3b], offer [$offer_3b]" />
       <ereg regexp="c=IN IP4 172\.20\.0\.130"
