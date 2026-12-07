@@ -139,8 +139,6 @@ Content-Length: 0
   <recv request="REFER" crlf="true">
     <action>
       <verifyauth assign_to="refer_auth_valid" username="caller-trunk" password="caller-secret" />
-      <assign assign_to="refer_auth_bad" value="1" condexec="refer_auth_valid" condexec_inverse="true" />
-      <test assign_to="refer_auth_invalid" variable="refer_auth_bad" compare="equal" value="1" />
       <ereg regexp="nonce=&quot;refer-nonce&quot;" search_in="hdr" header="Authorization:" check_it="true" assign_to="refer_nonce" />
       <ereg regexp="sip:refer-target@" search_in="hdr" header="Refer-To:" check_it="true" assign_to="refer_to" />
       <ereg regexp="([0-9]+)" search_in="hdr" header="CSeq:" assign_to="refer_cseq_all_b,refer_cseq_b" />
@@ -153,7 +151,10 @@ Content-Length: 0
     </action>
   </recv>
 
-  <nop next="bad_credentials" test="refer_auth_invalid" />
+  <!-- verifyauth sets a boolean; a failed check falls through. -->
+  <nop next="refer_auth_verified" test="refer_auth_valid" />
+  <nop next="bad_credentials" />
+  <label id="refer_auth_verified" />
   <nop next="cseq_not_advanced" test="refer_cseq_not_advanced" />
 
   <send>

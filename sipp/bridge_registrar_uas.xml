@@ -33,15 +33,16 @@ Content-Length: 0
   <recv request="REGISTER" crlf="true">
     <action>
       <verifyauth assign_to="register_auth_valid" username="caller-trunk" password="caller-secret" />
-      <assign assign_to="register_auth_bad" value="1" condexec="register_auth_valid" condexec_inverse="true" />
-      <test assign_to="register_auth_invalid" variable="register_auth_bad" compare="equal" value="1" />
       <ereg regexp="&lt;[^&gt;]*&gt;" search_in="hdr" header="Contact:" assign_to="registered_contact" />
       <log message="REGISTER with credentials, Contact [$registered_contact]" />
       <log message="matched: register_auth_valid=[$register_auth_valid]" />
     </action>
   </recv>
 
-  <nop next="bad_credentials" test="register_auth_invalid" />
+  <!-- verifyauth sets a boolean; a failed check falls through. -->
+  <nop next="register_auth_verified" test="register_auth_valid" />
+  <nop next="bad_credentials" />
+  <label id="register_auth_verified" />
 
   <send>
     <![CDATA[
