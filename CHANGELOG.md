@@ -19,7 +19,7 @@ entry, but a working config keeps working.
 - Diameter Rf: `Rf: sending ACR` is DEBUG, not INFO. A failed ACR is already a warning; a successful one is the CDF's to log.
 ### Added
 
-- SMS charging: `rf_acr_*` take `message_id`, `message_size` and `delivery_report_requested` (the SM's TP-MR, TP-UDL and TP-SRR). They go in `MMS-Information` (877) beside `SMS-Information`, where TS 32.274 table 6.3.1.1.1 puts them; a CDF's SMS records (TS 32.298 `messageReference`) need the Message Id. `SmsChargingData` has the three fields.
+- SMS charging: `rf_acr_*` take `message_id`, `message_size` and `delivery_report_requested` (the SM's TP-MR, TP-UDL and TP-SRR). They go in `MMS-Information` (877) beside `SMS-Information`, where TS 32.274 table 6.3.1.1.1 puts them; a CDF's SMS records (TS 32.298 `messageReference`) need the Message Id. `SmsChargingData` has the three fields, and the Diameter dictionary knows `MMS-Information` (grouped), `Message-ID`, `Message-Size` and `Delivery-Report-Requested`, so a CDF on this library reads them by name.
 
 ## [1.22.2] — 2026-12-04
 

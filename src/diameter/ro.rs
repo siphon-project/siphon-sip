@@ -2505,6 +2505,20 @@ mod tests {
             encode_service_information_with(Some(&ims), Some(&data), None),
             encode_avp_grouped_3gpp(avp::SERVICE_INFORMATION, &hybrid)
         );
+        // A CDF on this library reads them back by name (the dictionary
+        // knows MMS-Information as grouped), not as opaque octets.
+        let decoded = decode_sms_service_info(&data);
+        let mms = decoded
+            .get("Service-Information")
+            .and_then(|service| service.get("MMS-Information"))
+            .expect("MMS-Information decoded as a group");
+        assert_eq!(mms.get("Message-ID").and_then(|v| v.as_str()), Some("7"));
+        assert_eq!(mms.get("Message-Size").and_then(|v| v.as_u64()), Some(140));
+        assert_eq!(
+            mms.get("Delivery-Report-Requested")
+                .and_then(|v| v.as_u64()),
+            Some(1)
+        );
         // Nothing of MMS-Information without any of the three.
         let bare = SmsChargingData {
             sm_message_type: Some(0),
