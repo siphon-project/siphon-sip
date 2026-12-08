@@ -1256,6 +1256,11 @@
         "kind": "method_descriptor",
         "sig": "($self, ue_addr, ue_port_c=None, *, delay_secs=0.0)"
       },
+      "on_restored_binding_dropped": {
+        "doc": "Decorator: a handler called once per binding this process restored",
+        "kind": "builtin_function_or_method",
+        "sig": "(func)"
+      },
       "pcscf_port_c": {
         "doc": "The first configured P-CSCF protected client port.  A pair's own is",
         "kind": "getset_descriptor"
@@ -2940,6 +2945,11 @@
         "doc": "Nbsf_Management discovery \u2014 look up the PCF binding for a UE IP.",
         "kind": "method_descriptor",
         "sig": "($self, ue_ipv4=None, ue_ipv6=None)"
+      },
+      "pcscf_restoration": {
+        "doc": "Ask the PCF to restore the PDU session (PDN connection) of a UE this",
+        "kind": "method_descriptor",
+        "sig": "($self, ue_ipv4=None, ue_ipv6=None, dnn=None, supi=None, ip_domain=None, pcf_uri=None)"
       },
       "update_session": {
         "doc": "Update an N5 app session \u2014 media renegotiation (re-INVITE / UPDATE).",

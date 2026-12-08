@@ -13,6 +13,11 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Added
+
+- IPsec: `@ipsec.on_restored_binding_dropped`, called once per binding a restart restored but dropped because its security associations did not survive, as `handler(aor, contact, owned_elsewhere)`. The drop runs before the script exists, so until now a script never heard of it and those UEs stayed unreachable for terminating requests until their next refresh.
+- SBI: `sbi.pcscf_restoration(ue_ipv4|ue_ipv6, dnn=, supi=, ip_domain=, pcf_uri=)`, the P-CSCF restoration custom operation of Npcf_PolicyAuthorization (TS 29.514 clause 4.2.2.27). Returns `"requested"` or `"no_session"` (500 `PDU_SESSION_NOT_AVAILABLE`), raises `RuntimeError` otherwise.
+
 ### Fixed
 
 - Diameter: Session-Ids are unique across a node's peers (RFC 6733 §8.8). Each peer had its own counter starting at 1 and its own high part taken from the clock when it connected, so a node with several peers (one per DRA, say) that connected in the same second gave out the same Session-Id from each. A CDF or OCS keying sessions on the Session-Id then saw a new accounting or credit-control session arrive under an id it already held for another subscriber and refused it. One counter for the process now hands out every Session-Id, and its low part carries into the high part when it wraps.

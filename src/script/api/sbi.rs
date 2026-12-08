@@ -304,6 +304,59 @@ impl PySbi {
         })
     }
 
+    /// Ask the PCF to restore the PDU session (PDN connection) of a UE this
+    /// P-CSCF can no longer reach: the P-CSCF restoration custom operation
+    /// (TS 29.514 clause 4.2.2.27). The PCF tells the SMF (TS 29.512 clause
+    /// 4.2.3.18), which has the UE re-establish the session and so register
+    /// again (TS 23.380 clause 5). No app session is created.
+    ///
+    /// Exactly one of ``ue_ipv4`` / ``ue_ipv6`` (``ValueError`` otherwise).
+    /// ``dnn``, ``supi`` and ``ip_domain`` narrow the UE address; ``pcf_uri``
+    /// is the PCF to ask (else the configured one).
+    ///
+    /// Returns ``"requested"`` (204) or ``"no_session"`` (500
+    /// ``PDU_SESSION_NOT_AVAILABLE``: nothing to restore). Raises
+    /// ``RuntimeError`` on any other answer or a transport failure, so a
+    /// caller can retry.
+    ///
+    /// **Awaitable** — returns a coroutine, so `await` it.
+    #[pyo3(signature = (ue_ipv4=None, ue_ipv6=None, dnn=None, supi=None, ip_domain=None, pcf_uri=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn pcscf_restoration<'py>(
+        &self,
+        python: Python<'py>,
+        ue_ipv4: Option<&str>,
+        ue_ipv6: Option<&str>,
+        dnn: Option<&str>,
+        supi: Option<&str>,
+        ip_domain: Option<&str>,
+        pcf_uri: Option<&str>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        if ue_ipv4.is_some() == ue_ipv6.is_some() {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "sbi.pcscf_restoration: exactly one of ue_ipv4 and ue_ipv6 is required",
+            ));
+        }
+        let request = crate::sbi::npcf::PcscfRestorationRequestData {
+            ue_ipv4: ue_ipv4.map(String::from),
+            ue_ipv6: ue_ipv6.map(String::from),
+            dnn: dnn.map(String::from),
+            supi: supi.map(String::from),
+            ip_domain: ip_domain.map(String::from),
+        };
+        let client = Arc::clone(&self.client);
+        let target = pcf_uri.map(String::from);
+        crate::script::awaitable(python, async move {
+            match client.pcscf_restoration(target.as_deref(), &request).await {
+                Ok(crate::sbi::npcf::PcscfRestorationOutcome::Requested) => Ok("requested"),
+                Ok(crate::sbi::npcf::PcscfRestorationOutcome::NoSession) => Ok("no_session"),
+                Err(error) => Err(pyo3::exceptions::PyRuntimeError::new_err(format!(
+                    "sbi.pcscf_restoration failed: {error}"
+                ))),
+            }
+        })
+    }
+
     /// Update an N5 app session — media renegotiation (re-INVITE / UPDATE).
     ///
     /// Same kwarg shape as :func:`create_session` minus the addressing

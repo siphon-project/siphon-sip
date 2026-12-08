@@ -91,6 +91,9 @@ mod request;
 mod request_script;
 mod response;
 mod response_builder;
+mod restored_binding_drops;
+#[cfg(test)]
+mod restored_binding_drops_tests;
 mod rtpengine_events;
 mod sanitize;
 mod send;
@@ -995,6 +998,7 @@ pub async fn run(
     spawn_dialog_state_sweep(&state);
 
     spawn_registrar_events(&state, registrar_event_rx);
+    restored_binding_drops::spawn(&state);
 
     spawn_registrant_events(&state);
 
