@@ -17,6 +17,7 @@ entry, but a working config keeps working.
 
 - Diameter: Session-Ids are unique across a node's peers (RFC 6733 §8.8). Each peer had its own counter starting at 1 and its own high part taken from the clock when it connected, so a node with several peers (one per DRA, say) that connected in the same second gave out the same Session-Id from each. A CDF or OCS keying sessions on the Session-Id then saw a new accounting or credit-control session arrive under an id it already held for another subscriber and refused it. One counter for the process now hands out every Session-Id, and its low part carries into the high part when it wraps.
 - Metrics: the standalone Prometheus endpoint (`metrics.prometheus`) reports `siphon_registrations_active` as the registrar's count when scraped, as the admin `/metrics` does. Since the gauge stopped being a running sum, a node that serves Prometheus without the admin API read 0 however many phones were registered.
+- B2BUA: a call placed with `originate` on a deployment that is not otherwise a B2BUA (no `@b2bua.*` handler, no `control.inbound`) answers the far end's in-dialog requests. The request path only handed a BYE, re-INVITE, UPDATE, INFO, REFER, NOTIFY or PRACK to the B2BUA when B2BUA mode was on, so on such a deployment the phone's BYE got `481` and the call stayed up on siphon's side, and a session refresh got `481` too. A request on a call the B2BUA holds is now the B2BUA's whatever the mode; mode only decides who takes a new INVITE.
 
 ## [1.22.4] — 2026-12-08
 
