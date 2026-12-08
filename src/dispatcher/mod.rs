@@ -259,6 +259,8 @@ mod held_bye_tests;
 #[cfg(test)]
 mod hunt_path_tests;
 #[cfg(test)]
+mod in_dialog_auth_tests;
+#[cfg(test)]
 mod inbound_drop_tests;
 #[cfg(test)]
 mod inflight_invite_tests;
@@ -426,6 +428,8 @@ mod script_info_tests;
 mod script_refer_tests;
 #[cfg(test)]
 mod script_reoffer_body_tests;
+#[cfg(test)]
+mod sdp_origin_continuity_tests;
 #[cfg(test)]
 mod sdp_strip_tests;
 #[cfg(test)]

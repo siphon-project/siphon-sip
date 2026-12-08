@@ -946,6 +946,11 @@ pub fn handle_bridge_reinvite_response(
     if status_code < 200 {
         return;
     }
+    // A trunk that challenges every INVITE challenges this one too: answer it
+    // and keep the step pending on the retry.
+    if retry_challenged_in_dialog_request(call_id, branch, message, status_code, snapshot, state) {
+        return;
+    }
     let success = (200..300).contains(&status_code);
     settle_owned_leg_response(
         call_id,

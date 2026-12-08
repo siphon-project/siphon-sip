@@ -622,16 +622,28 @@ pub fn handle_b2bua_reinvite(
             }
         }
 
+        // A hold relayed to a party that is holding the call itself is offered
+        // `inactive` (RFC 3264 §8.4).
+        if let Some(inactive) = state
+            .call_actors
+            .leg_last_sdp(&call_id, !from_a_leg)
+            .and_then(|party| {
+                crate::media::direction::hold_offer_toward_a_holding_party(&forwarded.body, &party)
+            })
+        {
+            forwarded.body = inactive;
+        }
+
         // Own the o= identity toward the leg this re-INVITE is sent to (RFC 3264
         // §8): stable per-leg session-id + monotonic version, applied AFTER any
         // rtpengine rewrite so siphon's o= is final on the wire (address left as
         // rtpengine/sanitize set it — §8 keys on the session-id, not the address).
         if !forwarded.body.is_empty() {
-            if let Some((sess_id, version)) = state
+            if let Some(origin) = state
                 .call_actors
-                .reserve_leg_sdp_version(&call_id, !from_a_leg)
+                .reserve_leg_sdp_origin(&call_id, !from_a_leg)
             {
-                stamp_sdp_origin(&mut forwarded.body, &state.sdp_name, sess_id, version, None);
+                stamp_sdp_origin(&mut forwarded.body, &state.sdp_name, &origin, None);
             }
         }
 
@@ -1021,10 +1033,14 @@ fn one_legged_engine_answer(
 
     match answer_sdp {
         Ok(sdp) => {
-            // The answer is the session description now in force on the leg.
-            record_sdp_sent_to_leg(state, call_id, true, "application/sdp", sdp.as_bytes());
+            // The answer is the session description now in force on the leg, under
+            // the dialog's own `o=` at its next version (RFC 3264 §8): the engine
+            // numbers its answers on its own, and the caller has seen SDP from
+            // siphon in between.
+            let mut answer = sdp.into_bytes();
+            continue_sdp_origin_toward_leg(state, call_id, true, "application/sdp", &mut answer);
             debug!(call_id = %call_id, what, "B2BUA: answered a one-legged re-offer from the media engine");
-            Some(sdp.into_bytes())
+            Some(answer)
         }
         Err(error) => {
             error!(

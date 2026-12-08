@@ -16,6 +16,33 @@ entry, but a working config keeps working.
 ### Fixed
 
 - `WsSplitStarted` names the answerer on channel 1 of an ordinary dialled call once a branch answered, and after a transfer, `replace_peer` or `adopt_peer` put a new party in a slot, not only on a bridged pair: the B-leg's SIP Call-ID, as `DialAnswered` and `PeerReplaced` name it. It is read from the call as it stands when the split starts. After a transfer that replaced the caller, channel 0 now names the surviving callee the engine call was offered from, where it named the caller's slot. `sip_call_id` stays `null` only for a call with no second dialog.
+- Diameter: Session-Ids are unique across a node's peers (RFC 6733 §8.8). Each peer had its own counter starting at 1 and its own high part taken from the clock when it connected, so a node with several peers (one per DRA, say) that connected in the same second gave out the same Session-Id from each. A CDF or OCS keying sessions on the Session-Id then saw a new accounting or credit-control session arrive under an id it already held for another subscriber and refused it. One counter for the process now hands out every Session-Id, and its low part carries into the high part when it wraps.
+- Metrics: the standalone Prometheus endpoint (`metrics.prometheus`) reports `siphon_registrations_active` as the registrar's count when scraped, as the admin `/metrics` does. Since the gauge stopped being a running sum, a node that serves Prometheus without the admin API read 0 however many phones were registered.
+
+## [1.22.4] — 2026-12-08
+
+### Fixed
+
+- B2BUA: every SDP siphon sends on a dialog is one session (RFC 3264 §8). It keeps the `o=` username and session id of the first SDP siphon sent there, and the version moves on by one each time the SDP changes. Before this, a media engine's answer to a re-offer on a call nobody else was on (a hold or resume before a bridge) went out under the engine's own `o=`, and the dialog's counter stayed behind. The next re-INVITE siphon sent, such as a bridge's, then switched the username to `media.sdp_name` and moved the version backwards. The same applied to a control-plane answer after a relayed reliable provisional, and to a held early answer repeated in the 2xx.
+- B2BUA: a hold relayed to a party that is holding the call itself is offered `inactive`, not `sendonly` (RFC 3264 §8.4). This covers both the ordinary relay and the controller bridge relay. A phone that has the call on hold could refuse a `sendonly` offer with 488, ending the call.
+
+## [1.22.3] — 2026-12-07
+
+### Security
+
+- `serde_json` 1.0.157, for RUSTSEC-2026-0650 (parsing untrusted JSON into a `Value` could overflow the stack) and RUSTSEC-2026-0649 (a `RawValue` deserialized from a map skipped validation).
+
+### Changed
+
+- Diameter: the peer's `received <command> from peer` line for every application request is DEBUG, not INFO. The handler of the request logs it with its outcome; at INFO the line doubled every request in the log without saying more.
+- Diameter Rf: `Rf: sending ACR` is DEBUG, not INFO. A failed ACR is already a warning; a successful one is the CDF's to log.
+### Added
+
+- SMS charging: `rf_acr_*` take `message_id`, `message_size` and `delivery_report_requested` (the SM's TP-MR, TP-UDL and TP-SRR). They go in `MMS-Information` (877) beside `SMS-Information`, where TS 32.274 table 6.3.1.1.1 puts them; a CDF's SMS records (TS 32.298 `messageReference`) need the Message Id. `SmsChargingData` has the three fields, and the Diameter dictionary knows `MMS-Information` (grouped), `Message-ID`, `Message-Size` and `Delivery-Report-Requested`, so a CDF on this library reads them by name.
+### Fixed
+
+- A 401 or 407 to an in-dialog request siphon originates is answered with credentials, as a new transaction in the same dialog at the next CSeq with the same offer (RFC 3261 §22.2): the re-INVITEs of `bridge` (offer, anchor answer, release), a re-offer relayed across a bridge, session refreshes by re-INVITE or UPDATE, holds and media re-anchors, on either leg. A trunk that challenges every INVITE used to fail the bridge on its first re-INVITE and end the call. The cap is per request, so a long call is never ended by a later challenged refresh. A call with no credentials of its own (one a trunk sent siphon) answers with those of the outbound registration it came in on (its Request-URI user is the registered Contact user, from that registration's registrar or proxy), else those of the gateway its peer is; a siphon-originated REFER does the same. Unanswerable challenges fail as before, with a warning saying why.
+- `siphon_registrations_active` on `/metrics` is the registrar's count of registered AoRs, taken at the scrape as `/admin/metrics.json` already did. It was a running sum of increments and decrements from every path that adds or removes bindings (REGISTER, expiry, de-REGISTER, shared-store merge, restore eviction, force-unregister); they did not agree, and on a busy node the gauge went negative.
 
 ## [1.22.2] — 2026-12-04
 

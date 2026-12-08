@@ -247,6 +247,12 @@ pub fn relay_bridged_offer(
         },
         None => message.body.clone(),
     };
+    // A hold relayed to a party that is holding the call itself is offered
+    // `inactive` (RFC 3264 §8.4).
+    let offer = receiver_current_sdp
+        .as_deref()
+        .and_then(|party| crate::media::direction::hold_offer_toward_a_holding_party(&offer, party))
+        .unwrap_or(offer);
     // The sender's own new description, as the ordinary relay records it.
     state
         .call_actors
@@ -553,6 +559,11 @@ pub fn handle_bridge_relay_response(
     state: &DispatcherState,
 ) {
     if status_code < 200 {
+        return;
+    }
+    // A trunk that challenges every INVITE challenges this one too: answer it
+    // and keep the step pending on the retry.
+    if retry_challenged_in_dialog_request(call_id, branch, message, status_code, snapshot, state) {
         return;
     }
     let is_invite = method == "invite";

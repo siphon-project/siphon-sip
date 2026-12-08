@@ -46,29 +46,17 @@ use tokio::net::TcpListener;
 
 use super::MediaBackend;
 
+mod answer_local;
 mod offer_local;
 mod siprec;
 mod split;
+pub(crate) use answer_local::NATIVE_ENGINE_ANSWER;
 use offer_local::OfferLocalModel;
 pub(crate) use offer_local::{
     NATIVE_ENGINE_ANSWER_REFUSALS, NATIVE_ENGINE_LOCAL_OFFER, NATIVE_ENGINE_OFFER_LOCAL,
 };
 use split::SplitModel;
 pub(crate) use split::NATIVE_ENGINE_WS_SPLIT;
-
-/// The SDP answer the engine returns for every `answer_local`: its own address,
-/// so a test can tell the engine's answer from any SDP a peer sent.
-pub(crate) const NATIVE_ENGINE_ANSWER: &str = concat!(
-    "v=0\r\n",
-    "o=- 7 7 IN IP4 203.0.113.60\r\n",
-    "s=-\r\n",
-    "c=IN IP4 203.0.113.60\r\n",
-    "t=0 0\r\n",
-    "m=audio 51000 RTP/AVP 0 101\r\n",
-    "a=rtpmap:0 PCMU/8000\r\n",
-    "a=rtpmap:101 telephone-event/8000\r\n",
-    "a=sendrecv\r\n",
-);
 
 /// The SDP the engine returns for every `offer` and `reoffer`: the relay side
 /// it presents to the leg the offer is for, on an address of its own.
@@ -1129,7 +1117,7 @@ impl NativeTestEngine {
                                     detail: Some(sdp.clone()),
                                     ..Recorded::new("answer_local", call_id, from_tag)
                                 }),
-                                Some(NATIVE_ENGINE_ANSWER.to_string()),
+                                Some(answer_local::native_engine_answer_to(sdp)),
                                 true,
                                 false,
                             ),

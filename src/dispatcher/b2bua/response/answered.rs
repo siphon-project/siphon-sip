@@ -1,6 +1,7 @@
 //! The B-leg answered: `@b2bua.on_answer`, the session timer, and turning
 //! the B-leg 2xx into the A-leg's.
 
+use crate::b2bua::actor::SdpOrigin;
 use crate::dispatcher::*;
 
 /// A 2xx (or a retransmit of one) on the B-leg: run `@b2bua.on_answer`,
@@ -762,10 +763,8 @@ fn carry_answer_owed_to_caller(
         }
         (None, Some(mut answer)) if on_this_dialog => {
             debug!(call_id = %call_id, "B2BUA: the callee's 2xx carries no SDP, the caller's carries the answer a script kept out of the provisional (RFC 3261 §13.2.1)");
-            if let Some((session_id, version)) =
-                state.call_actors.reserve_leg_sdp_version(call_id, true)
-            {
-                stamp_sdp_origin(&mut answer, &state.sdp_name, session_id, version, None);
+            if let Some(origin) = state.call_actors.reserve_leg_sdp_origin(call_id, true) {
+                stamp_sdp_origin(&mut answer, &state.sdp_name, &origin, None);
             }
             set_sdp_body(response, answer.clone(), "application/sdp");
             state.call_actors.set_leg_sent_sdp(call_id, true, answer);
@@ -878,14 +877,15 @@ fn origin_after_preview(
     response: &SipMessage,
     state: &DispatcherState,
     snapshot: &BLegResponseSnapshot,
-) -> Option<(u64, u64)> {
+) -> Option<SdpOrigin> {
     let (Some(preview), true) = previewed_answer(call_id, state, snapshot) else {
         return None;
     };
     if !caller_is_owed_the_answer(call_id, state) {
         return None;
     }
-    let (session_id, previewed_version) = sdp_origin_identity(&preview)?;
+    let previewed = sdp_origin_identity(&preview)?;
+    let (session_id, previewed_version) = (previewed.session_id, previewed.version);
     let content_type = message_content_type(response);
     let mut as_sent = response.body.clone();
     if !state.sdp_strip_attributes.is_empty() {
@@ -910,10 +910,14 @@ fn origin_after_preview(
     };
     // The caller's dialog takes the session over: what siphon sends it next has
     // the version after this one (RFC 3264 §8).
+    let origin = SdpOrigin {
+        version,
+        ..previewed
+    };
     state
         .call_actors
-        .adopt_leg_sent_sdp(call_id, true, preview, Some((session_id, version)));
-    Some((session_id, version))
+        .adopt_leg_sent_sdp(call_id, true, preview, Some(origin.clone()));
+    Some(origin)
 }
 
 /// Turn the B-leg 2xx into the A-leg's answer: rewrite the dialog headers
@@ -994,11 +998,20 @@ pub fn prepare_a_leg_answer(
     // Behind siphon's own early answer the caller's 2xx repeats that answer
     // byte for byte, its `o=` included (RFC 6337 §3.1.1).
     let held = super::super::present_held_answer(state, call_id, response, true);
-    if !held && !response.body.is_empty() {
+    if held {
+        // siphon's own early answer, repeated: when no reliable provisional put it
+        // in force, it is the first SDP the caller's dialog takes its `o=` from.
+        let content_type = message_content_type(response).to_string();
+        if continue_sdp_origin_toward_leg(state, call_id, true, &content_type, &mut response.body) {
+            response
+                .headers
+                .set("Content-Length", response.body.len().to_string());
+        }
+    } else if !response.body.is_empty() {
         let origin = origin_after_preview(call_id, response, state, snapshot)
-            .or_else(|| state.call_actors.reserve_leg_sdp_version(call_id, true));
-        if let Some((sess_id, version)) = origin {
-            stamp_sdp_origin(&mut response.body, &state.sdp_name, sess_id, version, None);
+            .or_else(|| state.call_actors.reserve_leg_sdp_origin(call_id, true));
+        if let Some(origin) = origin {
+            stamp_sdp_origin(&mut response.body, &state.sdp_name, &origin, None);
             response
                 .headers
                 .set("Content-Length", response.body.len().to_string());

@@ -33,7 +33,7 @@ pub fn entry_from_config(
     // With a proxy the registrar is only the Request-URI: it is never resolved.
     let planned = RegistrarDestination::plan(&entry_config.registrar, entry_transport, proxy);
     let transport_type = planned.transport;
-    let destination = planned.resolve(&format!(
+    let (destination, peer_addresses) = planned.resolve_all(&format!(
         "registrant host {}",
         entry_config
             .registrar
@@ -63,6 +63,7 @@ pub fn entry_from_config(
         entry.address_str = Some(address_str);
     }
     entry = entry.with_outbound_proxy(proxy);
+    entry.peer_addresses = peer_addresses;
     entry.contact_user = super::parse_contact_user(
         "registrant contact_user",
         entry_config.contact_user.as_deref(),
