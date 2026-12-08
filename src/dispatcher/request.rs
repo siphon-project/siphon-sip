@@ -16,6 +16,18 @@ pub(super) fn to_has_tag(message: &SipMessage) -> bool {
         .unwrap_or(false)
 }
 
+/// Is `message` on a call the B2BUA holds, by its Call-ID?
+///
+/// The test for an in-dialog request being the B2BUA's to answer. It is not
+/// gated on B2BUA mode: a call `originate` placed is held here on a deployment
+/// with no `@b2bua.*` handler and no `control.inbound` as well.
+pub(super) fn is_b2bua_call(message: &SipMessage, state: &DispatcherState) -> bool {
+    message
+        .headers
+        .call_id()
+        .is_some_and(|call_id| state.call_actors.find_by_sip_call_id(call_id).is_some())
+}
+
 /// Must this request be answered 481 because its B2BUA dialog is already gone?
 ///
 /// RFC 3261 §12.2.2 — a request whose dialog identifier matches no existing
@@ -544,39 +556,34 @@ pub(super) fn handle_request_after_queue(
         return;
     }
 
-    // Check if B2BUA mode should handle this INVITE
+    // An in-dialog request on a call the B2BUA holds is the B2BUA's to answer,
+    // as the UAS of that dialog (RFC 3261 §12.2.2), whether or not B2BUA mode
+    // is on: `originate` places calls on a deployment with no `@b2bua.*`
+    // handler and no `control.inbound`, and the phone's BYE, refresh or UPDATE
+    // on one matches no dialog the proxy path knows. The call store is the
+    // test, mode only decides who takes a new INVITE.
     let engine_state = state.engine.state();
-    if method == "INVITE" && b2bua_mode_active(&engine_state, state) {
-        // Detect re-INVITE (has To-tag + matches existing call)
-        let to_tag = message.headers.get("To").and_then(|t| {
-            t.split(';')
-                .find(|p| p.trim().starts_with("tag="))
-                .map(|t| t.trim().trim_start_matches("tag=").to_string())
-        });
-        let sip_call_id = message.headers.get("Call-ID").map(|s| s.to_string());
-
-        let is_reinvite = to_tag.is_some()
-            && sip_call_id
-                .as_ref()
-                .map(|cid| state.call_actors.find_by_sip_call_id(cid).is_some())
-                .unwrap_or(false);
-
-        if is_reinvite {
+    if method == "INVITE" {
+        // A re-INVITE: a To-tag, on a call the B2BUA holds.
+        if to_has_tag(&message) && is_b2bua_call(&message, state) {
             drop(engine_state);
             handle_b2bua_reinvite(inbound, message, state);
             return;
         }
 
-        // An INVITE the B2BUA does not take (its `on_invite` handlers are all
-        // filtered by Request-URI and none matches, or it is in-dialog on a
-        // dialog the proxy path set up) goes on down the proxy path below.
-        if b2bua_takes_invite(&engine_state, state, &message) {
+        // An INVITE the B2BUA does not take (B2BUA mode is off, its
+        // `on_invite` handlers are all filtered by Request-URI and none
+        // matches, or it is in-dialog on a dialog the proxy path set up) goes
+        // on down the proxy path below.
+        if b2bua_mode_active(&engine_state, state)
+            && b2bua_takes_invite(&engine_state, state, &message)
+        {
             drop(engine_state);
             handle_b2bua_invite(inbound, message, state);
             return;
         }
     }
-    if method == "BYE" && b2bua_mode_active(&engine_state, state) {
+    if method == "BYE" {
         // Check if this BYE belongs to a B2BUA call
         let sip_call_id = message.headers.get("Call-ID").map(|s| s.to_string());
         if let Some(ref sip_call_id) = sip_call_id {
@@ -619,36 +626,30 @@ pub(super) fn handle_request_after_queue(
     } else {
         None
     };
-    if method == "UPDATE" && b2bua_mode_active(&engine_state, state) {
+    if method == "UPDATE" {
         // RFC 3311 in-dialog UPDATE belonging to a B2BUA call: bridge it
         // across like a re-INVITE. Calls that don't match a tracked B2BUA
         // dialog fall through to proxy mode (correct for stateless UPDATE
         // forwarding by non-B2BUA scripts).
-        let sip_call_id = message.headers.get("Call-ID").map(|s| s.to_string());
-        if let Some(ref sip_call_id) = sip_call_id {
-            if state.call_actors.find_by_sip_call_id(sip_call_id).is_some() {
-                drop(engine_state);
-                handle_b2bua_update(inbound, message, state);
-                return;
-            }
+        if is_b2bua_call(&message, state) {
+            drop(engine_state);
+            handle_b2bua_update(inbound, message, state);
+            return;
         }
     }
-    if method == "INFO" && b2bua_mode_active(&engine_state, state) {
+    if method == "INFO" {
         // RFC 6086 in-dialog INFO on a tracked B2BUA call. Without this it took
         // the proxy path and was answered `405` (no `@proxy.on_request` covering
         // INFO) or routed by Request-URI, so it never crossed a two-leg call and
         // a DTMF digit sent as INFO was dropped. Calls that match no tracked
         // B2BUA dialog still fall through to proxy mode.
-        let sip_call_id = message.headers.get("Call-ID").map(|s| s.to_string());
-        if let Some(ref sip_call_id) = sip_call_id {
-            if state.call_actors.find_by_sip_call_id(sip_call_id).is_some() {
-                drop(engine_state);
-                handle_b2bua_info(inbound, message, state);
-                return;
-            }
+        if is_b2bua_call(&message, state) {
+            drop(engine_state);
+            handle_b2bua_info(inbound, message, state);
+            return;
         }
     }
-    if method == "REFER" && b2bua_mode_active(&engine_state, state) {
+    if method == "REFER" {
         // RFC 3515 in-dialog REFER belonging to a B2BUA call: siphon owns the
         // transfer (fire @b2bua.on_refer, then terminate / forward / reject).
         // This intercept MUST run before the generic proxy path below — an
@@ -656,29 +657,23 @@ pub(super) fn handle_request_after_queue(
         // at siphon's advertised address and loop (the storm this fixes). A
         // REFER on a Call-ID that matches no tracked B2BUA call falls through
         // (out-of-dialog REFER handled by proxy scripts, unchanged).
-        let sip_call_id = message.headers.get("Call-ID").map(|s| s.to_string());
-        if let Some(ref sip_call_id) = sip_call_id {
-            if state.call_actors.find_by_sip_call_id(sip_call_id).is_some() {
-                drop(engine_state);
-                handle_b2bua_refer(inbound, message, state);
-                return;
-            }
+        if is_b2bua_call(&message, state) {
+            drop(engine_state);
+            handle_b2bua_refer(inbound, message, state);
+            return;
         }
     }
-    if method == "NOTIFY" && b2bua_mode_active(&engine_state, state) {
+    if method == "NOTIFY" {
         // In-dialog NOTIFY belonging to a B2BUA call — the sipfrag progress of a
         // REFER subscription (RFC 3515 §2.4). Either a subscription siphon owns
         // (siphon-originated transfer: 200 OK + read the sipfrag) or the far
         // end's NOTIFY on a transparent transfer (bridge it to the referrer).
         // A NOTIFY on a Call-ID matching no tracked call falls through to the
         // proxy path (presence/reg-event etc., unchanged).
-        let sip_call_id = message.headers.get("Call-ID").map(|s| s.to_string());
-        if let Some(ref sip_call_id) = sip_call_id {
-            if state.call_actors.find_by_sip_call_id(sip_call_id).is_some() {
-                drop(engine_state);
-                handle_b2bua_notify(inbound, message, state);
-                return;
-            }
+        if is_b2bua_call(&message, state) {
+            drop(engine_state);
+            handle_b2bua_notify(inbound, message, state);
+            return;
         }
     }
     if method == "PRACK" {
@@ -687,15 +682,10 @@ pub(super) fn handle_request_after_queue(
         // siphon answers it and releases what waited for it. The callee's
         // provisionals are PRACKed on the B-leg by siphon itself, so a caller's
         // PRACK is never relayed.
-        if b2bua_mode_active(&engine_state, state) {
-            let sip_call_id = message.headers.get("Call-ID").map(|s| s.to_string());
-            if let Some(ref sip_call_id) = sip_call_id {
-                if state.call_actors.find_by_sip_call_id(sip_call_id).is_some() {
-                    drop(engine_state);
-                    handle_b2bua_prack(inbound, message, state);
-                    return;
-                }
-            }
+        if is_b2bua_call(&message, state) {
+            drop(engine_state);
+            handle_b2bua_prack(inbound, message, state);
+            return;
         }
 
         // A PRACK for a reliable provisional still tracked for retransmission: a
