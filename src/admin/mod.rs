@@ -2045,6 +2045,7 @@ mod tests {
     /// live S-CSCF.
     #[tokio::test]
     async fn metrics_scrape_reports_the_registrations_held() {
+        let _guard = crate::metrics::REGISTRATIONS_GAUGE_TEST_LOCK.lock().await;
         crate::metrics::init().unwrap();
         let app = test_app();
         crate::metrics::try_metrics()

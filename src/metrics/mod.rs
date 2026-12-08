@@ -47,6 +47,12 @@ static CUSTOM_METRICS: OnceLock<Arc<CustomMetrics>> = OnceLock::new();
 /// how the gauge ended up reading zero forever in the first place.
 static STARTED_AT: OnceLock<std::time::Instant> = OnceLock::new();
 
+/// Held by every test that sets `siphon_registrations_active` and reads it
+/// back: the gauge is one global, and tests run in parallel.
+#[cfg(test)]
+pub(crate) static REGISTRATIONS_GAUGE_TEST_LOCK: tokio::sync::Mutex<()> =
+    tokio::sync::Mutex::const_new(());
+
 /// Access the global metrics instance. Returns `None` if not initialized.
 pub fn metrics() -> Option<&'static SiphonMetrics> {
     METRICS.get()
