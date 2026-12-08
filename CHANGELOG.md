@@ -13,6 +13,10 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Fixed
+
+- `WsSplitStarted` names the answerer on channel 1 of an ordinary dialled call once a branch answered, and after a transfer, `replace_peer` or `adopt_peer` put a new party in a slot, not only on a bridged pair: the B-leg's SIP Call-ID, as `DialAnswered` and `PeerReplaced` name it. It is read from the call as it stands when the split starts. After a transfer that replaced the caller, channel 0 now names the surviving callee the engine call was offered from, where it named the caller's slot. `sip_call_id` stays `null` only for a call with no second dialog.
+
 ## [1.22.2] — 2026-12-04
 
 ### Added

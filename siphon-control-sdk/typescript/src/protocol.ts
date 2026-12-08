@@ -934,9 +934,11 @@ export interface WsSplitChannel {
   /** `offerer` or `answerer`. */
   party: string;
   /**
-   * The SIP Call-ID of that party's dialog, which is the id of its channel on
-   * this rail. `null` when siphon holds no dialog for it: the answerer of a
-   * call that is not a bridged pair.
+   * The SIP Call-ID of that party's dialog: the id of its channel on this rail
+   * when it has one (a leg a `dial` placed has none). Named for a bridged pair
+   * and for a dialled call once a branch answered, also after a transfer,
+   * `replace_peer` or `adopt_peer`. `null` only when siphon holds no second
+   * dialog for the call.
    */
   sip_call_id: string | null;
 }
