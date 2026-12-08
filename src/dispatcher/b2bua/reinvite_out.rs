@@ -128,8 +128,8 @@ pub fn b2bua_send_script_reinvite(
     extras.body_with(Some(&sdp))?;
     let mut sdp = sdp;
     if session_in_force {
-        if let Some((_, version)) = state.call_actors.reserve_leg_sdp_version(call_id, on_a_leg) {
-            advance_sdp_version(&mut sdp, version);
+        if let Some(origin) = state.call_actors.reserve_leg_sdp_origin(call_id, on_a_leg) {
+            advance_sdp_version(&mut sdp, origin.version);
         }
         if !state.sdp_strip_attributes.is_empty() {
             crate::media::sdp::strip_attributes(&mut sdp, &state.sdp_strip_attributes);

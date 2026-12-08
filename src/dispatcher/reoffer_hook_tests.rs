@@ -182,6 +182,45 @@ async fn a_hold_and_its_resume_are_shown_before_they_are_relayed_and_after_they_
     );
 }
 
+/// RFC 3264 §8.4: the callee holds the caller, then the caller holds too. The
+/// callee, holding the call itself, is offered `inactive`; the test above, where
+/// the callee is not holding, is the control that sees the same hold `sendonly`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hold_relayed_to_a_callee_already_holding_is_offered_inactive() {
+    let call = call_deciding(83015, "pass");
+    let (caller, callee) = (caller_of(&call), callee_of(&call));
+    acks(&call.dispatcher.state, &caller);
+
+    let sent = offers(
+        &call,
+        &callee,
+        "INVITE",
+        2,
+        Some(&callee_sdp(&call, "a=sendonly\r\n")),
+    );
+    let relayed = sent_with(&sent, call.a.1, Method::Invite).expect("the callee's hold is relayed");
+    answers(
+        &call,
+        call.a.1,
+        &relayed,
+        &caller_sdp(&call, "a=recvonly\r\n"),
+    );
+
+    let sent = offers(
+        &call,
+        &caller,
+        "INVITE",
+        2,
+        Some(&caller_sdp(&call, "a=sendonly\r\n")),
+    );
+    let relayed = sent_with(&sent, call.b.1, Method::Invite).expect("the caller's hold is relayed");
+    assert!(
+        body_of(&relayed).contains("a=inactive") && !body_of(&relayed).contains("a=sendonly"),
+        "{}",
+        body_of(&relayed)
+    );
+}
+
 /// The `call` an `on_reoffer` handler is shown carries the call's own state:
 /// a call both parties are talking on reads `answered`, not the `calling` a
 /// freshly built `Call` starts at.

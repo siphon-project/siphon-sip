@@ -13,6 +13,11 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Fixed
+
+- B2BUA: every SDP siphon sends on a dialog is one session (RFC 3264 §8). It keeps the `o=` username and session id of the first SDP siphon sent there, and the version moves on by one each time the SDP changes. Before this, a media engine's answer to a re-offer on a call nobody else was on (a hold or resume before a bridge) went out under the engine's own `o=`, and the dialog's counter stayed behind. The next re-INVITE siphon sent, such as a bridge's, then switched the username to `media.sdp_name` and moved the version backwards. The same applied to a control-plane answer after a relayed reliable provisional, and to a held early answer repeated in the 2xx.
+- B2BUA: a hold relayed to a party that is holding the call itself is offered `inactive`, not `sendonly` (RFC 3264 §8.4). This covers both the ordinary relay and the controller bridge relay. A phone that has the call on hold could refuse a `sendonly` offer with 488, ending the call.
+
 ## [1.22.3] — 2026-12-07
 
 ### Security

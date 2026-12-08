@@ -429,6 +429,8 @@ mod script_refer_tests;
 #[cfg(test)]
 mod script_reoffer_body_tests;
 #[cfg(test)]
+mod sdp_origin_continuity_tests;
+#[cfg(test)]
 mod sdp_strip_tests;
 #[cfg(test)]
 mod seat_reoffer_tests;

@@ -867,14 +867,13 @@ pub fn b2bua_dial_b_leg(
     // emit. Keeps the o= address = siphon's advertised address (as the sanitize
     // above does) for topology hiding. Empty body → no-op.
     if !b_leg_invite.body.is_empty() {
+        let origin = b_leg.dialog.reserve_sdp_origin();
         stamp_sdp_origin(
             &mut b_leg_invite.body,
             &state.sdp_name,
-            b_leg.dialog.sdp_session_id,
-            b_leg.dialog.sdp_version,
+            &origin,
             Some(&identity_host),
         );
-        b_leg.dialog.sdp_version += 1;
         b_leg_invite
             .headers
             .set("Content-Length", b_leg_invite.body.len().to_string());
