@@ -11,6 +11,7 @@ mod python_thread;
 pub(crate) mod shutdown_sequence;
 use shutdown_sequence::run_shutdown_sequence;
 mod event_clock;
+mod prometheus;
 mod registrar_backend;
 mod restored_stream_eviction;
 mod sbi_callbacks;
@@ -18,8 +19,6 @@ mod sbi_notif_tls;
 
 #[cfg(test)]
 mod event_clock_tests;
-#[cfg(test)]
-mod prometheus_scrape_tests;
 #[cfg(test)]
 mod sbi_callbacks_tests;
 #[cfg(test)]
@@ -101,18 +100,6 @@ pub struct SiphonServer {
     diameter_handlers: Vec<crate::diameter::native::NativeHandlers>,
     /// What `run` did to `RLIMIT_NOFILE`, logged once logging is up.
     nofile_limit: Option<crate::fd_limit::RaiseOutcome>,
-}
-
-/// What the standalone Prometheus endpoint (`metrics.prometheus`) answers.
-/// `siphon_registrations_active` is the registrar's count when it is read, as
-/// on the admin `/metrics`: the gauge is no longer a running sum, so without
-/// this a node serving Prometheus without the admin API read 0 however many
-/// were registered.
-fn prometheus_scrape(registrar: Option<&crate::registrar::Registrar>) -> String {
-    if let Some(registrar) = registrar {
-        registrar.publish_registration_count();
-    }
-    crate::metrics::encode_metrics()
 }
 
 impl SiphonServer {
@@ -2251,45 +2238,12 @@ impl SiphonServer {
         };
 
         // --- Prometheus metrics endpoint ---
-        if let Some(ref metrics_config) = config.metrics {
-            if let Some(ref prom_config) = metrics_config.prometheus {
-                let listen_addr: std::net::SocketAddr =
-                    prom_config.listen.parse().unwrap_or_else(|error| {
-                        eprintln!(
-                            "Invalid metrics listen address '{}': {error}",
-                            prom_config.listen
-                        );
-                        std::process::exit(1);
-                    });
-                let path = prom_config.path.clone();
-                let cors = prom_config.cors.clone();
-                tokio::spawn(async move {
-                    use axum::{routing::get, Router};
-                    let mut app = Router::new().route(
-                        &path,
-                        get(|| async {
-                            prometheus_scrape(
-                                crate::script::api::registrar_arc()
-                                    .map(|registrar| registrar.as_ref()),
-                            )
-                        }),
-                    );
-                    if let Some(layer) = cors.as_ref().and_then(crate::cors::build_cors_layer) {
-                        app = app.layer(layer);
-                    }
-                    info!(addr = %listen_addr, path = %path, "Prometheus metrics endpoint started");
-                    match tokio::net::TcpListener::bind(listen_addr).await {
-                        Ok(listener) => {
-                            if let Err(error) = axum::serve(listener, app).await {
-                                error!("metrics HTTP server failed: {error}");
-                            }
-                        }
-                        Err(error) => {
-                            error!(addr = %listen_addr, "failed to bind metrics listener: {error}");
-                        }
-                    }
-                });
-            }
+        if let Some(prom_config) = config
+            .metrics
+            .as_ref()
+            .and_then(|metrics| metrics.prometheus.as_ref())
+        {
+            prometheus::spawn(prom_config);
         }
 
         // Every listener and what it advertises, shared by the dispatcher and
