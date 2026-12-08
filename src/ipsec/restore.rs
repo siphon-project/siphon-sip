@@ -37,6 +37,7 @@ use tracing::{error, warn};
 
 use super::retire::SA_RETIRE_GRACE;
 use super::IpsecManager;
+use crate::registrar::restore_eviction::EvictedBinding;
 use crate::registrar::{Contact, ContactKind, Registrar};
 use crate::transport::OutboundMessage;
 
@@ -45,6 +46,9 @@ use crate::transport::OutboundMessage;
 #[derive(Default)]
 pub(super) struct OrphanedFlows {
     pub(super) endpoints: DashMap<SocketAddr, Instant>,
+    /// The bindings dropped at startup, until the dispatcher hands them to the
+    /// script ([`IpsecManager::take_dropped_at_startup`]).
+    dropped: std::sync::Mutex<Vec<EvictedBinding>>,
 }
 
 impl IpsecManager {
@@ -96,7 +100,30 @@ impl IpsecManager {
                     .or_insert(until);
             }
         }
-        evicted.len()
+        let count = evicted.len();
+        if count > 0 {
+            self.orphaned_flows
+                .dropped
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .extend(evicted);
+        }
+        count
+    }
+
+    /// The bindings [`drop_restored_bindings_without_sa`](Self::drop_restored_bindings_without_sa)
+    /// dropped, taken out once: the dispatcher hands them to the script's
+    /// `@ipsec.on_restored_binding_dropped` when it starts, so a P-CSCF can
+    /// start P-CSCF restoration (TS 23.380 clause 5) for each instead of
+    /// waiting for a terminating request to find the UE unreachable.
+    pub fn take_dropped_at_startup(&self) -> Vec<EvictedBinding> {
+        std::mem::take(
+            &mut *self
+                .orphaned_flows
+                .dropped
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
     }
 
     /// Whether `message` must not leave: a request to a UE endpoint whose

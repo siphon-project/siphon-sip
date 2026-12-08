@@ -849,6 +849,37 @@ impl PyIpsec {
 
 #[pymethods]
 impl PyIpsec {
+    /// Decorator: a handler called once per binding this process restored
+    /// but dropped at startup because its security associations did not
+    /// survive the restart, as ``handler(aor, contact, owned_elsewhere)``.
+    /// ``contact`` is the ``Contact`` as it was restored (``received`` is the
+    /// UE address it registered from); ``owned_elsewhere`` is True when
+    /// another instance accepted that REGISTER and still holds it.
+    ///
+    /// Called once the script is loaded, before any of those UEs could come
+    /// back. A P-CSCF starts P-CSCF restoration for each
+    /// (``sbi.pcscf_restoration``), so a UE that would otherwise stay
+    /// unreachable for terminating requests until its next refresh registers
+    /// again at once (TS 23.380 clause 5). Keep the handler short: hand the work
+    /// to a task, as every binding of the restart is handed over in turn.
+    #[staticmethod]
+    fn on_restored_binding_dropped(python: Python<'_>, func: Py<PyAny>) -> PyResult<Py<PyAny>> {
+        let asyncio = python.import("asyncio")?;
+        let is_async = asyncio
+            .call_method1("iscoroutinefunction", (func.bind(python),))?
+            .is_truthy()?;
+        python.import("_siphon_registry")?.call_method1(
+            "register",
+            (
+                "ipsec.on_restored_binding_dropped",
+                python.None(),
+                func.bind(python),
+                is_async,
+            ),
+        )?;
+        Ok(func)
+    }
+
     /// The first configured P-CSCF protected client port.  A pair's own is
     /// :attr:`SecurityServerParams.port_c` (or :attr:`SAHandle.pcscf_port_c`).
     #[getter]

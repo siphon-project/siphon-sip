@@ -13,6 +13,11 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Added
+
+- IPsec: `@ipsec.on_restored_binding_dropped`, called once per binding a restart restored but dropped because its security associations did not survive, as `handler(aor, contact, owned_elsewhere)`. The drop runs before the script exists, so until now a script never heard of it and those UEs stayed unreachable for terminating requests until their next refresh.
+- SBI: `sbi.pcscf_restoration(ue_ipv4|ue_ipv6, dnn=, supi=, ip_domain=, pcf_uri=)`, the P-CSCF restoration custom operation of Npcf_PolicyAuthorization (TS 29.514 clause 4.2.2.27). Returns `"requested"` or `"no_session"` (500 `PDU_SESSION_NOT_AVAILABLE`), raises `RuntimeError` otherwise.
+
 ### Fixed
 
 - `WsSplitStarted` names the answerer on channel 1 of an ordinary dialled call once a branch answered, and after a transfer, `replace_peer` or `adopt_peer` put a new party in a slot, not only on a bridged pair: the B-leg's SIP Call-ID, as `DialAnswered` and `PeerReplaced` name it. It is read from the call as it stands when the split starts. After a transfer that replaced the caller, channel 0 now names the surviving callee the engine call was offered from, where it named the caller's slot. `sip_call_id` stays `null` only for a call with no second dialog.
