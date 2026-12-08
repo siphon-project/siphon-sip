@@ -13,6 +13,8 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+## [1.22.4] — 2026-12-08
+
 ### Fixed
 
 - B2BUA: every SDP siphon sends on a dialog is one session (RFC 3264 §8). It keeps the `o=` username and session id of the first SDP siphon sent there, and the version moves on by one each time the SDP changes. Before this, a media engine's answer to a re-offer on a call nobody else was on (a hold or resume before a bridge) went out under the engine's own `o=`, and the dialog's counter stayed behind. The next re-INVITE siphon sent, such as a bridge's, then switched the username to `media.sdp_name` and moved the version backwards. The same applied to a control-plane answer after a relayed reliable provisional, and to a held early answer repeated in the 2xx.
