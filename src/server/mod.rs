@@ -19,6 +19,8 @@ mod sbi_notif_tls;
 #[cfg(test)]
 mod event_clock_tests;
 #[cfg(test)]
+mod prometheus_scrape_tests;
+#[cfg(test)]
 mod sbi_callbacks_tests;
 #[cfg(test)]
 mod sbi_notif_tls_tests;
@@ -99,6 +101,18 @@ pub struct SiphonServer {
     diameter_handlers: Vec<crate::diameter::native::NativeHandlers>,
     /// What `run` did to `RLIMIT_NOFILE`, logged once logging is up.
     nofile_limit: Option<crate::fd_limit::RaiseOutcome>,
+}
+
+/// What the standalone Prometheus endpoint (`metrics.prometheus`) answers.
+/// `siphon_registrations_active` is the registrar's count when it is read, as
+/// on the admin `/metrics`: the gauge is no longer a running sum, so without
+/// this a node serving Prometheus without the admin API read 0 however many
+/// were registered.
+fn prometheus_scrape(registrar: Option<&crate::registrar::Registrar>) -> String {
+    if let Some(registrar) = registrar {
+        registrar.publish_registration_count();
+    }
+    crate::metrics::encode_metrics()
 }
 
 impl SiphonServer {
@@ -2251,8 +2265,15 @@ impl SiphonServer {
                 let cors = prom_config.cors.clone();
                 tokio::spawn(async move {
                     use axum::{routing::get, Router};
-                    let mut app = Router::new()
-                        .route(&path, get(|| async { crate::metrics::encode_metrics() }));
+                    let mut app = Router::new().route(
+                        &path,
+                        get(|| async {
+                            prometheus_scrape(
+                                crate::script::api::registrar_arc()
+                                    .map(|registrar| registrar.as_ref()),
+                            )
+                        }),
+                    );
                     if let Some(layer) = cors.as_ref().and_then(crate::cors::build_cors_layer) {
                         app = app.layer(layer);
                     }
