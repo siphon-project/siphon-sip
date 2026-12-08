@@ -13,6 +13,10 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Fixed
+
+- Diameter: Session-Ids are unique across a node's peers (RFC 6733 §8.8). Each peer had its own counter starting at 1 and its own high part taken from the clock when it connected, so a node with several peers (one per DRA, say) that connected in the same second gave out the same Session-Id from each. A CDF or OCS keying sessions on the Session-Id then saw a new accounting or credit-control session arrive under an id it already held for another subscriber and refused it. One counter for the process now hands out every Session-Id, and its low part carries into the high part when it wraps.
+
 ## [1.22.4] — 2026-12-08
 
 ### Fixed
