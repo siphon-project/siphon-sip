@@ -208,14 +208,20 @@ pub(super) fn publish_ws_bridge_ended(
 /// the engine only knows "offerer" and "answerer" and which leg siphon made
 /// the offerer is not something a controller can see: channel 0 is the
 /// offerer, the party whose engine tag is `from_tag`; channel 1 the answerer.
-/// The answerer's `sip_call_id` is `null` when siphon holds no dialog for it
-/// (a call that is not a bridged pair).
+/// A bridged pair is named from the parties recorded on its engine call, any
+/// other call from its two dialogs (see [`split_channels_from_call`]). The
+/// answerer's `sip_call_id` is `null` when siphon holds no second dialog.
 pub(super) fn publish_ws_split_started(
     state: &DispatcherState,
     started: &crate::rtpengine::events::WsSplitStarted,
 ) {
     let (offerer, answerer) = match state.rtpengine_sessions.as_ref() {
-        Some(store) => store.split_channels(&started.call_id, &started.from_tag),
+        Some(store) => match store.split_channels(&started.call_id, &started.from_tag) {
+            named @ (_, Some(_)) => named,
+            unnamed => split_channels_from_call(state, &started.call_id, &started.from_tag)
+                .map(|(offerer, answerer)| (offerer, Some(answerer)))
+                .unwrap_or(unnamed),
+        },
         None => (started.call_id.clone(), None),
     };
     publish_engine_event(
@@ -234,6 +240,65 @@ pub(super) fn publish_ws_split_started(
             ],
         }),
     );
+}
+
+/// The `(offerer, answerer)` SIP Call-IDs of a split on a call whose two
+/// dialogs siphon hosts as one B2BUA call: a dial a branch answered, and the
+/// same call after a transfer, `replace_peer` or `adopt_peer` put a new party
+/// in a slot. Read from the call as it stands, so a replacement is followed
+/// without anything recorded for it.
+///
+/// The call's media session names the A-leg's party on `from_tag` and the
+/// winning B-leg's on `to_tag`; the engine names the offerer by one of the
+/// two, which after a transfer from the caller is the surviving callee.
+/// `None` for a bridged call (its parties are recorded on the engine call), a
+/// call with no answered B-leg, and a tag that is neither party's.
+///
+/// Also `None` when the legs' own tags are not the session's: a transfer
+/// promotes its target before the media is re-anchored, and when that
+/// re-anchor fails the session keeps describing the replaced pair. Naming the
+/// new winner there would label the replaced party's audio with the target.
+/// Likewise while an `adopt_peer` holds the call, and when the stored session
+/// is no longer on the event's engine call.
+fn split_channels_from_call(
+    state: &DispatcherState,
+    engine_call_id: &str,
+    from_tag: &str,
+) -> Option<(String, String)> {
+    let store = state.rtpengine_sessions.as_ref()?;
+    let caller = store.session_key_for_engine_call(engine_call_id)?;
+    // Read again, so a replacement stored between the two reads is not taken
+    // for the session this event's engine call carries.
+    let session = store
+        .get(&caller)
+        .filter(|session| session.rtpengine_id() == engine_call_id)?;
+    let actor_id = state.call_actors.find_by_sip_call_id(&caller)?;
+    let callee = {
+        let call = state.call_actors.get_call(&actor_id)?;
+        // An adoption in flight has put the colleague's audio on the
+        // referrer's engine tag before it moves the dialogs.
+        if call.bridge.is_some()
+            || call.peer_adoption.is_some()
+            || call.a_leg.dialog.call_id != caller
+        {
+            return None;
+        }
+        let winner = call.winning_b_leg()?;
+        let same_pair = call.a_leg.dialog.remote_tag.as_deref() == Some(session.from_tag.as_str())
+            && winner.dialog.remote_tag.is_some()
+            && winner.dialog.remote_tag == session.to_tag;
+        if !same_pair {
+            return None;
+        }
+        winner.dialog.call_id.clone()
+    };
+    if from_tag == session.from_tag {
+        Some((caller, callee))
+    } else if session.to_tag.as_deref() == Some(from_tag) {
+        Some((callee, caller))
+    } else {
+        None
+    }
 }
 
 /// A split bridge ended, with the engine's reason verbatim. `isolated` says
