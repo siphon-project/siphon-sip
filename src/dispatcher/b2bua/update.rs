@@ -542,17 +542,15 @@ pub fn handle_b2bua_update(inbound: InboundMessage, message: SipMessage, state: 
             // §8), after any rtpengine rewrite.
             let identity = if from_a_leg {
                 callee_branch.as_deref().and_then(|branch| {
-                    state.call_actors.update_b_leg_on(&call_id, branch, |leg| {
-                        let identity = (leg.dialog.sdp_session_id, leg.dialog.sdp_version);
-                        leg.dialog.sdp_version += 1;
-                        identity
-                    })
+                    state
+                        .call_actors
+                        .update_b_leg_on(&call_id, branch, |leg| leg.dialog.reserve_sdp_origin())
                 })
             } else {
-                state.call_actors.reserve_leg_sdp_version(&call_id, true)
+                state.call_actors.reserve_leg_sdp_origin(&call_id, true)
             };
-            if let Some((sess_id, version)) = identity {
-                stamp_sdp_origin(&mut forwarded.body, &state.sdp_name, sess_id, version, None);
+            if let Some(origin) = identity {
+                stamp_sdp_origin(&mut forwarded.body, &state.sdp_name, &origin, None);
             }
             // `media.sdp_strip_attributes`, last: after the media engine re-offer
             // and the o= stamp.

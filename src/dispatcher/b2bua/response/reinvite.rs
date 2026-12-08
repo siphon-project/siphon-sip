@@ -659,9 +659,8 @@ pub fn rewrite_reinvite_answer_sdp(
     // re-INVITEs — a siphon-originated re-INVITE response is absorbed, not
     // forwarded.
     if is_bridged_reinvite && (200..300).contains(&status_code) && !message.body.is_empty() {
-        if let Some((sess_id, version)) = state.call_actors.reserve_leg_sdp_version(call_id, is_a2b)
-        {
-            stamp_sdp_origin(&mut message.body, &state.sdp_name, sess_id, version, None);
+        if let Some(origin) = state.call_actors.reserve_leg_sdp_origin(call_id, is_a2b) {
+            stamp_sdp_origin(&mut message.body, &state.sdp_name, &origin, None);
             message
                 .headers
                 .set("Content-Length", message.body.len().to_string());

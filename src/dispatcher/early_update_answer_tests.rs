@@ -191,7 +191,8 @@ fn callee_at_updates(
 fn next_origin_toward_caller(call: &Call) -> (u64, u64) {
     call.state
         .call_actors
-        .reserve_leg_sdp_version(&call.call_id, true)
+        .reserve_leg_sdp_origin(&call.call_id, true)
+        .map(|origin| (origin.session_id, origin.version))
         .expect("the caller's leg")
 }
 

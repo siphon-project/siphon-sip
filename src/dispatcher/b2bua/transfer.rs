@@ -494,7 +494,7 @@ fn adopt_and_answer(
     // re-INVITE below gets the same on the siphon-originated re-INVITE path.
     let mut sdp_for_new_party = sdp_for_new_party;
     let newcomer_host = state.a_leg_advertised_host(Some(inbound.local_addr), &inbound.transport);
-    own_sdp_toward_leg(
+    own_answer_toward_leg(
         &mut sdp_for_new_party,
         "application/sdp",
         state,

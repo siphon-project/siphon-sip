@@ -1133,12 +1133,10 @@ impl CallActorStore {
         Some(cseq)
     }
 
-    /// Reserve siphon's owned SDP `o=` identity for the next SDP emitted toward
-    /// one leg of a call: returns `(sdp_session_id, sdp_version)` and
-    /// post-increments the stored version so the next emit is strictly greater
-    /// (RFC 3264 §8). Returns `None` if the call or the requested leg is absent.
-    /// The session-id is stable for the dialog's life; only the version advances.
-    pub fn reserve_leg_sdp_version(&self, call_id: &str, on_a_leg: bool) -> Option<(u64, u64)> {
+    /// Reserve the dialog's `o=` for the next SDP emitted toward one leg of a
+    /// call ([`Dialog::reserve_sdp_origin`]): its username and stable session id
+    /// at the next version (RFC 3264 §8). `None` if the call or leg is absent.
+    pub fn reserve_leg_sdp_origin(&self, call_id: &str, on_a_leg: bool) -> Option<SdpOrigin> {
         let mut call = self.calls.get_mut(call_id)?;
         let winner = call.winner;
         let leg = if on_a_leg {
@@ -1146,23 +1144,18 @@ impl CallActorStore {
         } else {
             winner.and_then(|index| call.b_legs.get_mut(index))
         }?;
-        let identity = (leg.dialog.sdp_session_id, leg.dialog.sdp_version);
-        leg.dialog.sdp_version += 1;
-        Some(identity)
+        Some(leg.dialog.reserve_sdp_origin())
     }
 
     /// Reserve the SDP `o=` identity for a specific B-leg by index (used for a
     /// freshly-dialed leg — e.g. a transfer target — that is not the winner).
-    pub fn reserve_b_leg_sdp_version_by_index(
+    pub fn reserve_b_leg_sdp_origin_by_index(
         &self,
         call_id: &str,
         index: usize,
-    ) -> Option<(u64, u64)> {
+    ) -> Option<SdpOrigin> {
         let mut call = self.calls.get_mut(call_id)?;
-        let leg = call.b_legs.get_mut(index)?;
-        let identity = (leg.dialog.sdp_session_id, leg.dialog.sdp_version);
-        leg.dialog.sdp_version += 1;
-        Some(identity)
+        Some(call.b_legs.get_mut(index)?.dialog.reserve_sdp_origin())
     }
 
     /// Record one leg's own most-recent endpoint SDP (raw). Stored so a

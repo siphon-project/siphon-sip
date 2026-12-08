@@ -520,7 +520,7 @@ fn a_dialog_adopts_the_origin_of_an_sdp_siphon_sent_as_given() {
     // session-id, and the next SDP siphon stamps takes the version after it
     // (RFC 3264 §8).
     let mut dialog = Dialog::from_inbound("c@h".to_string(), "rt".to_string());
-    dialog.adopt_sent_sdp(b"v=0\r\n".to_vec(), Some((7, 7)));
+    dialog.adopt_sent_sdp(b"v=0\r\n".to_vec(), Some(origin(7, 7)));
     assert_eq!((dialog.sdp_session_id, dialog.sdp_version), (7, 8));
     assert_eq!(dialog.last_sent_sdp.as_deref(), Some(&b"v=0\r\n"[..]));
 
@@ -532,7 +532,7 @@ fn a_dialog_adopts_the_origin_of_an_sdp_siphon_sent_as_given() {
     assert!(dialog.last_sent_sdp.is_some());
 
     // A version at the top of the range does not wrap.
-    dialog.adopt_sent_sdp(Vec::new(), Some((1, u64::MAX)));
+    dialog.adopt_sent_sdp(Vec::new(), Some(origin(1, u64::MAX)));
     assert_eq!(dialog.sdp_version, u64::MAX);
 }
 
@@ -635,30 +635,50 @@ fn reserve_leg_sdp_version_is_monotonic_and_session_stable() {
     store.set_winner(&call_id, 0);
 
     // A-leg: same session-id across reservations, version steps 0,1,2.
-    let (a_sess0, v0) = store.reserve_leg_sdp_version(&call_id, true).unwrap();
-    let (a_sess1, v1) = store.reserve_leg_sdp_version(&call_id, true).unwrap();
-    let (a_sess2, v2) = store.reserve_leg_sdp_version(&call_id, true).unwrap();
+    let (a_sess0, v0) = store
+        .reserve_leg_sdp_origin(&call_id, true)
+        .map(|origin| (origin.session_id, origin.version))
+        .unwrap();
+    let (a_sess1, v1) = store
+        .reserve_leg_sdp_origin(&call_id, true)
+        .map(|origin| (origin.session_id, origin.version))
+        .unwrap();
+    let (a_sess2, v2) = store
+        .reserve_leg_sdp_origin(&call_id, true)
+        .map(|origin| (origin.session_id, origin.version))
+        .unwrap();
     assert_eq!((v0, v1, v2), (0, 1, 2));
     assert_eq!(a_sess0, a_sess1);
     assert_eq!(a_sess1, a_sess2);
 
     // Winning B-leg counts independently under its own session-id.
-    let (b_sess, bv0) = store.reserve_leg_sdp_version(&call_id, false).unwrap();
-    let (_, bv1) = store.reserve_leg_sdp_version(&call_id, false).unwrap();
+    let (b_sess, bv0) = store
+        .reserve_leg_sdp_origin(&call_id, false)
+        .map(|origin| (origin.session_id, origin.version))
+        .unwrap();
+    let (_, bv1) = store
+        .reserve_leg_sdp_origin(&call_id, false)
+        .map(|origin| (origin.session_id, origin.version))
+        .unwrap();
     assert_eq!((bv0, bv1), (0, 1));
     assert_ne!(a_sess0, b_sess, "each leg owns a distinct SDP session-id");
 
     // By-index variant advances the same B-leg counter.
     let (b_sess_idx, bv2) = store
-        .reserve_b_leg_sdp_version_by_index(&call_id, 0)
+        .reserve_b_leg_sdp_origin_by_index(&call_id, 0)
+        .map(|origin| (origin.session_id, origin.version))
         .unwrap();
     assert_eq!(bv2, 2);
     assert_eq!(b_sess_idx, b_sess);
 
     // Unknown call / index → None.
-    assert!(store.reserve_leg_sdp_version("nope", true).is_none());
     assert!(store
-        .reserve_b_leg_sdp_version_by_index(&call_id, 99)
+        .reserve_leg_sdp_origin("nope", true)
+        .map(|origin| (origin.session_id, origin.version))
+        .is_none());
+    assert!(store
+        .reserve_b_leg_sdp_origin_by_index(&call_id, 99)
+        .map(|origin| (origin.session_id, origin.version))
         .is_none());
 }
 
@@ -4207,4 +4227,43 @@ fn record_failure_response_keeps_the_best_and_take_empties_it() {
     // A call that is gone keeps nothing.
     store.record_failure_response("no-such-call", &failure(486, "Busy Here"));
     assert!(store.take_failure_response("no-such-call").is_none());
+}
+
+/// An `o=` identity read from an SDP: username `-`, `session_id`, `version`.
+fn origin(session_id: u64, version: u64) -> SdpOrigin {
+    SdpOrigin {
+        username: Some("-".to_string()),
+        session_id,
+        version,
+    }
+}
+
+#[test]
+fn a_dialog_continues_the_origin_of_its_first_sdp() {
+    let mut dialog = Dialog::from_inbound("c@h".to_string(), "rt".to_string());
+    // The first SDP goes as it is, and its o= becomes the dialog's.
+    assert_eq!(dialog.continue_origin(b"first", Some(origin(7, 1))), None);
+    dialog.last_sent_sdp = Some(b"first".to_vec());
+    // The same session again keeps its version.
+    assert_eq!(dialog.continue_origin(b"first", Some(origin(7, 1))), None);
+    // A changed one, under whatever o= the engine gave it, is the dialog's
+    // username and session id at the next version (RFC 3264 §8).
+    assert_eq!(
+        dialog.continue_origin(b"hold", Some(origin(99, 1))),
+        Some(origin(7, 2))
+    );
+    // And whatever siphon stamps next continues the same session.
+    assert_eq!(dialog.reserve_sdp_origin(), origin(7, 3));
+}
+
+#[test]
+fn an_sdp_adopted_after_the_dialogs_first_never_moves_its_version_back() {
+    let mut dialog = Dialog::from_inbound("c@h".to_string(), "rt".to_string());
+    dialog.adopt_sent_sdp(b"first".to_vec(), Some(origin(7, 1)));
+    let _ = dialog.reserve_sdp_origin();
+    let _ = dialog.reserve_sdp_origin();
+    // The dialog has sent version 3; an SDP that went out at version 1 again
+    // cannot take it back to 2, nor change the session.
+    dialog.adopt_sent_sdp(b"later".to_vec(), Some(origin(7, 1)));
+    assert_eq!(dialog.reserve_sdp_origin(), origin(7, 4));
 }
