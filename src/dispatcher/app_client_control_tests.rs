@@ -316,6 +316,7 @@ async fn app_session(state: &Arc<DispatcherState>, lane: flume::Receiver<Outboun
             auth,
             listener: Arc::from("apps"),
             clock: now_ms,
+            front_door: None,
         },
     );
     channels.deliver(DataChannelEvent {

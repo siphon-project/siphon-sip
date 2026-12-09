@@ -24,6 +24,10 @@ use serde::Deserialize;
 ///     max_future_ms: 30000
 ///     idle_timeout_ms: 300000
 ///     max_session_ms: 43200000
+///     wake:
+///       url: https://push.example.invalid/wake
+///       timeout_ms: 5000
+///       answer_timeout_ms: 30000
 /// ```
 #[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -61,6 +65,11 @@ pub struct AppClientConfig {
     /// Default: 43200000 (12 h); 60000 to 86400000.
     #[serde(default = "default_max_session_ms")]
     pub max_session_ms: u64,
+    /// The operator's wake webhook, which pushes a call to the identity's
+    /// devices (see [`crate::app_client::wake`]). Absent, a call to an app
+    /// that has no channel up is answered 480.
+    #[serde(default)]
+    pub wake: Option<AppClientWakeConfig>,
 }
 
 /// The shortest idle timeout: under it an app hanging up and redialling
@@ -104,24 +113,82 @@ pub struct AppClientAuthConfig {
 impl AppClientAuthConfig {
     /// The bearer header from `bearer_token_file`, if one is set.
     pub fn bearer(&self, listener: &str) -> Result<Option<http::HeaderValue>, String> {
-        let Some(path) = self
-            .bearer_token_file
-            .as_deref()
-            .map(str::trim)
-            .filter(|path| !path.is_empty())
-        else {
-            return Ok(None);
-        };
-        crate::sbi::bearer::require_secure_endpoint(
-            &format!("app_clients[{listener}].auth.url"),
-            self.url.trim(),
-        )?;
-        crate::sbi::bearer::read_bearer_token(
-            path,
-            &format!("app_clients[{listener}].auth.bearer_token_file"),
+        bearer_header(
+            &format!("app_clients[{listener}].auth"),
+            &self.url,
+            self.bearer_token_file.as_deref(),
         )
-        .map(Some)
     }
+}
+
+/// The wake webhook an app-client listener reaches backgrounded apps with.
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AppClientWakeConfig {
+    /// `http://` or `https://` URL siphon POSTs each wake and its cancel to.
+    pub url: String,
+    /// How long to wait for the webhook's answer before the call fails with
+    /// 480 "Wake Failed". Default: 5000.
+    #[serde(default = "default_wake_timeout_ms")]
+    pub timeout_ms: u64,
+    /// How long a woken app has to come back with its signed offer before the
+    /// call fails with 480 "App Not Reached". A dial that gives up sooner
+    /// cancels it first. Default: 30000; 1000 to 300000.
+    #[serde(default = "default_answer_timeout_ms")]
+    pub answer_timeout_ms: u64,
+    /// A file holding a token siphon sends as `Authorization: Bearer` on every
+    /// call to `url`. Needs an `https://` URL, or `http://` to a loopback host.
+    #[serde(default)]
+    pub bearer_token_file: Option<String>,
+}
+
+impl AppClientWakeConfig {
+    /// The bearer header from `bearer_token_file`, if one is set.
+    pub fn bearer(&self, listener: &str) -> Result<Option<http::HeaderValue>, String> {
+        bearer_header(
+            &format!("app_clients[{listener}].wake"),
+            &self.url,
+            self.bearer_token_file.as_deref(),
+        )
+    }
+
+    pub fn timeout(&self) -> Duration {
+        Duration::from_millis(self.timeout_ms)
+    }
+
+    pub fn answer_timeout(&self) -> Duration {
+        Duration::from_millis(self.answer_timeout_ms)
+    }
+}
+
+/// The shortest wait for a woken app: under it no push could arrive.
+const MIN_ANSWER_TIMEOUT_MS: u64 = 1_000;
+/// The longest: five minutes, past any dial's ring time.
+const MAX_ANSWER_TIMEOUT_MS: u64 = 300_000;
+
+/// The bearer header a webhook is called with, from `file` when one is set;
+/// `field` names the block in errors.
+fn bearer_header(
+    field: &str,
+    url: &str,
+    file: Option<&str>,
+) -> Result<Option<http::HeaderValue>, String> {
+    let Some(path) = file.map(str::trim).filter(|path| !path.is_empty()) else {
+        return Ok(None);
+    };
+    crate::sbi::bearer::require_secure_endpoint(&format!("{field}.url"), url.trim())?;
+    crate::sbi::bearer::read_bearer_token(path, &format!("{field}.bearer_token_file")).map(Some)
+}
+
+/// Refuse a webhook URL that is not http(s).
+fn check_url(field: &str, url: &str) -> Result<(), String> {
+    let url = url.trim();
+    if !(url.starts_with("https://") || url.starts_with("http://"))
+        || reqwest::Url::parse(url).is_err()
+    {
+        return Err(format!("{field} is {url:?}, which is not an http(s) URL"));
+    }
+    Ok(())
 }
 
 fn default_max_age_ms() -> u64 {
@@ -138,6 +205,12 @@ fn default_idle_timeout_ms() -> u64 {
 }
 fn default_max_session_ms() -> u64 {
     43_200_000
+}
+fn default_wake_timeout_ms() -> u64 {
+    5_000
+}
+fn default_answer_timeout_ms() -> u64 {
+    30_000
 }
 
 impl AppClientConfig {
@@ -213,14 +286,7 @@ pub fn validate_app_clients(listeners: &[AppClientConfig]) -> Result<(), String>
                  names the one listener its users are reached through"
             ));
         }
-        let url = listener.auth.url.trim();
-        if !(url.starts_with("https://") || url.starts_with("http://"))
-            || reqwest::Url::parse(url).is_err()
-        {
-            return Err(format!(
-                "app_clients[{name}].auth.url is {url:?}, which is not an http(s) URL"
-            ));
-        }
+        check_url(&format!("app_clients[{name}].auth.url"), &listener.auth.url)?;
         if listener.auth.timeout_ms == 0 {
             return Err(format!(
                 "app_clients[{name}].auth.timeout_ms is 0, which would refuse every request"
@@ -246,6 +312,9 @@ pub fn validate_app_clients(listeners: &[AppClientConfig]) -> Result<(), String>
                 listener.max_session_ms
             ));
         }
+        if let Some(wake) = &listener.wake {
+            validate_wake(name, wake)?;
+        }
         if let Some(tls) = &listener.tls {
             crate::transport::tls::server_config(
                 &tls.certificate,
@@ -256,6 +325,24 @@ pub fn validate_app_clients(listeners: &[AppClientConfig]) -> Result<(), String>
             .map_err(|error| error.to_string())?;
         }
     }
+    Ok(())
+}
+
+fn validate_wake(name: &str, wake: &AppClientWakeConfig) -> Result<(), String> {
+    check_url(&format!("app_clients[{name}].wake.url"), &wake.url)?;
+    if wake.timeout_ms == 0 {
+        return Err(format!(
+            "app_clients[{name}].wake.timeout_ms is 0, which would fail every wake"
+        ));
+    }
+    if !(MIN_ANSWER_TIMEOUT_MS..=MAX_ANSWER_TIMEOUT_MS).contains(&wake.answer_timeout_ms) {
+        return Err(format!(
+            "app_clients[{name}].wake.answer_timeout_ms is {}, outside {MIN_ANSWER_TIMEOUT_MS} \
+             to {MAX_ANSWER_TIMEOUT_MS}",
+            wake.answer_timeout_ms
+        ));
+    }
+    wake.bearer(name)?;
     Ok(())
 }
 
@@ -505,5 +592,110 @@ mod tests {
         loopback[0].auth.bearer_token_file = Some(path);
         loopback[0].auth.url = "http://127.0.0.1:8080/verify".into();
         assert_eq!(validate_app_clients(&loopback), Ok(()));
+    }
+
+    const WAKE: &str = concat!(
+        "- name: apps\n",
+        "  listen: \"127.0.0.1:9443\"\n",
+        "  domain: app.example.invalid\n",
+        "  auth:\n",
+        "    url: https://auth.example.invalid/verify\n",
+        "  wake:\n",
+        "    url: https://push.example.invalid/wake\n",
+    );
+
+    #[test]
+    fn no_wake_block_means_no_wake() {
+        assert_eq!(parse(ONE)[0].wake, None);
+    }
+
+    #[test]
+    fn a_wake_block_takes_the_documented_defaults_and_reads_every_knob() {
+        let listeners = parse(WAKE);
+        let wake = listeners[0].wake.as_ref().expect("wake");
+        assert_eq!(wake.url, "https://push.example.invalid/wake");
+        assert_eq!(wake.timeout(), Duration::from_secs(5));
+        assert_eq!(wake.answer_timeout(), Duration::from_secs(30));
+        assert_eq!(wake.bearer_token_file, None);
+        assert_eq!(validate_app_clients(&listeners), Ok(()));
+
+        let read = parse(concat!(
+            "- name: apps\n",
+            "  listen: \"127.0.0.1:9443\"\n",
+            "  domain: app.example.invalid\n",
+            "  auth:\n",
+            "    url: https://auth.example.invalid/verify\n",
+            "  wake:\n",
+            "    url: http://127.0.0.1:8081/wake\n",
+            "    timeout_ms: 2000\n",
+            "    answer_timeout_ms: 45000\n",
+        ));
+        let wake = read[0].wake.as_ref().expect("wake");
+        assert_eq!(wake.timeout(), Duration::from_secs(2));
+        assert_eq!(wake.answer_timeout(), Duration::from_secs(45));
+        assert!(
+            crate::config::yaml::from_str::<Vec<AppClientConfig>>(&format!(
+                "{WAKE}    retries: 3\n"
+            ))
+            .is_err()
+        );
+    }
+
+    fn wake_refusal(edit: impl FnOnce(&mut AppClientWakeConfig)) -> String {
+        let mut listeners = parse(WAKE);
+        edit(listeners[0].wake.as_mut().expect("wake"));
+        validate_app_clients(&listeners).expect_err("refused")
+    }
+
+    #[test]
+    fn a_wake_block_siphon_could_not_use_is_refused_naming_it() {
+        assert!(
+            wake_refusal(|wake| wake.url = "ftp://x".into()).contains("app_clients[apps].wake.url")
+        );
+        assert!(
+            wake_refusal(|wake| wake.timeout_ms = 0).contains("app_clients[apps].wake.timeout_ms")
+        );
+        for refused in [0, 999, 300_001] {
+            assert!(
+                wake_refusal(|wake| wake.answer_timeout_ms = refused)
+                    .contains("app_clients[apps].wake.answer_timeout_ms"),
+                "{refused}"
+            );
+        }
+        for kept in [1_000, 300_000] {
+            let mut listeners = parse(WAKE);
+            listeners[0].wake.as_mut().expect("wake").answer_timeout_ms = kept;
+            assert_eq!(validate_app_clients(&listeners), Ok(()), "{kept}");
+        }
+    }
+
+    #[test]
+    fn the_wake_webhook_gets_a_bearer_only_over_a_safe_url() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let token = directory.path().join("wake.token");
+        std::fs::write(&token, "w4ke-token\n").expect("write");
+        let path = token.to_string_lossy().into_owned();
+
+        let mut listeners = parse(WAKE);
+        listeners[0].wake.as_mut().expect("wake").bearer_token_file = Some(path.clone());
+        let header = listeners[0]
+            .wake
+            .as_ref()
+            .expect("wake")
+            .bearer("apps")
+            .expect("loaded")
+            .expect("set");
+        assert_eq!(header, "Bearer w4ke-token");
+        assert_eq!(validate_app_clients(&listeners), Ok(()));
+
+        assert!(wake_refusal(|wake| {
+            wake.bearer_token_file = Some("/nonexistent/wake.token".into())
+        })
+        .contains("app_clients[apps].wake.bearer_token_file"));
+        assert!(wake_refusal(|wake| {
+            wake.bearer_token_file = Some(path);
+            wake.url = "http://push.example.invalid/wake".into();
+        })
+        .contains("requires HTTPS"));
     }
 }

@@ -520,7 +520,7 @@ pub fn dial_bridge_spec(
     }
     // Each phone's offer mode, its own over the dial's, settled on its target.
     for target in &mut plan.targets {
-        target.offer = Some(target.offer.or(plan.offer).unwrap_or_default());
+        target.offer = Some(super::leg_offer::settled_offer(target, plan.offer));
     }
     let early_offer = if any_early_offer(&plan.targets, None) {
         match caller.offer_from.clone() {

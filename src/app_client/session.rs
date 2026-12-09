@@ -15,8 +15,16 @@
 //!
 //! After the call the channel is kept, so the app counts as present and its
 //! next inactive re-offer can be answered, until it has been idle for the
-//! listener's `idle_timeout_ms`. The app may place one call per channel: a
-//! later ring is refused on the channel with `not-allowed`.
+//! listener's `idle_timeout_ms`. A later ring on it is rechecked with the
+//! auth service first.
+//!
+//! A call *to* the app runs the other way ([`super::incoming`]): the front
+//! door rings the session, which makes the phone call itself. `P` is offered
+//! from the caller's side with the app as the answerer (the association's
+//! `far` side), its offer rings the app over the channel, and the app's
+//! answer goes back through the engine to the front door. The session deletes
+//! `P` itself when that call ends, and the same release notice then hands the
+//! channel back.
 
 use std::time::Duration;
 
@@ -26,6 +34,7 @@ use tracing::{debug, warn};
 use super::auth::{Recheck, NOT_ALLOWED};
 use super::channel::{self, AckFor, Inbound, Parties};
 use super::ua::{Action, AppCall, EndCause, Endpoint};
+use super::wake::CancelReason;
 use crate::rtpengine::siphon_rtp::AppAssociation;
 use crate::sip::message::{Method, SipMessage};
 
@@ -88,6 +97,36 @@ pub enum Input {
     SessionExpired,
     /// The operator revoked the app's identity: end everything now.
     Revoked,
+    /// The front door rings the app with a call to it.
+    Rung {
+        /// The call's SIP Call-ID at the front door.
+        sip_call_id: String,
+        /// The caller's session description.
+        offer: String,
+        /// The wake's token: the app's id for the call.
+        call_token: String,
+    },
+    /// The call to the app went another way before the app answered.
+    RingCancelled(CancelReason),
+    /// The far party hung up the call the app answered.
+    RungHungUp,
+    /// The result of an [`Effect::OfferPhone`]: the offer for the app.
+    PhoneOffered(Result<String, String>),
+    /// The result of an [`Effect::AnswerPhone`]: the answer for the caller.
+    PhoneAnswered(Result<String, String>),
+}
+
+/// What a rung session tells the front door's call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceEvent {
+    /// The app answered: this is the session answer for the caller's side.
+    Answered { sdp: String },
+    /// The app declined the call.
+    Declined,
+    /// The app cannot take it: its channel went, or it is busy.
+    Lost,
+    /// The app hung up the call it answered.
+    HungUp,
 }
 
 /// What the driver must do for the session.
@@ -145,6 +184,60 @@ pub enum Effect {
     },
     /// The session is over: delete the data call and forget the session.
     Close,
+    /// Offer the phone call from the caller's side and feed the result back
+    /// as [`Input::PhoneOffered`].
+    OfferPhone {
+        phone_call_id: String,
+        from_tag: String,
+        sdp: String,
+    },
+    /// Answer the phone call with the app's answer and feed the result back
+    /// as [`Input::PhoneAnswered`].
+    AnswerPhone {
+        phone_call_id: String,
+        from_tag: String,
+        to_tag: String,
+        sdp: String,
+    },
+    /// Delete the phone call; its release notice follows.
+    DeletePhone {
+        phone_call_id: String,
+        from_tag: String,
+    },
+    /// Tell the front door's call what this device did.
+    ToFrontDoor {
+        /// The call's SIP Call-ID at the front door.
+        sip_call_id: String,
+        event: DeviceEvent,
+    },
+}
+
+/// Where a call to the app is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RungState {
+    /// The phone call is being offered.
+    Offering,
+    /// The app is rung.
+    Ringing,
+    /// The app answered; the engine is taking its answer.
+    Answering,
+    /// The call is up.
+    Up,
+    /// The phone call is being deleted.
+    Ending,
+}
+
+/// A call to the app.
+struct Rung {
+    sip_call_id: String,
+    phone_call_id: String,
+    /// The caller's side's tag on the phone call.
+    sip_tag: String,
+    /// The app's side's tag.
+    app_tag: String,
+    state: RungState,
+    /// The phone call's binding has gone.
+    released: bool,
 }
 
 enum Phase {
@@ -164,6 +257,8 @@ enum Phase {
         /// The app's id for the call it rang.
         call_id: Option<Value>,
     },
+    /// A call to the app, from its ring until the phone call is released.
+    Rung(Box<Rung>),
     /// The data call is being re-offered.
     Reoffering,
     /// Nothing more to do.
@@ -240,10 +335,205 @@ impl Session {
                 );
                 self.on_channel_closed()
             }
+            Input::Rung {
+                sip_call_id,
+                offer,
+                call_token,
+            } => self.on_rung(sip_call_id, offer, call_token),
+            Input::RingCancelled(reason) => match self.rung_state() {
+                Some(RungState::Offering | RungState::Ringing | RungState::Answering) => {
+                    self.end_rung(None, Some(reason.as_str()))
+                }
+                _ => Vec::new(),
+            },
+            Input::RungHungUp => match self.rung_state() {
+                Some(RungState::Up) => self.end_rung(None, Some(EndCause::RemoteHangUp.reason())),
+                _ => Vec::new(),
+            },
+            Input::PhoneOffered(result) => self.on_phone_offered(result),
+            Input::PhoneAnswered(result) => self.on_phone_answered(result),
         }
     }
 
+    fn rung_state(&self) -> Option<RungState> {
+        match &self.phase {
+            Phase::Rung(rung) => Some(rung.state),
+            _ => None,
+        }
+    }
+
+    /// The front door rings the app: make the phone call from the caller's
+    /// side, bound to the data call with the app as the answerer.
+    fn on_rung(&mut self, sip_call_id: String, offer: String, call_token: String) -> Vec<Effect> {
+        if !matches!(self.phase, Phase::Idle) {
+            // Busy with a call of its own: this device cannot take another.
+            return vec![Effect::ToFrontDoor {
+                sip_call_id,
+                event: DeviceEvent::Lost,
+            }];
+        }
+        self.placed = true;
+        let tag = || uuid::Uuid::new_v4().as_simple().to_string()[..16].to_owned();
+        let rung = Rung {
+            sip_call_id,
+            phone_call_id: format!("app-in-{}", uuid::Uuid::new_v4().as_simple()),
+            sip_tag: format!("sip-{}", tag()),
+            app_tag: format!("app-{}", tag()),
+            state: RungState::Offering,
+            released: false,
+        };
+        self.app_call_id = Some(Value::String(call_token));
+        let effects = vec![
+            Effect::Bind {
+                phone_call_id: rung.phone_call_id.clone(),
+                association: AppAssociation {
+                    data_call_id: self.setup.data_call_id.clone(),
+                    data_from_tag: self.setup.data_from_tag.clone(),
+                    app_tag: rung.app_tag.clone(),
+                },
+            },
+            Effect::OfferPhone {
+                phone_call_id: rung.phone_call_id.clone(),
+                from_tag: rung.sip_tag.clone(),
+                sdp: offer,
+            },
+        ];
+        self.phase = Phase::Rung(Box::new(rung));
+        effects
+    }
+
+    fn on_phone_offered(&mut self, result: Result<String, String>) -> Vec<Effect> {
+        if self.rung_state() != Some(RungState::Offering) {
+            return Vec::new();
+        }
+        match result {
+            Ok(sdp) => {
+                let ring = channel::ring(&self.parties(), &sdp);
+                if let Phase::Rung(rung) = &mut self.phase {
+                    rung.state = RungState::Ringing;
+                }
+                vec![Effect::ToApp(ring)]
+            }
+            Err(error) => {
+                warn!(
+                    data_call_id = %self.setup.data_call_id,
+                    %error, "app session: the engine would not offer the call to the app"
+                );
+                self.end_rung(Some(DeviceEvent::Lost), None)
+            }
+        }
+    }
+
+    fn on_phone_answered(&mut self, result: Result<String, String>) -> Vec<Effect> {
+        if self.rung_state() != Some(RungState::Answering) {
+            return Vec::new();
+        }
+        match result {
+            Ok(sdp) => {
+                let Phase::Rung(rung) = &mut self.phase else {
+                    return Vec::new();
+                };
+                rung.state = RungState::Up;
+                let sip_call_id = rung.sip_call_id.clone();
+                vec![
+                    Effect::ToFrontDoor {
+                        sip_call_id,
+                        event: DeviceEvent::Answered { sdp },
+                    },
+                    Effect::ToApp(channel::ack(AckFor::Answer, self.app_call_id.as_ref())),
+                ]
+            }
+            Err(error) => {
+                warn!(
+                    data_call_id = %self.setup.data_call_id,
+                    %error, "app session: the engine would not take the app's answer"
+                );
+                self.end_rung(
+                    Some(DeviceEvent::Lost),
+                    Some(EndCause::Refused(500).reason()),
+                )
+            }
+        }
+    }
+
+    /// The app answered the call it was rung with.
+    fn on_rung_answer(&mut self, sdp: String) -> Vec<Effect> {
+        let Phase::Rung(rung) = &mut self.phase else {
+            return Vec::new();
+        };
+        if rung.state != RungState::Ringing {
+            return Vec::new();
+        }
+        rung.state = RungState::Answering;
+        vec![Effect::AnswerPhone {
+            phone_call_id: rung.phone_call_id.clone(),
+            from_tag: rung.sip_tag.clone(),
+            to_tag: rung.app_tag.clone(),
+            sdp,
+        }]
+    }
+
+    /// The app ended the call it was rung with: a decline before it
+    /// answered, a hang-up after.
+    fn on_rung_app_end(&mut self, inactive_offer: Option<String>) -> Vec<Effect> {
+        let Some(state) = self.rung_state() else {
+            return Vec::new();
+        };
+        if inactive_offer.is_some() {
+            self.pending_reoffer = inactive_offer;
+        }
+        match state {
+            RungState::Up => self.end_rung(Some(DeviceEvent::HungUp), None),
+            RungState::Ending => Vec::new(),
+            RungState::Offering | RungState::Ringing | RungState::Answering => {
+                self.end_rung(Some(DeviceEvent::Declined), None)
+            }
+        }
+    }
+
+    /// End the call to the app: tell the front door and the app as asked,
+    /// then delete the phone call and wait for its release.
+    fn end_rung(&mut self, event: Option<DeviceEvent>, tell_app: Option<&str>) -> Vec<Effect> {
+        let Phase::Rung(rung) = &mut self.phase else {
+            return Vec::new();
+        };
+        if rung.state == RungState::Ending {
+            return Vec::new();
+        }
+        rung.state = RungState::Ending;
+        let sip_call_id = rung.sip_call_id.clone();
+        let phone_call_id = rung.phone_call_id.clone();
+        let from_tag = rung.sip_tag.clone();
+        let mut effects = Vec::new();
+        if let Some(reason) = tell_app {
+            if !self.app_gone {
+                effects.extend(refuse(self.app_call_id.as_ref(), reason));
+            }
+        }
+        if let Some(event) = event {
+            effects.push(Effect::ToFrontDoor { sip_call_id, event });
+        }
+        effects.push(Effect::DeletePhone {
+            phone_call_id: phone_call_id.clone(),
+            from_tag,
+        });
+        effects.push(Effect::ReleaseAfter {
+            phone_call_id,
+            grace: self.setup.release_grace,
+        });
+        effects
+    }
+
     fn on_app(&mut self, inbound: Inbound) -> Vec<Effect> {
+        if matches!(self.phase, Phase::Rung(_)) {
+            return match inbound {
+                Inbound::Answer { sdp } => self.on_rung_answer(sdp),
+                Inbound::EndOffer { sdp, .. } => self.on_rung_app_end(Some(sdp)),
+                Inbound::End { .. } => self.on_rung_app_end(None),
+                Inbound::Ring { call_id, .. } => refuse(call_id.as_ref(), NOT_ALLOWED),
+                _ => Vec::new(),
+            };
+        }
         match inbound {
             Inbound::Ring { sdp, call_id } => self.on_ring(&sdp, call_id),
             Inbound::EndOffer { sdp, .. } => match &mut self.phase {
@@ -258,7 +548,7 @@ impl Session {
                 }
                 // The app gave up on the ring the service is still asked about.
                 Phase::Idle | Phase::Rechecking { .. } => self.reoffer(sdp),
-                Phase::Closed => Vec::new(),
+                Phase::Rung(_) | Phase::Closed => Vec::new(),
             },
             Inbound::End { .. } => match &mut self.phase {
                 Phase::InCall { call, .. } => {
@@ -343,7 +633,7 @@ impl Session {
             "app session: the session reached its maximum age"
         );
         match self.phase {
-            Phase::InCall { .. } => {
+            Phase::InCall { .. } | Phase::Rung(_) => {
                 self.closing = true;
                 self.pending_reoffer = None;
                 Vec::new()
@@ -460,6 +750,25 @@ impl Session {
     }
 
     fn on_released(&mut self, phone_call_id: &str, timed_out: bool) -> Vec<Effect> {
+        if let Phase::Rung(rung) = &mut self.phase {
+            if rung.phone_call_id != phone_call_id || rung.released {
+                return Vec::new();
+            }
+            if timed_out && rung.state != RungState::Ending {
+                return Vec::new();
+            }
+            rung.released = true;
+            let mut effects = Vec::new();
+            if timed_out {
+                effects.push(Effect::Unbind {
+                    phone_call_id: phone_call_id.to_owned(),
+                });
+            }
+            if rung.state == RungState::Ending {
+                effects.extend(self.after_release());
+            }
+            return effects;
+        }
         let Phase::InCall { call, released } = &mut self.phase else {
             return Vec::new();
         };
@@ -528,6 +837,14 @@ impl Session {
                 self.on_actions(actions)
             }
             Phase::InCall { .. } => Vec::new(),
+            Phase::Rung(_) => {
+                let event = if self.rung_state() == Some(RungState::Up) {
+                    DeviceEvent::HungUp
+                } else {
+                    DeviceEvent::Lost
+                };
+                self.end_rung(Some(event), None)
+            }
             Phase::Idle | Phase::Rechecking { .. } | Phase::Reoffering => self.close(),
             Phase::Closed => Vec::new(),
         }
@@ -568,3 +885,7 @@ fn refuse(call_id: Option<&Value>, reason: &str) -> Vec<Effect> {
 #[cfg(test)]
 #[path = "session_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "session_rung_tests.rs"]
+mod rung_tests;

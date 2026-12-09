@@ -10,6 +10,7 @@ use tower::util::ServiceExt;
 use super::*;
 use crate::app_client::channels::AppChannels;
 use crate::app_client::driver::AppConnections;
+use crate::app_client::front_door::{DoorInput, FrontDoor, Offered};
 use crate::rtpengine::test_native_engine::{NativeTestEngine, NATIVE_ENGINE_REFUSED_OFFER};
 
 /// The test clock, in ms since the epoch.
@@ -69,6 +70,10 @@ struct Rig {
 }
 
 async fn rig() -> Rig {
+    rig_with(None).await
+}
+
+async fn rig_with(front_door: Option<Arc<FrontDoor>>) -> Rig {
     let auth = Arc::new(Auth::default());
     let service = Router::new()
         .route("/auth", post(auth_answer))
@@ -79,7 +84,7 @@ async fn rig() -> Rig {
         axum::serve(socket, service).await.unwrap();
     });
 
-    let engine = NativeTestEngine::start().await;
+    let engine = NativeTestEngine::start_with_offer_local().await;
     let channels: &'static AppChannels = Box::leak(Box::default());
     let (inbound, _) = flume::unbounded();
     let config: AppClientConfig = crate::config::yaml::from_str(&format!(
@@ -108,6 +113,7 @@ async fn rig() -> Rig {
             auth: auth_client,
             listener: Arc::from("apps"),
             clock: fixed_clock,
+            front_door,
         },
     );
     Rig {
@@ -654,4 +660,272 @@ async fn a_listener_on_the_native_engine_serves_notify() {
         }
     };
     assert_eq!(response.status(), reqwest::StatusCode::NO_CONTENT);
+}
+
+/// The app's answer to the data-only offer its push carried: it takes the
+/// DTLS client role (RFC 8842 §5.1).
+const WOKEN_ANSWER_SDP: &str = concat!(
+    "v=0\r\n",
+    "o=- 2 1 IN IP4 127.0.0.1\r\n",
+    "s=-\r\n",
+    "t=0 0\r\n",
+    "a=group:BUNDLE 0\r\n",
+    "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n",
+    "c=IN IP4 0.0.0.0\r\n",
+    "a=mid:0\r\n",
+    "a=ice-ufrag:Wq3e\r\n",
+    "a=ice-pwd:0a1b2c3d4e5f60718293a4b5\r\n",
+    "a=fingerprint:sha-256 0A:1B:2C:3D:4E:5F:60:71:82:93:A4:B5:C6:D7:E8:F9:0A:1B:2C:3D:4E:5F:60:71:82:93:A4:B5:C6:D7:E8:F9\r\n",
+    "a=setup:active\r\n",
+    "a=sctp-port:5000\r\n",
+);
+
+const NONCE: &str = "0f8e2c1a7b3d4e5f9a6b1c2d3e4f5a6b";
+
+/// A rig whose front door holds a woken call from `+15550100` to `h:aaaa`
+/// under `NONCE`, its data call offered by the engine; and what the door is
+/// told.
+async fn woken_rig() -> (Rig, flume::Receiver<DoorInput>, Offered) {
+    let (inputs, told) = flume::unbounded();
+    let door = Arc::new(FrontDoor::new(inputs));
+    let rig = rig_with(Some(door.clone())).await;
+    let offered = woken_call(&rig, &door, NONCE, "+15550100").await;
+    (rig, told, offered)
+}
+
+/// Hold a woken call under `nonce` and have the engine offer its data call.
+async fn woken_call(rig: &Rig, door: &FrontDoor, nonce: &str, caller: &str) -> Offered {
+    door.hold(
+        nonce.to_owned(),
+        format!("b2b-{nonce}"),
+        "h:aaaa".to_owned(),
+        caller.to_owned(),
+    );
+    let offered = Offered {
+        data_call_id: format!("app-dc-{nonce}"),
+        data_from_tag: format!("app-{}", &nonce[..8]),
+    };
+    rig.engine
+        .backend()
+        .offer_local(
+            &offered.data_call_id,
+            &offered.data_from_tag,
+            &super::super::front_door_task::offer_flags(&NgFlags::default()),
+        )
+        .await
+        .expect("the engine offers");
+    assert!(door.offered(nonce, offered.clone()));
+    offered
+}
+
+fn woken_answer(nonce: Option<&str>) -> Value {
+    let mut body = json!({
+        "type": "answer",
+        "from": "h:aaaa",
+        "to": "+15550100",
+        "sessionId": "+15550100|h:aaaa",
+        "sdp": WOKEN_ANSWER_SDP,
+        "candidates": [
+            {"candidate": "candidate:1 1 udp 2122260223 192.0.2.40 50000 typ host", "sdpMid": "0", "sdpMLineIndex": 0},
+        ],
+    });
+    match nonce {
+        Some(nonce) => body["callNonce"] = json!(nonce),
+        // What Android sends instead: its own call id, which names nothing.
+        None => body["callId"] = json!(4242),
+    }
+    body
+}
+
+fn arrived(told: &flume::Receiver<DoorInput>) -> (String, ConnectionId) {
+    match told.try_recv().expect("the front door hears the app came") {
+        DoorInput::Arrived { call_token, device } => (call_token, device),
+        other => panic!("arrived, not {other:?}"),
+    }
+}
+
+async fn until(what: &str, check: impl Fn() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !check() {
+        assert!(tokio::time::Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_woken_apps_answer_completes_its_data_call_starts_its_session_and_rings_it() {
+    let (rig, told, offered) = woken_rig().await;
+    let (status, _, reply) = post_notify(&rig, woken_answer(Some(NONCE))).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["sessionId"], "+15550100|h:aaaa");
+    assert_eq!(reply["callNonce"], NONCE);
+    assert!(
+        rig.auth.posted.lock().unwrap().is_empty(),
+        "an answer is bound by its nonce, not sent to the auth service"
+    );
+
+    let answers = rig.engine.commands("answer");
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].call_id, offered.data_call_id);
+    assert_eq!(answers[0].from_tag, offered.data_from_tag);
+    assert!(answers[0].detail.as_deref().unwrap().starts_with("app-"));
+    assert_eq!(rig.engine.offer_local_pending_count(), 0, "completed");
+
+    let (call_token, device) = arrived(&told);
+    assert_eq!(call_token, NONCE);
+    assert!(
+        rig.listener.context.connections.contains(device),
+        "the new session"
+    );
+    assert_eq!(sessions(&rig), 1);
+    assert_eq!(
+        trickled(&rig, 1).await,
+        ["candidate:1 1 udp 2122260223 192.0.2.40 50000 typ host"]
+    );
+    until("the chat channel is opened", || {
+        rig.engine.commands("open_data_channel").iter().any(|open| {
+            open.call_id == offered.data_call_id && open.detail.as_deref() == Some("chat")
+        })
+    })
+    .await;
+
+    let (status, _, reply) = post_notify(&rig, woken_answer(Some(NONCE))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (reply["ignored"].clone(), reply["reason"].clone()),
+        (json!(true), json!("stale-nonce")),
+        "a second device's answer finds the offer taken"
+    );
+    assert_eq!(rig.engine.commands("answer").len(), 1);
+    assert_eq!(sessions(&rig), 1);
+}
+
+#[tokio::test]
+async fn an_answer_without_a_nonce_takes_the_only_call_waiting_for_its_pair() {
+    let (rig, told, offered) = woken_rig().await;
+    let (status, _, reply) = post_notify(&rig, woken_answer(None)).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(arrived(&told).0, NONCE);
+    assert_eq!(
+        rig.engine.commands("answer")[0].call_id,
+        offered.data_call_id
+    );
+}
+
+#[tokio::test]
+async fn an_answer_without_a_nonce_for_two_waiting_calls_is_ambiguous() {
+    let (rig, told, _) = woken_rig().await;
+    let door = rig.listener.context.front_door.clone().unwrap();
+    woken_call(&rig, &door, "1f8e2c1a7b3d4e5f9a6b1c2d3e4f5a6b", "+15550100").await;
+    let (status, _, reply) = post_notify(&rig, woken_answer(None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reply["ignored"], true);
+    assert_eq!(reply["reason"], "ambiguous-attempt");
+    assert!(rig.engine.commands("answer").is_empty());
+    assert_eq!(sessions(&rig), 0);
+    assert!(told.is_empty());
+}
+
+#[tokio::test]
+async fn an_answer_from_another_identity_or_for_no_call_starts_nothing() {
+    let (rig, told, _) = woken_rig().await;
+    let mut other = woken_answer(Some(NONCE));
+    other["from"] = json!("h:bbbb");
+    let (status, _, reply) = post_notify(&rig, other).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{reply}");
+
+    let (status, _, reply) =
+        post_notify(&rig, woken_answer(Some("ffffffffffffffffffffffffffffffff"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reply["reason"], "stale-nonce");
+
+    assert!(rig.engine.commands("answer").is_empty());
+    assert_eq!(
+        rig.engine.offer_local_pending_count(),
+        1,
+        "still the door's"
+    );
+    assert_eq!(sessions(&rig), 0);
+    assert!(told.is_empty());
+
+    let (status, _, _) = post_notify(&rig, woken_answer(Some(NONCE))).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the woken app's own answer still takes it"
+    );
+}
+
+#[tokio::test]
+async fn an_answer_the_engine_refuses_deletes_the_data_call_and_fails_the_call() {
+    let (rig, told, offered) = woken_rig().await;
+    let mut refused = woken_answer(Some(NONCE));
+    refused["sdp"] = json!(format!(
+        "{WOKEN_ANSWER_SDP}a=x-test-answer-answer-rejected\r\n"
+    ));
+    let (status, _, reply) = post_notify(&rig, refused).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{reply}");
+    assert!(rig
+        .engine
+        .commands("delete")
+        .iter()
+        .any(|delete| delete.call_id == offered.data_call_id));
+    assert_eq!(rig.engine.offer_local_pending_count(), 0);
+    assert!(matches!(
+        told.try_recv(),
+        Ok(DoorInput::AnswerFailed { call_token }) if call_token == NONCE
+    ));
+    assert_eq!(sessions(&rig), 0);
+}
+
+#[tokio::test]
+async fn ice_a_woken_app_trickles_before_its_answer_goes_with_the_answer() {
+    let (rig, _told, _) = woken_rig().await;
+    let mut early = woken_answer(Some(NONCE));
+    early["type"] = json!("ice-batch");
+    early["candidates"] = json!([
+        {"candidate": "candidate:2 1 udp 2122260223 192.0.2.40 50002 typ host", "sdpMid": "0", "sdpMLineIndex": 0},
+        {"candidate": "", "sdpMid": "0", "sdpMLineIndex": 0},
+    ]);
+    let (status, _, reply) = post_notify(&rig, early).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reply["reason"], "stale-nonce", "the app keeps trickling");
+    assert!(rig.engine.commands("ice_candidate").is_empty());
+    assert_eq!(
+        rig.listener.early_ice(),
+        0,
+        "kept by the door, not as signed ICE"
+    );
+
+    post_notify(&rig, woken_answer(Some(NONCE))).await;
+    assert_eq!(
+        trickled(&rig, 1).await,
+        ["candidate:1 1 udp 2122260223 192.0.2.40 50000 typ host\ncandidate:2 1 udp 2122260223 192.0.2.40 50002 typ host\nend-of-candidates"]
+    );
+
+    // After the answer an unsigned batch from the woken identity is the
+    // attempt's, bound by the nonce as its answer was.
+    let mut late = woken_answer(None);
+    late["type"] = json!("ice-batch");
+    late["candidates"] = json!(["candidate:3 1 udp 2122260223 192.0.2.40 50003 typ host"]);
+    let (status, _, reply) = post_notify(&rig, late).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["applied"], 1);
+    assert!(rig.auth.posted.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_woken_apps_reject_declines_its_call() {
+    let (rig, told, _) = woken_rig().await;
+    let mut reject = woken_answer(Some(NONCE));
+    reject["type"] = json!("reject");
+    let (status, _, reply) = post_notify(&rig, reject).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert!(reply.get("ignored").is_none());
+    assert!(matches!(
+        told.try_recv(),
+        Ok(DoorInput::Rejected { call_token }) if call_token == NONCE
+    ));
+    assert!(rig.engine.commands("answer").is_empty());
 }

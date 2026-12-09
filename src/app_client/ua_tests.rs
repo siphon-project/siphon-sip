@@ -363,3 +363,20 @@ fn a_mid_call_re_offer_is_refused_and_other_requests_are_not_implemented() {
     assert_eq!(sent(&options)[0].status_code(), Some(501));
     assert!(!call.is_ended(), "the dialog stays as it was");
 }
+
+#[test]
+fn a_user_part_unescapes_to_what_was_escaped() {
+    for user in [
+        "h:aaaa",
+        "+15550100",
+        "a b@c",
+        "plain",
+        "h%3A",
+        "\u{e9}t\u{e9}",
+    ] {
+        assert_eq!(unescape_user(&escape_user(user)), user, "{user}");
+    }
+    assert_eq!(unescape_user("h%3aaaaa"), "h:aaaa", "either case of hex");
+    assert_eq!(unescape_user("100%"), "100%", "a short escape is kept");
+    assert_eq!(unescape_user("a%zzb"), "a%zzb", "a bad escape is kept");
+}
