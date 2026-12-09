@@ -65,6 +65,7 @@ mod released_referrer;
 #[cfg(test)]
 pub(crate) use refresh_answer::on_marker_published;
 mod refresh_offer_relay;
+mod reinvite_auth;
 mod reinvite_in;
 mod reinvite_out;
 mod reinvite_timeout;
@@ -136,6 +137,7 @@ pub use refer_answered::*;
 pub use refer_controller::*;
 pub use refer_outbound::*;
 pub use refresh_offer_relay::*;
+pub use reinvite_auth::*;
 pub use reinvite_in::*;
 pub use reinvite_out::*;
 pub use reinvite_timeout::*;

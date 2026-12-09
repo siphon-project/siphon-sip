@@ -389,9 +389,35 @@ siphon:
 With the binding gone, a terminating request finds no contact and the liveness
 sweep has nothing to probe. Recovery is the specified one: the UE's next
 protected request goes unanswered, and it performs an initial registration
-(TS 24.229 clause 5.1.1.4.1) with fresh AKA and new SAs. To get UEs back
-sooner, the network can run P-CSCF restoration (TS 23.380 clause 5); siphon
-doesn't implement it.
+(TS 24.229 clause 5.1.1.4.1) with fresh AKA and new SAs. Until it sends one,
+the UE is unreachable for terminating requests.
+
+To get UEs back sooner, a P-CSCF runs P-CSCF restoration (TS 23.380 clause 5)
+for each dropped binding. Once the script is loaded, siphon hands every one to
+`@ipsec.on_restored_binding_dropped` as `handler(aor, contact, owned_elsewhere)`
+(`contact.received` is the UE address it registered from; `owned_elsewhere` is
+True when another instance holds that registration), and
+`sbi.pcscf_restoration(ue_ipv4=..., dnn=...)` asks the PCF for it (TS 29.514
+clause 4.2.2.27). The PCF has the SMF release the UE's IMS PDU session or PDN
+connection with "reactivation requested", and the UE re-establishes it and
+registers again.
+
+```python
+from siphon import ipsec, sbi
+
+@ipsec.on_restored_binding_dropped
+def dropped(aor, contact, owned_elsewhere):
+    if not owned_elsewhere:
+        restoration_queue.put_nowait(contact.received)  # a task paces the POSTs
+
+async def restore(ue_ipv4):
+    outcome = await sbi.pcscf_restoration(ue_ipv4=ue_ipv4, dnn="ims")
+    # "requested", or "no_session" when the PCF holds no session for it;
+    # RuntimeError on any other answer, to retry.
+```
+
+Every binding of the restart is handed over in turn, so keep the handler
+short and pace the requests: a large P-CSCF restarting drops many at once.
 
 ### `SecurityOffer`
 

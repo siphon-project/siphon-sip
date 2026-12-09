@@ -967,7 +967,6 @@ impl Registrar {
         // Capture flow tokens before dropping the AoR so the reverse index
         // doesn't strand entries pointing at gone bindings.
         let (removed, sequence) = self.take_bindings(aor);
-        let had_bindings = removed.is_some();
         if let Some(contacts) = removed {
             self.contact_index.remove_all(aor, &contacts);
             for contact in contacts {
@@ -985,11 +984,6 @@ impl Registrar {
             writer.remove_at(aor, sequence);
         }
         self.drop_aor_state(aor);
-        if had_bindings {
-            if let Some(metrics) = crate::metrics::try_metrics() {
-                metrics.registrations_active.dec();
-            }
-        }
         self.announce(hold, |exchange| RegistrationEvent::Deregistered {
             aor: aor.to_string(),
             exchange,
@@ -1242,6 +1236,18 @@ impl Registrar {
                     .any(|c| !c.is_expired() && c.kind == ContactKind::Ue)
             })
             .count()
+    }
+
+    /// Set `siphon_registrations_active` to [`aor_count`](Self::aor_count).
+    /// The gauge is this count, taken when it is read (the admin `/metrics`
+    /// and `/admin/metrics.json`), never a running sum: the paths that add and
+    /// remove bindings (REGISTER, expiry, de-REGISTER, a shared-store merge,
+    /// restore eviction, force-unregister) each nudged it, and on a live node
+    /// their sum walked below zero.
+    pub fn publish_registration_count(&self) {
+        if let Some(metrics) = crate::metrics::try_metrics() {
+            metrics.registrations_active.set(self.aor_count() as i64);
+        }
     }
 
     /// Every AoR holding at least one live UE binding, by its primary key —
@@ -1717,7 +1723,6 @@ impl Registrar {
         let mut removed: Vec<(Aor, Contact)> = Vec::new();
         let mut tokens_to_remove: Vec<String> = Vec::new();
         let mut deregistered: Vec<String> = Vec::new();
-        let mut emptied_count: i64 = 0;
         // The index may list an AoR more than once if an earlier removal path
         // didn't prune it; process each AoR at most once.
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -1794,7 +1799,6 @@ impl Registrar {
                 // Unless a save refilled it since the entry was released.
                 self.bindings
                     .remove_if(&aor, |_, contacts| contacts.is_empty());
-                emptied_count += 1;
             }
             // Only write through / announce a deregistration when a binding was
             // actually removed or the AoR emptied.  A pure detach mutates only
@@ -1810,11 +1814,6 @@ impl Registrar {
 
         for token in &tokens_to_remove {
             self.tokens.remove(token);
-        }
-        if emptied_count > 0 {
-            if let Some(metrics) = crate::metrics::try_metrics() {
-                metrics.registrations_active.sub(emptied_count);
-            }
         }
         for aor in deregistered {
             self.emit_event(RegistrationEvent::Deregistered {
@@ -2050,11 +2049,6 @@ impl Registrar {
         }
         for (key, aor) in &contacts_to_deindex {
             self.contact_index.remove(*key, aor);
-        }
-        if !empty_aors.is_empty() {
-            if let Some(metrics) = crate::metrics::try_metrics() {
-                metrics.registrations_active.sub(empty_aors.len() as i64);
-            }
         }
         self.trim_shared_freshness();
         let mut announced = 0;

@@ -292,6 +292,12 @@ pub const ADDRESS_DATA: u32 = 897;
 pub const ADDRESS_TYPE: u32 = 899;
 pub const RECIPIENT_ADDRESS: u32 = 1201;
 pub const SMS_INFORMATION: u32 = 2000;
+/// MMS-Information (TS 32.299 clause 7.2.106); for SMS charging it carries
+/// the SM's Message-ID, Message-Size and Delivery-Report-Requested.
+pub const MMS_INFORMATION: u32 = 877;
+pub const MESSAGE_ID: u32 = 1210;
+pub const MESSAGE_SIZE: u32 = 1212;
+pub const DELIVERY_REPORT_REQUESTED: u32 = 1216;
 pub const DATA_CODING_SCHEME: u32 = 2001;
 pub const SM_MESSAGE_TYPE: u32 = 2007;
 pub const ORIGINATOR_SCCP_ADDRESS: u32 = 2008;

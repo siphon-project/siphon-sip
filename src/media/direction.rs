@@ -228,7 +228,7 @@ pub fn classify(offer: Option<&SdpBody>, in_force: Option<&SdpBody>) -> ReofferK
 /// connection, which a direction cannot undo.
 pub fn sendrecv_offer(sdp: &[u8]) -> Option<Vec<u8>> {
     let text = std::str::from_utf8(sdp).ok()?;
-    let mut session = SdpBody::parse(text);
+    let session = SdpBody::parse(text);
     let active: Vec<usize> = (0..session.media_sections.len())
         .filter(|&index| session.media_sections[index].port != 0)
         .collect();
@@ -249,14 +249,50 @@ pub fn sendrecv_offer(sdp: &[u8]) -> Option<Vec<u8>> {
     if !active.iter().any(|&index| !directions[index].1) {
         return None;
     }
-    for &index in &active {
+    let restated = active.iter().map(|&index| {
         let (send, receive) = directions[index];
         let attribute = if receive {
             direction_attribute(send, receive)
         } else {
             "sendrecv"
         };
-        let section = &mut session.media_sections[index];
+        (index, attribute)
+    });
+    Some(restate_directions(session, restated))
+}
+
+/// `session` with each listed stream stating the direction beside it, at media
+/// level, and no direction left at session level (RFC 4566 §6: the media-level
+/// attribute is the one that counts). The streams not listed keep their own.
+fn restate_directions(
+    mut session: SdpBody,
+    streams: impl Iterator<Item = (usize, &'static str)>,
+) -> Vec<u8> {
+    // A stream not listed that took its direction from the session level keeps
+    // it, stated on the stream now that the session level goes.
+    let mut attributes: Vec<Option<&'static str>> = session
+        .media_sections
+        .iter()
+        .map(|section| {
+            let own = DIRECTION_ATTRIBUTES
+                .iter()
+                .any(|name| section.has_attr(name));
+            let inherited = DIRECTION_ATTRIBUTES
+                .iter()
+                .any(|name| session.session_has_attr(name));
+            (!own && inherited).then(|| {
+                let (send, receive) = stated_direction(&session, section);
+                direction_attribute(send, receive)
+            })
+        })
+        .collect();
+    for (index, attribute) in streams {
+        attributes[index] = Some(attribute);
+    }
+    for (section, attribute) in session.media_sections.iter_mut().zip(attributes) {
+        let Some(attribute) = attribute else {
+            continue;
+        };
         for name in DIRECTION_ATTRIBUTES {
             section.remove_attr(name);
         }
@@ -265,7 +301,38 @@ pub fn sendrecv_offer(sdp: &[u8]) -> Option<Vec<u8>> {
     for name in DIRECTION_ATTRIBUTES {
         session.session_remove_attr(name);
     }
-    Some(session.to_string().into_bytes())
+    session.to_string().into_bytes()
+}
+
+/// A hold relayed to a party that is holding the session itself, offered
+/// `inactive` (RFC 3264 §8.4): every stream `offer` puts on hold (`sendonly`)
+/// whose counterpart in the party's own description in force, `party_in_force`,
+/// receives nothing (`sendonly`, `inactive`, or a `0.0.0.0` connection). Media
+/// flows neither way on such a stream, and a party that has us on hold expects
+/// to be offered `inactive`, not to be told it may send. The `o=` is left as it
+/// is; the sender stamps it.
+///
+/// `None` when no stream changes, or either body is not SDP text.
+pub fn hold_offer_toward_a_holding_party(offer: &[u8], party_in_force: &[u8]) -> Option<Vec<u8>> {
+    let session = SdpBody::parse(std::str::from_utf8(offer).ok()?);
+    let party = SdpBody::parse(std::str::from_utf8(party_in_force).ok()?);
+    let inactive: Vec<(usize, &'static str)> = session
+        .media_sections
+        .iter()
+        .zip(&party.media_sections)
+        .enumerate()
+        .filter(|(_, (offered, held_by_party))| {
+            offered.port != 0
+                && held_by_party.port != 0
+                && stated_direction(&session, offered) == (true, false)
+                && !stream_direction(&party, held_by_party).1
+        })
+        .map(|(index, _)| (index, "inactive"))
+        .collect();
+    if inactive.is_empty() {
+        return None;
+    }
+    Some(restate_directions(session, inactive.into_iter()))
 }
 
 #[cfg(test)]
@@ -279,6 +346,51 @@ mod tests {
 
     const HEAD: &str =
         "v=0\r\no=- 7 3 IN IP4 192.0.2.10\r\ns=-\r\nc=IN IP4 192.0.2.10\r\nt=0 0\r\n";
+
+    fn audio_with(direction: &str) -> String {
+        format!("{HEAD}m=audio 40000 RTP/AVP 0 101\r\na=rtpmap:0 PCMU/8000\r\n{direction}\r\n")
+    }
+
+    fn holding_offer(offer: &str, party: &str) -> Option<SdpBody> {
+        hold_offer_toward_a_holding_party(offer.as_bytes(), party.as_bytes())
+            .map(|bytes| SdpBody::parse(std::str::from_utf8(&bytes).unwrap()))
+    }
+
+    #[test]
+    fn a_hold_toward_a_party_holding_us_is_offered_inactive() {
+        for party_holds in ["a=sendonly", "a=inactive"] {
+            let offer = holding_offer(&audio_with("a=sendonly"), &audio_with(party_holds))
+                .unwrap_or_else(|| panic!("a party that states {party_holds} holds us"));
+            let audio = &offer.media_sections[0];
+            assert!(audio.has_attr("inactive"), "{party_holds}");
+            assert!(!audio.has_attr("sendonly"), "{party_holds}");
+            assert_eq!(audio.formats, vec!["0", "101"]);
+            assert_eq!(offer.origin(), Some("- 7 3 IN IP4 192.0.2.10"));
+        }
+        // A party holding us with a 0.0.0.0 connection receives nothing either.
+        let zero = audio_with("a=sendrecv").replace("c=IN IP4 192.0.2.10", "c=IN IP4 0.0.0.0");
+        assert!(holding_offer(&audio_with("a=sendonly"), &zero).is_some());
+    }
+
+    #[test]
+    fn a_hold_toward_a_party_that_receives_stays_sendonly() {
+        // Positive control beside the rule: the same hold toward a party that is
+        // not holding us is left alone.
+        for party in ["a=sendrecv", "a=recvonly"] {
+            assert!(
+                holding_offer(&audio_with("a=sendonly"), &audio_with(party)).is_none(),
+                "{party}"
+            );
+        }
+        // And only a hold changes: a resume toward a holding party is its own.
+        assert!(holding_offer(&audio_with("a=sendrecv"), &audio_with("a=sendonly")).is_none());
+        // A session-level hold is restated per stream.
+        let session_level =
+            format!("{HEAD}a=sendonly\r\nm=audio 40000 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n");
+        let offer = holding_offer(&session_level, &audio_with("a=sendonly")).expect("a hold");
+        assert!(!offer.session_has_attr("sendonly"));
+        assert!(offer.media_sections[0].has_attr("inactive"));
+    }
 
     #[test]
     fn a_sendonly_or_inactive_stream_is_offered_sendrecv() {

@@ -7,14 +7,14 @@
 //! server mode (accept inbound, respond to CER with CEA).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, watch, Mutex, Notify};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::diameter::transport::DiameterStream;
 
@@ -151,6 +151,23 @@ fn session_high_seed() -> u32 {
         .unwrap_or(0)
 }
 
+/// The high part every Session-Id of this process starts from: the time the
+/// first one was made.
+static SESSION_HIGH: OnceLock<u32> = OnceLock::new();
+/// How many Session-Ids this process has made. One count for the process, not
+/// one per peer: every peer of a node sends the same Origin-Host, so counters
+/// of their own, all starting at 1 in the same second, gave two peers the same
+/// Session-Id (RFC 6733 §8.8 wants it globally and eternally unique).
+static SESSION_NUMBER: AtomicU64 = AtomicU64::new(1);
+
+/// The high and low parts of the `number`th Session-Id of a process whose high
+/// part started at `seed`: the low part counts, and each time it wraps the high
+/// part goes up by one (RFC 6733 §8.8).
+fn session_parts(seed: u32, number: u64) -> (u32, u32) {
+    let carried = (number >> 32) as u32;
+    (seed.wrapping_add(carried), number as u32)
+}
+
 /// Bounded metric label for the Result-Code a *received* answer carries.
 ///
 /// The extractor for the decoded JSON view; the precedence rule itself lives in
@@ -195,13 +212,6 @@ pub struct DiameterPeer {
     /// Monotonic HbH and E2E ID generators
     hbh_counter: Arc<AtomicU32>,
     e2e_counter: Arc<AtomicU32>,
-    /// Dedicated monotonic Session-Id sequence (RFC 6733 §8.8 low bits). Atomic
-    /// so two concurrent `new_session_id()` calls never mint the same id — a
-    /// collision would collapse two credit-control sessions into one at the OCS.
-    session_counter: Arc<AtomicU32>,
-    /// Session-Id high bits, seeded once from wall-clock at construction so ids
-    /// stay unique across process restarts.
-    session_high: u32,
     /// Connection lifecycle state (see [`PeerState`]).
     state: Arc<AtomicU8>,
     /// Shutdown signal
@@ -245,8 +255,9 @@ impl DiameterPeer {
     /// concurrent callers cannot collide; the high bits are wall-clock-seeded
     /// so ids don't repeat across restarts.
     pub fn new_session_id(&self) -> String {
-        let low = self.session_counter.fetch_add(1, Ordering::Relaxed);
-        format!("{};{};{}", self.config.origin_host, self.session_high, low)
+        let number = SESSION_NUMBER.fetch_add(1, Ordering::Relaxed);
+        let (high, low) = session_parts(*SESSION_HIGH.get_or_init(session_high_seed), number);
+        format!("{};{};{}", self.config.origin_host, high, low)
     }
 
     /// Get the peer config (for building messages with origin/dest fields).
@@ -611,8 +622,6 @@ impl DiameterPeer {
             pending: Arc::new(Mutex::new(HashMap::new())),
             hbh_counter: Arc::new(AtomicU32::new(1)),
             e2e_counter: Arc::new(AtomicU32::new(1)),
-            session_counter: Arc::new(AtomicU32::new(1)),
-            session_high: session_high_seed(),
             state: Arc::new(AtomicU8::new(PeerState::Open.as_u8())),
             shutdown: Arc::new(watch::channel(false).0),
             remote: OnceLock::new(),
@@ -855,8 +864,6 @@ where
         pending: pending.clone(),
         hbh_counter: hbh_counter.clone(),
         e2e_counter: e2e_counter.clone(),
-        session_counter: Arc::new(AtomicU32::new(1)),
-        session_high: session_high_seed(),
         state: state.clone(),
         shutdown: shutdown.clone(),
         remote: OnceLock::new(),
@@ -995,7 +1002,9 @@ where
                                     flush_close_r.notify_one();
                                     break;
                                 } else {
-                                    info!("Diameter: received {} from peer", cmd);
+                                    // Whatever handles the request logs it with its
+                                    // outcome; one line per request here is noise.
+                                    debug!("Diameter: received {} from peer", cmd);
                                     if let Err(refused) = incoming_tx.try_send(IncomingRequest {
                                         command_code: decoded.command_code,
                                         application_id: decoded.application_id,
@@ -1346,6 +1355,87 @@ pub async fn listen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn session_test_config(host: &str) -> PeerConfig {
+        PeerConfig {
+            host: host.to_string(),
+            port: 3868,
+            origin_host: "scscf.ims.mnc001.mcc001.3gppnetwork.org".to_string(),
+            origin_realm: "ims.mnc001.mcc001.3gppnetwork.org".to_string(),
+            destination_host: None,
+            destination_realm: "ims.mnc001.mcc001.3gppnetwork.org".to_string(),
+            local_ip: "192.0.2.10".parse().unwrap(),
+            application_ids: vec![(0, dictionary::RF_APP_ID)],
+            watchdog_interval: 30,
+            reconnect_delay: 5,
+            source_address: None,
+            lifecycle: Default::default(),
+            product_name: "SIPhon".to_string(),
+            firmware_revision: 100,
+        }
+    }
+
+    #[test]
+    fn peers_of_one_node_never_hand_out_the_same_session_id() {
+        // RFC 6733 §8.8: a Session-Id is globally and eternally unique. Every
+        // peer of a node shares its Origin-Host, so ids drawn from two peers
+        // (one per DRA, say) must still differ.
+        let (first_tx, _first_rx) = mpsc::channel(1);
+        let (second_tx, _second_rx) = mpsc::channel(1);
+        let first = DiameterPeer::new_for_test(session_test_config("192.0.2.1"), first_tx);
+        let second = DiameterPeer::new_for_test(session_test_config("192.0.2.2"), second_tx);
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..100 {
+            assert!(seen.insert(first.new_session_id()));
+            assert!(seen.insert(second.new_session_id()));
+        }
+    }
+
+    #[test]
+    fn session_ids_stay_unique_across_threads() {
+        let (tx, _rx) = mpsc::channel(1);
+        let peer = Arc::new(DiameterPeer::new_for_test(
+            session_test_config("192.0.2.1"),
+            tx,
+        ));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let peer = Arc::clone(&peer);
+                std::thread::spawn(move || {
+                    (0..1000).map(|_| peer.new_session_id()).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        for handle in handles {
+            for id in handle.join().unwrap() {
+                assert!(seen.insert(id));
+            }
+        }
+        assert_eq!(seen.len(), 8000);
+    }
+
+    #[test]
+    fn a_session_id_has_the_rfc_6733_form() {
+        let (tx, _rx) = mpsc::channel(1);
+        let peer = DiameterPeer::new_for_test(session_test_config("192.0.2.1"), tx);
+        let id = peer.new_session_id();
+        let parts: Vec<&str> = id.split(';').collect();
+        assert_eq!(parts.len(), 3, "{id}");
+        assert_eq!(parts[0], "scscf.ims.mnc001.mcc001.3gppnetwork.org");
+        assert!(
+            parts[1].parse::<u32>().is_ok() && parts[2].parse::<u32>().is_ok(),
+            "{id}"
+        );
+    }
+
+    #[test]
+    fn the_low_part_carries_into_the_high_part_when_it_wraps() {
+        assert_eq!(session_parts(7, 0), (7, 0));
+        assert_eq!(session_parts(7, u64::from(u32::MAX)), (7, u32::MAX));
+        assert_eq!(session_parts(7, u64::from(u32::MAX) + 1), (8, 0));
+        assert_eq!(session_parts(u32::MAX, u64::from(u32::MAX) + 1), (0, 0));
+    }
 
     #[test]
     fn version_to_firmware() {
@@ -2212,6 +2302,92 @@ mod tests {
             dictionary::CMD_AUTHENTICATION_INFORMATION
         );
         assert_eq!(request.hop_by_hop, 0x4242);
+    }
+
+    /// Log lines written while a test runs, at most at the level given.
+    #[derive(Clone, Default)]
+    struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl LogBuffer {
+        fn rendered(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+        }
+    }
+    impl std::io::Write for LogBuffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'writer> tracing_subscriber::fmt::MakeWriter<'writer> for LogBuffer {
+        type Writer = LogBuffer;
+        fn make_writer(&'writer self) -> Self::Writer {
+            self.clone()
+        }
+    }
+    fn capture(level: tracing::Level) -> (LogBuffer, tracing::subscriber::DefaultGuard) {
+        let buffer = LogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(level)
+            .with_writer(buffer.clone())
+            .finish();
+        (buffer, tracing::subscriber::set_default(subscriber))
+    }
+
+    /// The same for an accounting request this node sends: the answer is
+    /// what matters, and a failed one is a warning of its own.
+    #[tokio::test]
+    async fn a_sent_acr_is_not_logged_at_info() {
+        for (level, logged) in [(tracing::Level::INFO, false), (tracing::Level::DEBUG, true)] {
+            let (buffer, _guard) = capture(level);
+            let (peer, _incoming_rx) = loopback_peer_answering(2001).await;
+            crate::diameter::rf::send_acr_start(&peer, None, None, None)
+                .await
+                .expect("answered");
+            assert_eq!(
+                buffer.rendered().contains("Rf: sending ACR"),
+                logged,
+                "{level}: {}",
+                buffer.rendered()
+            );
+        }
+    }
+
+    /// Every application request is logged by whatever handles it, with its
+    /// outcome; the peer's own line says only its command, once per request,
+    /// so it is DEBUG (kept for tracing a connection), never INFO.
+    #[tokio::test]
+    async fn an_application_request_is_not_logged_at_info() {
+        use tokio::io::AsyncWriteExt;
+
+        for (level, logged) in [(tracing::Level::INFO, false), (tracing::Level::DEBUG, true)] {
+            let (buffer, _guard) = capture(level);
+            let (client_side, mut server_side) = tokio::io::duplex(8192);
+            let (incoming_tx, mut incoming_rx) = mpsc::channel(8);
+            let _peer = spawn_connection_tasks(test_config(), client_side, incoming_tx);
+            let air = encode_diameter_message(
+                FLAG_REQUEST | FLAG_PROXIABLE,
+                dictionary::CMD_AUTHENTICATION_INFORMATION,
+                dictionary::S6A_APP_ID,
+                0x4242,
+                0x4343,
+                &encode_avp_utf8(avp::SESSION_ID, "diam;1;1"),
+            );
+            server_side.write_all(&air).await.unwrap();
+            let request = tokio::time::timeout(Duration::from_secs(2), incoming_rx.recv())
+                .await
+                .expect("the request is delivered")
+                .expect("channel open");
+            assert_eq!(request.hop_by_hop, 0x4242);
+            let rendered = buffer.rendered();
+            assert_eq!(
+                rendered.contains("Diameter: received"),
+                logged,
+                "{level}: {rendered}"
+            );
+        }
     }
 
     #[tokio::test]

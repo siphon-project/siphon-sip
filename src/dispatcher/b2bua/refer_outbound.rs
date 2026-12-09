@@ -89,12 +89,20 @@ pub fn handle_originated_refer_response(
     // rather than leaving the script waiting on sipfrag NOTIFYs that will never
     // arrive — a transfer that failed should look failed.
     if challenged {
+        let peer = state
+            .call_actors
+            .clone_leg(&pending.call_id, pending.on_a_leg)
+            .map(|leg| leg.transport.remote_addr.to_string())
+            .unwrap_or_default();
         warn!(
             call_id = %pending.call_id,
             status = status_code,
             retries = pending.auth_retries,
-            "B2BUA: siphon-originated REFER challenged and not retried \
-             (no call.set_credentials(), unparseable challenge, or retry cap reached)"
+            %peer,
+            request_user = %inbound_request_user(&pending.call_id, state).unwrap_or_default(),
+            "B2BUA: siphon-originated REFER challenged and not retried (no credentials: none \
+             set on the call, no outbound registration with this request user from this peer, \
+             no gateway at this peer; or an unparseable challenge, or the retry cap reached)"
         );
     } else {
         warn!(
@@ -170,10 +178,18 @@ pub fn retry_originated_refer_with_credentials(
     status_code: u16,
     state: &DispatcherState,
 ) -> bool {
+    // A call the trunk sent siphon carries no outbound credentials, but the
+    // trunk may still challenge the REFER: answer with the peer gateway's.
     let Some(credentials) = state
         .call_actors
         .get_call(&pending.call_id)
         .and_then(|call| call.outbound_credentials.clone())
+        .or_else(|| {
+            state
+                .call_actors
+                .clone_leg(&pending.call_id, pending.on_a_leg)
+                .and_then(|leg| peer_credentials(&pending.call_id, pending.on_a_leg, &leg, state))
+        })
     else {
         return false;
     };

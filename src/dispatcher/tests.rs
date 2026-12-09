@@ -3717,6 +3717,29 @@ fn no_handler_in_dialog_request_for_an_implemented_method_is_481() {
 }
 
 #[test]
+fn no_handler_bye_without_a_to_tag_is_481() {
+    // RFC 3261 §15.1.2: a BYE that does not match an existing dialog gets
+    // 481, To-tag or not. A UAC that never saw a final response to its INVITE
+    // has no To-tag to put in its BYE; a 405 to it denies a method the
+    // response's own Allow lists.
+    for auto_options in [true, false] {
+        let response = build_no_handler_response(
+            &request_for("BYE"),
+            "BYE",
+            auto_options,
+            None,
+            "sbc.example.org",
+            5060,
+            Transport::Udp,
+            crate::sip::SUPPORTED_METHODS,
+        )
+        .expect("a 481 is never dropped");
+        assert_eq!(response.status_code(), Some(481));
+        assert!(!response.headers.has("Allow"), "Allow belongs to a 405");
+    }
+}
+
+#[test]
 fn no_handler_in_dialog_request_for_an_unimplemented_method_is_405() {
     // Method inspection comes before dialog matching (RFC 3261 §8.2.1), and
     // the token is case-sensitive (§7.1): `Bye` is not BYE.
@@ -7702,7 +7725,7 @@ fn stamp_sdp_origin_owns_session_id_and_version() {
         "v=0\r\no=alice 111 222 IN IP4 10.0.0.1\r\ns=call\r\nt=0 0\r\nm=audio 8000 RTP/AVP 0\r\n";
     let mut body = sdp.as_bytes().to_vec();
     // addr=None → nettype/addrtype/address preserved, only username+ids owned.
-    stamp_sdp_origin(&mut body, "SIPhon", 9999, 7, None);
+    stamp_sdp_origin(&mut body, "SIPhon", &siphon_origin(9999, 7), None);
     let result = std::str::from_utf8(&body).unwrap();
     assert!(
         result.contains("o=SIPhon 9999 7 IN IP4 10.0.0.1\r\n"),
@@ -7717,7 +7740,12 @@ fn stamp_sdp_origin_owns_session_id_and_version() {
 fn stamp_sdp_origin_rewrites_address_when_given() {
     let sdp = "v=0\r\no=carol 5 6 IN IP4 198.51.100.9\r\ns=-\r\nt=0 0\r\n";
     let mut body = sdp.as_bytes().to_vec();
-    stamp_sdp_origin(&mut body, "SIPhon", 42, 1, Some("203.0.113.7"));
+    stamp_sdp_origin(
+        &mut body,
+        "SIPhon",
+        &siphon_origin(42, 1),
+        Some("203.0.113.7"),
+    );
     let result = std::str::from_utf8(&body).unwrap();
     assert!(
         result.contains("o=SIPhon 42 1 IN IP4 203.0.113.7\r\n"),
@@ -7757,7 +7785,12 @@ fn stamp_sdp_origin_rewrites_ipv6_address_and_addrtype() {
     // v6 substitute (bracketed via_host()) -> unbracketed address + IP6.
     let sdp = "v=0\r\no=carol 5 6 IN IP4 198.51.100.9\r\ns=-\r\nt=0 0\r\n";
     let mut body = sdp.as_bytes().to_vec();
-    stamp_sdp_origin(&mut body, "SIPhon", 42, 1, Some("[2001:db8::7]"));
+    stamp_sdp_origin(
+        &mut body,
+        "SIPhon",
+        &siphon_origin(42, 1),
+        Some("[2001:db8::7]"),
+    );
     let result = std::str::from_utf8(&body).unwrap();
     assert!(
         result.contains("o=SIPhon 42 1 IN IP6 2001:db8::7\r\n"),
@@ -7780,12 +7813,12 @@ fn stamp_sdp_origin_rewrites_ipv6_address_and_addrtype() {
 fn stamp_sdp_origin_monotonic_across_reemits() {
     let first = "v=0\r\no=bob 1 1 IN IP4 10.0.0.2\r\ns=-\r\nt=0 0\r\nm=audio 9000 RTP/AVP 0\r\n";
     let mut a = first.as_bytes().to_vec();
-    stamp_sdp_origin(&mut a, "SIPhon", 5000, 0, None);
+    stamp_sdp_origin(&mut a, "SIPhon", &siphon_origin(5000, 0), None);
     // A later re-anchor carries a *different* party's SDP but siphon's same
     // session-id with an incremented version.
     let second = "v=0\r\no=carol 7 7 IN IP4 10.0.0.9\r\ns=-\r\nt=0 0\r\nm=audio 9100 RTP/AVP 0\r\n";
     let mut b = second.as_bytes().to_vec();
-    stamp_sdp_origin(&mut b, "SIPhon", 5000, 1, None);
+    stamp_sdp_origin(&mut b, "SIPhon", &siphon_origin(5000, 1), None);
     let ra = std::str::from_utf8(&a).unwrap();
     let rb = std::str::from_utf8(&b).unwrap();
     assert!(
@@ -7803,7 +7836,7 @@ fn stamp_sdp_origin_leaves_malformed_o_line_untouched() {
     // Fewer than the RFC-mandated six fields → left alone (defensive).
     let sdp = "v=0\r\no=broken 1 2\r\ns=-\r\nt=0 0\r\n";
     let mut body = sdp.as_bytes().to_vec();
-    stamp_sdp_origin(&mut body, "SIPhon", 1, 2, None);
+    stamp_sdp_origin(&mut body, "SIPhon", &siphon_origin(1, 2), None);
     let result = std::str::from_utf8(&body).unwrap();
     assert!(result.contains("o=broken 1 2\r\n"), "got: {result}");
 }
@@ -7811,7 +7844,7 @@ fn stamp_sdp_origin_leaves_malformed_o_line_untouched() {
 #[test]
 fn stamp_sdp_origin_no_op_on_empty_body() {
     let mut body = Vec::new();
-    stamp_sdp_origin(&mut body, "SIPhon", 1, 1, None);
+    stamp_sdp_origin(&mut body, "SIPhon", &siphon_origin(1, 1), None);
     assert!(body.is_empty());
 }
 
@@ -9190,4 +9223,13 @@ fn ack_for_a_branch_routed_by_resolution_does_not_ride_a_flow() {
     // members, IMS route-set divergence).
     let ack = flow_ack(FLOW_CONTACT, None);
     assert!(!ack_rides_branch_flow(&ack, &flow_pinned_branch(None)));
+}
+
+/// siphon's own `o=` identity at `session_id` / `version`.
+fn siphon_origin(session_id: u64, version: u64) -> crate::b2bua::actor::SdpOrigin {
+    crate::b2bua::actor::SdpOrigin {
+        username: None,
+        session_id,
+        version,
+    }
 }

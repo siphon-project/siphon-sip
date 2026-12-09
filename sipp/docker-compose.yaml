@@ -8364,7 +8364,9 @@ services:
       siphon-rtp-engine-ready:
         condition: service_completed_successfully
     volumes:
-      - ./control/siphon-bridge.yaml:/etc/siphon/siphon.yaml:ro
+      # BRIDGE_VARIANT picks the config: -auth for trunks that challenge every
+      # INVITE, -auth-registered for a caller that is a registered trunk.
+      - ./control/siphon-bridge${BRIDGE_VARIANT:-}.yaml:/etc/siphon/siphon.yaml:ro
       - ./control:/etc/siphon/scripts:ro
       - bridge-cdr:/var/log/siphon
     networks:
@@ -8395,6 +8397,7 @@ services:
       CONTROL_TOKEN: "bridge-app-token"
       CONTROL_APP: "bridge-app"
       BRIDGE_PEER_TO: "sip:+15551000002@172.20.0.172:5060"
+      BRIDGE_REFER_TARGET: ${BRIDGE_REFER_TARGET:-}
       CONTROL_READY_FILE: "/tmp/bridge-app.ready"
     networks:
       sipnet:
@@ -8437,7 +8440,7 @@ services:
     entrypoint:
       - sipp
       - -sf
-      - /sipp/scenarios/bridge_uas.xml
+      - /sipp/scenarios/${BRIDGE_UAS_SCENARIO:-bridge_uas.xml}
       - -p
       - "5060"
       - -mi
@@ -8466,21 +8469,20 @@ services:
     networks:
       sipnet:
         ipv4_address: 172.20.0.173
+    # BRIDGE_REGISTRAR_SCENARIO (the -auth-registered variant) first plays the
+    # carrier's registrar on :5070 of this same address until siphon's REGISTER
+    # is answered, so the call that follows comes from the registration's peer.
     entrypoint:
-      - sipp
-      - "172.20.0.170:5060"
-      - -sf
-      - /sipp/scenarios/bridge_uac.xml
-      - -mi
-      - "172.20.0.173"
-      - -m
-      - "1"
-      - -l
-      - "1"
-      - -timeout
-      - "70"
-      - -timeout_error
-      - -trace_err
+      - sh
+      - -c
+      - >-
+        if [ -n "$${BRIDGE_REGISTRAR_SCENARIO}" ]; then
+        sipp -sf "/sipp/scenarios/$${BRIDGE_REGISTRAR_SCENARIO}" -p 5070 -i 172.20.0.173 -m 1 -timeout 30 -timeout_error -trace_err || exit 1;
+        fi;
+        exec sipp 172.20.0.170:5060 -sf "/sipp/scenarios/$${BRIDGE_UAC_SCENARIO}" -mi 172.20.0.173 -m 1 -l 1 -timeout 70 -timeout_error -trace_err
+    environment:
+      BRIDGE_UAC_SCENARIO: ${BRIDGE_UAC_SCENARIO:-bridge_uac.xml}
+      BRIDGE_REGISTRAR_SCENARIO: ${BRIDGE_REGISTRAR_SCENARIO:-}
     profiles:
       - bridge
 

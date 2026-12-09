@@ -9,7 +9,7 @@ use crate::b2bua::session_timer::SessionTimerDue;
 use super::*;
 
 /// The A-leg of `call`, or its winning B-leg.
-fn dialog_leg(call: &mut CallActor, on_a_leg: bool) -> Option<&mut Leg> {
+pub(super) fn dialog_leg(call: &mut CallActor, on_a_leg: bool) -> Option<&mut Leg> {
     if on_a_leg {
         Some(&mut call.a_leg)
     } else {
@@ -84,13 +84,35 @@ impl CallActorStore {
         call_id: &str,
         on_a_leg: bool,
         sdp: Vec<u8>,
-        origin: Option<(u64, u64)>,
+        origin: Option<SdpOrigin>,
     ) {
         if let Some(mut call) = self.calls.get_mut(call_id) {
             if let Some(leg) = dialog_leg(&mut call, on_a_leg) {
                 leg.dialog.adopt_sent_sdp(sdp, origin);
             }
         }
+    }
+
+    /// The session description one leg's party last gave on its dialog, the
+    /// A-leg's or the winning B-leg's.
+    pub fn leg_last_sdp(&self, call_id: &str, on_a_leg: bool) -> Option<Vec<u8>> {
+        let mut call = self.calls.get_mut(call_id)?;
+        dialog_leg(&mut call, on_a_leg)?.last_sdp.clone()
+    }
+
+    /// [`Dialog::continue_origin`] on one leg's dialog, the A-leg or the winning
+    /// B-leg. `None` as well when the call or leg is absent.
+    pub fn continue_leg_sdp_origin(
+        &self,
+        call_id: &str,
+        on_a_leg: bool,
+        sdp: &[u8],
+        sent: Option<SdpOrigin>,
+    ) -> Option<SdpOrigin> {
+        let mut call = self.calls.get_mut(call_id)?;
+        dialog_leg(&mut call, on_a_leg)?
+            .dialog
+            .continue_origin(sdp, sent)
     }
 
     /// Record the SDP siphon relayed to the caller in the early media of the

@@ -906,6 +906,17 @@ pub struct NgFlags {
     /// own call-id. The rtpengine NG and rtpproxy backends carry the Call-ID as
     /// the call-id itself and ignore it.
     pub sip_call_id: Option<String>,
+    /// The audio formats the party this command's resulting SDP goes to has
+    /// already agreed in its own dialog, by its own payload-type numbers
+    /// (RFC 3264 §8.3.2: a number agreed for a format stays for the session).
+    /// Per-call data, never populated from YAML; empty on a party with no
+    /// agreement yet.
+    ///
+    /// The native `siphon-rtp` engine presents that party these numbers rather
+    /// than the other party's, so a bridge does not renumber a codec or
+    /// `telephone-event` the party already uses. The rtpengine NG and rtpproxy
+    /// backends have no such field and ignore it.
+    pub receiver_formats: Vec<siphon_rtp_proto::AgreedFormat>,
 }
 
 impl NgFlags {
@@ -962,6 +973,26 @@ impl NgFlags {
         }
     }
 
+    /// Fill in [`NgFlags::receiver_formats`] with the formats the party this
+    /// command's SDP goes to has agreed in its dialog
+    /// ([`crate::media::sdp::agreed_formats`]).
+    ///
+    /// The engine refuses a list it cannot renumber by (a number past 127, a
+    /// number on two formats, an entry with no name or rate). A list like that
+    /// is left out with a warning, so the SDP goes as it did before rather
+    /// than failing the command; `call_id` names the call in the warning.
+    pub fn stamp_receiver_formats(
+        &mut self,
+        formats: Vec<siphon_rtp_proto::AgreedFormat>,
+        call_id: &str,
+    ) {
+        if let Err(error) = siphon_rtp_proto::validate_receiver_formats(&formats) {
+            tracing::warn!(%call_id, %error, "agreed formats the media engine would refuse, the SDP is presented without them");
+            return;
+        }
+        self.receiver_formats = formats;
+    }
+
     /// Fill in the per-call [`NgFlags::received_from`] with `source`, the
     /// signalling source of the party whose SDP this command carries — only
     /// when the profile's [`NgFlags::carry_received_from`] policy asks for it,
@@ -1014,6 +1045,7 @@ impl NgFlags {
             received_from: None,
             rtcp_mux: config.rtcp_mux.clone(),
             sip_call_id: None,
+            receiver_formats: Vec::new(),
         }
     }
 

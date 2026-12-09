@@ -142,3 +142,17 @@ async fn an_out_of_dialog_request_no_handler_claims_is_still_405() {
     let response = final_response_to(&dispatcher, out_of_dialog("MESSAGE"));
     assert_eq!(response.status_code(), Some(405));
 }
+
+/// A BYE with no To-tag: the UAC sent an INVITE, never got a final response
+/// (so never learned a To-tag), CANCELed it and then sent a BYE. RFC 3261
+/// §15.1.2 answers a BYE matching no dialog 481 whatever its To, and a 405
+/// would deny a method the response's own `Allow` lists.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bye_without_a_to_tag_is_481_not_405() {
+    for script in [B2BUA_ONLY, PROXY_INVITE_ONLY] {
+        let dispatcher = dispatcher(script);
+        let response = final_response_to(&dispatcher, out_of_dialog("BYE"));
+        assert_eq!(response.status_code(), Some(481));
+        assert!(!response.headers.has("Allow"), "Allow belongs to a 405");
+    }
+}

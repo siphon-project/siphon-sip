@@ -36,8 +36,10 @@ pub(super) use in_dialog::{handle_srs_cancel, srs_unacked_answer_terminate};
 /// Methods the SRS answers in a recording dialog (RFC 3261 §20.5).
 const ALLOW: &str = "INVITE, ACK, BYE, CANCEL, UPDATE, OPTIONS";
 
-/// Whether an INVITE's body is a SIPREC body: `multipart/mixed` carrying an
-/// `application/rs-metadata+xml` part.
+/// Whether an INVITE's body is a SIPREC body: `multipart/mixed` carrying a
+/// recording metadata part, by that part's own Content-Type under either name
+/// (see [`crate::siprec::multipart::is_rs_metadata`]), the same test the body
+/// parser uses.
 ///
 /// This is what routes an INVITE to the SRS. Whether it is a recording session
 /// at all is [`carries_recording_session_markers`]: a body alone never is.
@@ -54,12 +56,17 @@ pub(super) fn is_siprec_invite(message: &SipMessage) -> bool {
         return false;
     }
 
-    // Quick check: does the body contain the metadata content type?
     if message.body.is_empty() {
         return false;
     }
-    let body_str = String::from_utf8_lossy(&message.body);
-    body_str.contains("application/rs-metadata+xml")
+    match crate::siprec::multipart::parse_multipart(content_type, &message.body) {
+        Ok(parts) => crate::siprec::multipart::find_rs_metadata(&parts).is_some(),
+        // A body that names metadata but does not parse still goes to the SRS,
+        // which refuses it with 400 rather than leaving it to the B2BUA.
+        Err(_) => String::from_utf8_lossy(&message.body)
+            .to_ascii_lowercase()
+            .contains("application/rs-metadata"),
+    }
 }
 
 /// RFC 7866 §6.2: the SRS "MUST only consider the SIP session as an RS when
@@ -384,6 +391,73 @@ mod marker_tests {
             Some("siprec"),
             "sip:src@198.51.100.20;+sip.src"
         )));
+    }
+
+    /// An RFC 7866 SIPREC INVITE (SDP + metadata, `Require: siprec`, `+sip.src`
+    /// and an Allow list) whose metadata part carries `metadata_type`.
+    fn siprec_invite(metadata_type: &str) -> SipMessage {
+        let body = format!(
+            concat!(
+                "--srec\r\n",
+                "Content-Type: application/sdp\r\n\r\n",
+                "v=0\r\no=src 1 1 IN IP4 198.51.100.20\r\ns=-\r\nc=IN IP4 198.51.100.20\r\n",
+                "t=0 0\r\nm=audio 40000 RTP/AVP 0\r\na=label:1\r\na=sendonly\r\n",
+                "m=audio 40002 RTP/AVP 0\r\na=label:2\r\na=sendonly\r\n",
+                "--srec\r\n",
+                "Content-Type: {}\r\n",
+                "Content-Disposition: recording-session\r\n\r\n",
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n",
+                "<recording xmlns=\"urn:ietf:params:xml:ns:recording:1\">",
+                "<datamode>complete</datamode>",
+                "<session session_id=\"aGVsbG8=\"></session></recording>\r\n",
+                "--srec--\r\n",
+            ),
+            metadata_type
+        );
+        let raw = format!(
+            concat!(
+                "INVITE sip:srs@192.0.2.1 SIP/2.0\r\n",
+                "Via: SIP/2.0/UDP 198.51.100.20:5060;branch=z9hG4bK-rs\r\n",
+                "From: <sip:src@example.com>;tag=src-1\r\n",
+                "To: <sip:srs@example.com>\r\n",
+                "Call-ID: bare-metadata@198.51.100.20\r\n",
+                "CSeq: 1 INVITE\r\n",
+                "Require: siprec\r\n",
+                "Contact: <sip:src@198.51.100.20>;+sip.src\r\n",
+                "Allow: INVITE, ACK, CANCEL, BYE, UPDATE, OPTIONS, INFO\r\n",
+                "Content-Type: multipart/mixed;boundary=srec\r\n",
+                "Content-Length: {}\r\n\r\n{}",
+            ),
+            body.len(),
+            body
+        );
+        crate::sip::parser::parse_sip_message_bytes(raw.as_bytes()).expect("parses")
+    }
+
+    /// RFC 7866 §9 names the metadata `application/rs-metadata`; RFC 7865 §5
+    /// adds `+xml`. A recording INVITE under either name, in any case, goes to
+    /// the SRS, and the body parser finds the metadata under the same test.
+    #[test]
+    fn a_siprec_invite_routes_to_the_srs_under_either_metadata_name() {
+        for name in [
+            "application/rs-metadata",
+            "application/rs-metadata+xml",
+            "Application/RS-Metadata",
+        ] {
+            let message = siprec_invite(name);
+            assert!(is_siprec_invite(&message), "{name} is routed to the SRS");
+            assert!(carries_recording_session_markers(&message));
+            let body = invite::parse_srs_body(&message)
+                .unwrap_or_else(|refusal| panic!("{name}: refused {}", refusal.detail));
+            assert!(body.metadata.is_some(), "{name}: metadata parsed");
+            assert!(body.offer.is_some(), "{name}: offer parsed");
+        }
+    }
+
+    #[test]
+    fn a_multipart_invite_without_metadata_is_not_routed_to_the_srs() {
+        let message = siprec_invite("application/pidf+xml");
+        assert!(!is_siprec_invite(&message));
     }
 
     #[test]

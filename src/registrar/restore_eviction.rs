@@ -126,9 +126,6 @@ impl Registrar {
                     self.prune_aliases_to(&aor);
                     self.remove_aor_state_entries(&aor);
                 }
-                if let Some(metrics) = crate::metrics::try_metrics() {
-                    metrics.registrations_active.dec();
-                }
             }
             self.emit_event(RegistrationEvent::Deregistered {
                 aor: aor.clone(),

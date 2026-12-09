@@ -77,6 +77,25 @@ impl RtpEngineError {
             _ => false,
         }
     }
+
+    /// The cause when the engine refused a command because it could not present
+    /// a party the payload-type numbers it already agreed
+    /// ([`NgFlags::receiver_formats`](crate::rtpengine::NgFlags::receiver_formats)):
+    /// `payload-type-map-needs-termination` (end-to-end DTLS/SRTP the engine
+    /// holds no key for) or `payload-type-map-unavailable`. `None` for any
+    /// other error.
+    pub fn payload_type_map_refusal(&self) -> Option<&'static str> {
+        const CAUSES: [&str; 2] = [
+            "payload-type-map-needs-termination",
+            "payload-type-map-unavailable",
+        ];
+        match self {
+            RtpEngineError::EngineError(reason) => {
+                CAUSES.into_iter().find(|cause| reason.contains(cause))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// The reasons siphon-rtp refuses an `attach_x3` with while the call is
@@ -238,6 +257,26 @@ mod tests {
         assert!(!RtpEngineError::from(io_error).is_call_not_found());
         // An engine error that is NOT a not-found must still warn.
         assert!(!RtpEngineError::EngineError("no-encodable-codec".to_string()).is_call_not_found());
+    }
+
+    #[test]
+    fn payload_type_map_refusals_are_named_and_nothing_else_is() {
+        for cause in [
+            "payload-type-map-needs-termination",
+            "payload-type-map-unavailable",
+        ] {
+            let error = RtpEngineError::EngineError(format!("reoffer: {cause}: detail"));
+            assert_eq!(error.payload_type_map_refusal(), Some(cause));
+        }
+        assert_eq!(
+            RtpEngineError::EngineError("no-encodable-codec".to_string())
+                .payload_type_map_refusal(),
+            None
+        );
+        assert_eq!(
+            RtpEngineError::Timeout { timeout_ms: 1 }.payload_type_map_refusal(),
+            None
+        );
     }
 
     #[test]

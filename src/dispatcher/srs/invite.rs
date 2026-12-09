@@ -59,12 +59,12 @@ pub(super) fn parse_srs_body(message: &SipMessage) -> Result<SrsBody, BodyRefusa
                 .map_err(|error| BodyRefusal::new(400, "Bad Request", error.to_string()))?;
             let sdp = crate::siprec::multipart::find_part(&parts, "application/sdp")
                 .map(|part| part.body.clone());
-            let metadata = crate::siprec::multipart::find_part(&parts, "application/rs-metadata")
+            let metadata = crate::siprec::multipart::find_rs_metadata(&parts)
                 .map(|part| String::from_utf8_lossy(&part.body).into_owned());
             (sdp, metadata)
         }
         "application/sdp" => (Some(message.body.clone()), None),
-        "application/rs-metadata+xml" => (
+        bare if crate::siprec::multipart::is_rs_metadata(bare) => (
             None,
             Some(String::from_utf8_lossy(&message.body).into_owned()),
         ),

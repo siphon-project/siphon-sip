@@ -115,6 +115,8 @@ pub(crate) fn allocate_leg_offer(
         received_from: Some(caller.source),
         ingress: caller.ingress.clone(),
         sip_call_id: caller.sip_call_id.clone(),
+        // A fresh INVITE's party has agreed nothing yet.
+        receiver_formats: Vec::new(),
     };
     let profiles = state.rtpengine_profiles.as_ref();
     let offered =

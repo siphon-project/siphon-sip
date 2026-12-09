@@ -4,6 +4,9 @@
 //! via the PCF policy authorization API. Used by P-CSCF to request QoS
 //! resources for IMS media sessions.
 
+mod pcscf_restoration;
+pub use pcscf_restoration::{PcscfRestorationOutcome, PcscfRestorationRequestData};
+
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 

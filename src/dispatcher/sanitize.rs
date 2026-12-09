@@ -4,6 +4,7 @@
 //! the A-leg sees siphon rather than the B-leg peer.
 
 use super::*;
+use crate::b2bua::actor::SdpOrigin;
 
 /// Sanitize a B2BUA response before forwarding it to the A-leg.
 ///
@@ -391,11 +392,15 @@ pub(super) fn rewrite_sdp_identity(
 /// the RFC-mandated six fields) is left untouched.
 pub(super) fn stamp_sdp_origin(
     body: &mut Vec<u8>,
-    name: &str,
-    sess_id: u64,
-    version: u64,
+    sdp_name: &str,
+    origin: &SdpOrigin,
     addr: Option<&str>,
 ) {
+    let (name, sess_id, version) = (
+        origin.username_or(sdp_name),
+        origin.session_id,
+        origin.version,
+    );
     if body.is_empty() {
         return;
     }
@@ -497,14 +502,27 @@ pub(super) fn own_sdp_toward_leg(
         return;
     }
     hide_sdp_identity(body, state, address);
-    if let Some((session_id, version)) =
-        state.call_actors.reserve_leg_sdp_version(call_id, on_a_leg)
-    {
-        stamp_sdp_origin(body, &state.sdp_name, session_id, version, address);
+    if let Some(origin) = state.call_actors.reserve_leg_sdp_origin(call_id, on_a_leg) {
+        stamp_sdp_origin(body, &state.sdp_name, &origin, address);
     }
     if !state.sdp_strip_attributes.is_empty() {
         crate::media::body::strip_sdp_attributes(content_type, body, &state.sdp_strip_attributes);
     }
+}
+
+/// [`own_sdp_toward_leg`] for an answer siphon sends the leg, which is the
+/// session in force on its dialog once sent: it is recorded so, and the 2xx path
+/// that sends it then finds it already under the dialog's `o=`.
+pub(super) fn own_answer_toward_leg(
+    body: &mut Vec<u8>,
+    content_type: &str,
+    state: &DispatcherState,
+    call_id: &str,
+    on_a_leg: bool,
+    address: Option<&str>,
+) {
+    own_sdp_toward_leg(body, content_type, state, call_id, on_a_leg, address);
+    record_sdp_sent_to_leg(state, call_id, on_a_leg, content_type, body);
 }
 
 /// The session description a body carries: the whole body under
@@ -586,11 +604,39 @@ pub(super) fn record_sdp_sent_to_leg(
     }
 }
 
-/// [`record_sdp_sent_to_leg`] for a session description siphon sent a leg as it
-/// was given, without putting its own `o=` on it: a script's or a media engine's
-/// answer, the offer of a call siphon placed. Its `o=` session id and version
-/// become the dialog's (RFC 3264 §8), so a session refresh offers it unchanged
-/// and a later SDP on the dialog keeps that session id.
+/// Put a session description someone else described (a script's or a media
+/// engine's answer, the offer of a call siphon placed) under the `o=` of the
+/// leg's dialog before it goes, and record it as the session in force there.
+///
+/// The first SDP on the dialog goes as it is and its `o=` becomes the dialog's;
+/// every later one keeps that username and session id at the next version (RFC
+/// 3264 §8), unless it repeats the session in force byte for byte. Returns
+/// whether `body` changed, so the caller can correct `Content-Length`.
+pub(super) fn continue_sdp_origin_toward_leg(
+    state: &DispatcherState,
+    call_id: &str,
+    on_a_leg: bool,
+    content_type: &str,
+    body: &mut Vec<u8>,
+) -> bool {
+    let Some(sdp) = sdp_in_body(content_type, body) else {
+        return false;
+    };
+    let sent = sdp_origin_identity(&sdp);
+    let stamp = state
+        .call_actors
+        .continue_leg_sdp_origin(call_id, on_a_leg, &sdp, sent);
+    if let Some(origin) = &stamp {
+        stamp_sdp_origin(body, &state.sdp_name, origin, None);
+    }
+    record_sdp_sent_to_leg(state, call_id, on_a_leg, content_type, body);
+    stamp.is_some()
+}
+
+/// [`record_sdp_sent_to_leg`] for a session description that has already gone
+/// to the leg as it was given (the offer or ACK answer of a call siphon placed):
+/// its `o=` becomes the dialog's when it was the dialog's first
+/// ([`crate::b2bua::actor::Dialog::adopt_sent_sdp`]).
 pub(super) fn adopt_sdp_sent_to_leg(
     state: &DispatcherState,
     call_id: &str,
@@ -606,14 +652,18 @@ pub(super) fn adopt_sdp_sent_to_leg(
     }
 }
 
-/// The `<sess-id>` and `<sess-version>` of an SDP's `o=` line, when the line has
-/// the six fields RFC 4566 §5.2 gives it.
-pub(super) fn sdp_origin_identity(sdp: &[u8]) -> Option<(u64, u64)> {
+/// The `<username>`, `<sess-id>` and `<sess-version>` of an SDP's `o=` line, when
+/// the line has the six fields RFC 4566 §5.2 gives it.
+pub(super) fn sdp_origin_identity(sdp: &[u8]) -> Option<SdpOrigin> {
     let text = std::str::from_utf8(sdp).ok()?;
     let origin = text.lines().find_map(|line| line.strip_prefix("o="))?;
     let fields: Vec<&str> = origin.trim_end_matches('\r').split(' ').collect();
     if fields.len() != 6 {
         return None;
     }
-    Some((fields[1].parse().ok()?, fields[2].parse().ok()?))
+    Some(SdpOrigin {
+        username: Some(fields[0].to_string()),
+        session_id: fields[1].parse().ok()?,
+        version: fields[2].parse().ok()?,
+    })
 }

@@ -549,7 +549,16 @@ pub fn retry_with_credentials(
             };
 
             if let Some(challenge_value) = challenge_header {
-                if let Some(challenge) = crate::auth::parse_challenge(challenge_value) {
+                let parsed = crate::auth::parse_challenge(challenge_value);
+                if parsed.is_none() {
+                    warn!(
+                        call_id = %call_id,
+                        status = status_code,
+                        challenge = %challenge_value,
+                        "B2BUA: unparseable digest challenge from the B-leg"
+                    );
+                }
+                if let Some(challenge) = parsed {
                     if let (Some(target_uri), Some(stored_invite_arc)) =
                         (&snapshot.b_leg_target, &snapshot.b_leg_stored_invite)
                     {

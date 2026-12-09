@@ -1272,6 +1272,14 @@ static AVP_TABLE: &[AvpDef] = &[
         name: "IMS-Information",
         data_type: AvpType::Grouped,
     },
+    // MMS-Information: for SMS charging it carries the SM's Message-ID,
+    // Message-Size and Delivery-Report-Requested (TS 32.274 table 6.3.1.1.1).
+    AvpDef {
+        code: 877,
+        vendor_id: TGPP,
+        name: "MMS-Information",
+        data_type: AvpType::Grouped,
+    },
     // Address Address-Type / Address-Data envelope (TS 32.299 §7.2.8/§7.2.9)
     AvpDef {
         code: 886,
@@ -1297,6 +1305,24 @@ static AVP_TABLE: &[AvpDef] = &[
         vendor_id: TGPP,
         name: "Recipient-Address",
         data_type: AvpType::Grouped,
+    },
+    AvpDef {
+        code: 1210,
+        vendor_id: TGPP,
+        name: "Message-ID",
+        data_type: AvpType::UTF8String,
+    },
+    AvpDef {
+        code: 1212,
+        vendor_id: TGPP,
+        name: "Message-Size",
+        data_type: AvpType::Unsigned32,
+    },
+    AvpDef {
+        code: 1216,
+        vendor_id: TGPP,
+        name: "Delivery-Report-Requested",
+        data_type: AvpType::Enumerated,
     },
     // Charging: Access-Network-Information (TS 32.299), one access-net-spec
     // of the SIP P-Access-Network-Info header, a member of IMS-Information

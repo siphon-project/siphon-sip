@@ -14,13 +14,14 @@
 //! survivor's last SDP is from the dialog that was replaced, and when that
 //! call was on hold it says `inactive`.
 
-use super::dialog_state_events_tests::{header, inbound, register, tag_of, wire};
+use super::dialog_state_events_tests::{header, inbound, register, tag_of, wire, Sent};
 use super::dialog_state_transfer_tests::{
     establish, host_of, invite, place, response_to_phone, sent_invite_to, Established,
 };
 use super::transfer_ingress_tests::{
     anchored, ip, profiles, sdp_naming, takeover, OPEN, PINS_ANSWERER,
 };
+use super::transfer_ingress_tests::{refers, target_answers};
 use super::*;
 use crate::rtpengine::test_native_engine::{NativeCommand, NativeTestEngine};
 
@@ -274,4 +275,120 @@ async fn a_takeover_of_a_held_call_answers_the_newcomer_off_hold() {
         "the answer is on hold: {body}"
     );
     assert!(body.contains("a=sendrecv"), "the answer: {body}");
+}
+
+// ---------------------------------------------------------------------------
+// RFC 3264 §8.3.2: the survivor keeps the numbers it agreed
+// ---------------------------------------------------------------------------
+
+/// The survivor, the caller, has agreed `telephone-event` on `event` on its
+/// own dialog, or with `None` has been sent nothing and so agreed nothing.
+fn survivor_agrees(call: &Established, event: Option<u8>) {
+    let body = |event: u8| {
+        format!(
+            concat!(
+                "v=0\r\no=- 1 1 IN IP4 192.0.2.50\r\ns=-\r\nc=IN IP4 192.0.2.50\r\nt=0 0\r\n",
+                "m=audio 40000 RTP/AVP 0 {event}\r\n",
+                "a=rtpmap:0 PCMU/8000\r\na=rtpmap:{event} telephone-event/8000\r\n",
+            ),
+            event = event
+        )
+        .into_bytes()
+    };
+    let state = &call.dispatcher.state;
+    match event {
+        Some(event) => {
+            state
+                .call_actors
+                .set_leg_last_sdp(&call.call_id(), true, &body(event));
+            state
+                .call_actors
+                .set_leg_sent_sdp(&call.call_id(), true, body(event));
+        }
+        None => {
+            state
+                .call_actors
+                .set_leg_last_sdp(&call.call_id(), true, &body(96));
+            state
+                .call_actors
+                .get_call_mut(&call.call_id())
+                .expect("the call")
+                .a_leg
+                .dialog
+                .last_sent_sdp = None;
+        }
+    }
+}
+
+fn events_in(body: &[u8]) -> Vec<u8> {
+    super::receiver_formats_site_tests::event_numbers(body)
+}
+
+fn events_stamped(command: &NativeCommand) -> Vec<u8> {
+    super::receiver_formats_site_tests::stamped_events(command)
+}
+
+/// The re-INVITE to the caller among `sent`.
+fn reinvite_to_caller(call: &Established, sent: &[Sent]) -> SipMessage {
+    sent.iter()
+        .filter(|frame| frame.destination == call.a.1)
+        .map(|frame| frame.message.clone())
+        .find(|message| message.method() == Some(&Method::Invite))
+        .unwrap_or_else(|| panic!("no re-INVITE to the caller among {} frames", sent.len()))
+}
+
+/// A `Replaces` takeover offers the newcomer's SDP to the engine and re-INVITEs
+/// the surviving caller with the result: the survivor's own numbers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_takeover_re_invites_the_survivor_on_the_numbers_it_agreed() {
+    for (agreed, stamped, on_wire) in [(Some(96), vec![96], vec![96]), (None, vec![], vec![101])] {
+        let engine = NativeTestEngine::start().await;
+        let call = anchored(47100, &engine, OPEN).await;
+        survivor_agrees(&call, agreed);
+        // `takeover`, keeping what siphon sent the newcomer's 200 along with it.
+        let aor = "sip:47104@example.com";
+        register(aor, NEWCOMER);
+        let siphon_tag = tag_of(&header(&call.to_b, "From"));
+        let fresh = "takeover-47100@192.0.2.245".to_string();
+        place(
+            &call.dispatcher,
+            NEWCOMER,
+            &invite(
+                NEWCOMER,
+                &fresh,
+                &format!("<{aor}>;tag={NEWCOMER_TAG}"),
+                "sip:takeover@siphon.example.com",
+                &format!(
+                    "Replaces: {};to-tag={siphon_tag};from-tag=b-tag\r\n",
+                    header(&call.to_b, "Call-ID")
+                ),
+            ),
+        );
+        let sent = wire(&call.dispatcher);
+        let _ = response_to_phone(&sent, NEWCOMER, 200);
+        let offers = sent_on(&engine, "offer", &fresh);
+        assert_eq!(offers.len(), 1, "{offers:?}");
+        assert_eq!(events_stamped(&offers[0]), stamped, "{agreed:?}: command");
+        let to_caller = reinvite_to_caller(&call, &sent);
+        assert_eq!(events_in(&to_caller.body), on_wire, "{agreed:?}: wire");
+    }
+}
+
+/// The 2xx of a REFER's target is answered through the engine and the result
+/// re-INVITEs the survivor: on the numbers it agreed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_referred_transfer_re_invites_the_survivor_on_the_numbers_it_agreed() {
+    for (agreed, stamped, on_wire) in [(Some(96), vec![96], vec![96]), (None, vec![], vec![101])] {
+        let engine = NativeTestEngine::start().await;
+        let call = anchored(47200, &engine, OPEN).await;
+        survivor_agrees(&call, agreed);
+        refers(&call, false, "203.0.113.241:5060");
+        let fresh = target_answers(&call, "203.0.113.241:5060");
+        let answers = sent_on(&engine, "answer", &fresh);
+        assert_eq!(answers.len(), 1, "{answers:?}");
+        assert_eq!(events_stamped(&answers[0]), stamped, "{agreed:?}: command");
+        let sent = wire(&call.dispatcher);
+        let to_caller = reinvite_to_caller(&call, &sent);
+        assert_eq!(events_in(&to_caller.body), on_wire, "{agreed:?}: wire");
+    }
 }
