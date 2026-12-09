@@ -160,6 +160,9 @@ pub(crate) fn profile_flags_from_ng(flags: &NgFlags) -> ProfileFlags {
         // defaults, which serialise away, so every frame is what it was.
         video: None,
         video_relay: siphon_rtp_proto::VideoRelay::Passthrough,
+        // siphon-sip does not mint TURN credentials bound to a call.
+        turn_tag: None,
+        receiver_formats: Vec::new(),
     }
 }
 
@@ -1829,6 +1832,7 @@ mod tests {
                             Command::Offer { .. }
                             | Command::Reoffer { .. }
                             | Command::Answer { .. } => CmdResult::Ok {
+                                stream_id: None,
                                 sdp: Some("v=0\r\nc=IN IP4 203.0.113.1\r\n".to_string()),
                                 duration_ms: None,
                                 to_tag: None,
@@ -1839,6 +1843,7 @@ mod tests {
                                 recording_id: None,
                             },
                             _ => CmdResult::Ok {
+                                stream_id: None,
                                 sdp: None,
                                 duration_ms: None,
                                 to_tag: None,
@@ -1918,6 +1923,7 @@ mod tests {
                             | Command::Reoffer { .. }
                             | Command::Answer { .. }
                             | Command::AnswerLocal { .. } => CmdResult::Ok {
+                                stream_id: None,
                                 sdp: Some("v=0\r\nc=IN IP4 203.0.113.1\r\n".to_string()),
                                 duration_ms: None,
                                 to_tag: None,
@@ -1928,6 +1934,7 @@ mod tests {
                                 recording_id: None,
                             },
                             _ => CmdResult::Ok {
+                                stream_id: None,
                                 sdp: None,
                                 duration_ms: None,
                                 to_tag: None,
@@ -1998,6 +2005,7 @@ mod tests {
                             Command::Offer { .. } => {
                                 let _ = seen_tx.send("offer".to_string());
                                 CmdResult::Ok {
+                                    stream_id: None,
                                     sdp: Some("v=0\r\nc=IN IP4 203.0.113.9\r\n".to_string()),
                                     duration_ms: None,
                                     to_tag: None,
@@ -2009,6 +2017,7 @@ mod tests {
                                 }
                             }
                             _ => CmdResult::Ok {
+                                stream_id: None,
                                 sdp: None,
                                 duration_ms: None,
                                 to_tag: None,
@@ -2347,6 +2356,8 @@ mod tests {
             key_mgmt: None,
             video: None,
             video_relay: siphon_rtp_proto::VideoRelay::Passthrough,
+            turn_tag: None,
+            receiver_formats: Vec::new(),
         };
 
         assert_eq!(profile_flags_from_ng(&ng), expected);
@@ -3488,6 +3499,7 @@ mod tests {
                 &Response {
                     id: 1,
                     result: CmdResult::Ok {
+                        stream_id: None,
                         sdp: Some("v=0\r\nc=IN IP4 203.0.113.1\r\n".into()),
                         duration_ms: None,
                         to_tag: None,
@@ -3542,6 +3554,7 @@ mod tests {
                 &Response {
                     id: 1,
                     result: CmdResult::Ok {
+                        stream_id: None,
                         sdp: Some("v=0\r\nc=IN IP4 203.0.113.1\r\n".into()),
                         duration_ms: None,
                         to_tag: None,
@@ -3590,6 +3603,7 @@ mod tests {
                 &Response {
                     id: 1,
                     result: CmdResult::Ok {
+                        stream_id: None,
                         sdp: Some("v=0\r\n".into()),
                         duration_ms: None,
                         to_tag: None,
@@ -3635,6 +3649,7 @@ mod tests {
                 &Response {
                     id: request.id,
                     result: CmdResult::Ok {
+                        stream_id: None,
                         sdp: None,
                         duration_ms: None,
                         to_tag: None,
@@ -3850,6 +3865,7 @@ mod tests {
                 &Response {
                     id: HANDSHAKE_REQUEST_ID,
                     result: CmdResult::Ok {
+                        stream_id: None,
                         sdp: None,
                         duration_ms: None,
                         to_tag: None,
@@ -3897,6 +3913,7 @@ mod tests {
                 &Response {
                     id: second.id,
                     result: CmdResult::Ok {
+                        stream_id: None,
                         sdp: Some(format!("id={}", second.id)),
                         duration_ms: None,
                         to_tag: None,
@@ -3914,6 +3931,7 @@ mod tests {
                 &Response {
                     id: first.id,
                     result: CmdResult::Ok {
+                        stream_id: None,
                         sdp: Some(format!("id={}", first.id)),
                         duration_ms: None,
                         to_tag: None,
@@ -4048,6 +4066,7 @@ mod tests {
                 &Response {
                     id: request.id,
                     result: CmdResult::Ok {
+                        stream_id: None,
                         sdp: None,
                         duration_ms: None,
                         to_tag: None,
@@ -4074,6 +4093,7 @@ mod tests {
                 &Response {
                     id: request.id,
                     result: CmdResult::Ok {
+                        stream_id: None,
                         sdp: None,
                         duration_ms: None,
                         to_tag: None,
@@ -4122,6 +4142,7 @@ mod tests {
                 &Response {
                     id: request.id,
                     result: CmdResult::Ok {
+                        stream_id: None,
                         sdp: Some("v=0\r\nm=audio 40000 RTP/AVP 8 101\r\n".into()),
                         duration_ms: None,
                         to_tag: None,
@@ -4206,6 +4227,7 @@ mod tests {
                 &Response {
                     id: request.id,
                     result: CmdResult::Ok {
+                        stream_id: None,
                         sdp: None,
                         duration_ms: None,
                         to_tag: None,

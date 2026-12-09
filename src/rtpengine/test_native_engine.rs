@@ -247,6 +247,7 @@ fn grown_call_command(command: &Command, grown: &Mutex<HashSet<String>>) -> Opti
             to_tag,
             profile,
             sdp,
+            ..
         } if set.contains(call_id) => Some(GrownCall {
             record: Recorded {
                 detail: Some(to_tag.clone()),
@@ -1111,6 +1112,7 @@ impl NativeTestEngine {
                                 from_tag,
                                 profile,
                                 sdp,
+                                ..
                             } => (
                                 Some(Recorded {
                                     profile: Some(profile.clone()),
@@ -1137,6 +1139,7 @@ impl NativeTestEngine {
                                 from_tag,
                                 profile,
                                 sdp,
+                                ..
                             } => (
                                 Some(Recorded {
                                     profile: Some(profile.clone()),
@@ -1157,6 +1160,7 @@ impl NativeTestEngine {
                                 to_tag,
                                 profile,
                                 sdp,
+                                ..
                             } => (
                                 Some(Recorded {
                                     profile: Some(profile.clone()),
@@ -1177,6 +1181,7 @@ impl NativeTestEngine {
                                 from_tag,
                                 profile,
                                 sdp,
+                                ..
                             } => (
                                 Some(Recorded {
                                     profile: Some(profile.clone()),
@@ -1290,6 +1295,7 @@ impl NativeTestEngine {
                                 reason: refusal.clone().unwrap_or_default(),
                             },
                             _ => CmdResult::Ok {
+                                stream_id: None,
                                 sdp,
                                 duration_ms: None,
                                 play_id,
