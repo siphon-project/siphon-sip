@@ -2,7 +2,7 @@
 name = "siphon-sip"
 version = "1.22.4"
 edition = "2021"
-rust-version = "1.89"
+rust-version = "1.91"
 license = "MIT"
 description = "SIPhon — high-performance SIP proxy, B2BUA and IMS platform with free-threaded Python scripting"
 readme = "README.md"
@@ -138,7 +138,7 @@ uuid = { version = "1.22", features = ["v4", "fast-rng"] }
 # (3GPP TS 35.206) and any other place that needs unpredictable bytes.
 getrandom = "0.4"
 ipnet = "2"
-notify = "8"
+notify = "9"
 thiserror = "2"
 tracing = "0.1"
 tracing-appender = "0.2"

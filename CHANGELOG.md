@@ -18,6 +18,10 @@ entry, but a working config keeps working.
 - IPsec: `@ipsec.on_restored_binding_dropped`, called once per binding a restart restored but dropped because its security associations did not survive, as `handler(aor, contact, owned_elsewhere)`. The drop runs before the script exists, so until now a script never heard of it and those UEs stayed unreachable for terminating requests until their next refresh.
 - SBI: `sbi.pcscf_restoration(ue_ipv4|ue_ipv6, dnn=, supi=, ip_domain=, pcf_uri=)`, the P-CSCF restoration custom operation of Npcf_PolicyAuthorization (TS 29.514 clause 4.2.2.27). Returns `"requested"` or `"no_session"` (500 `PDU_SESSION_NOT_AVAILABLE`), raises `RuntimeError` otherwise.
 
+### Changed
+
+- Building from source needs Rust 1.91 or newer (was 1.89). The file watcher behind script hot-reload, script config and TLS certificate reload moved to `notify` 9, which requires it. The control SDK stays at 1.89.
+
 ### Fixed
 
 - Media: a bridged party keeps the payload-type numbers it agreed in its own dialog (RFC 3264 §8.3.2). The engine presented each party the other's numbers, so a caller that agreed `telephone-event` on 101 was re-INVITEd with the phone's 96 and its in-dialog SDP then disagreed with its own earlier ones. The bridge, the bridge relay, `adopt_peer`, a siphon-terminated transfer and an in-dialog re-INVITE or UPDATE through the engine now pass the receiving party's agreed formats (`receiver_formats`, siphon-rtp-proto 1.3.0) on the command whose SDP goes to it, read off the offer and answer the dialog last exchanged. An engine that cannot renumber (`payload-type-map-needs-termination`, `payload-type-map-unavailable`) fails the bridge with that cause.
