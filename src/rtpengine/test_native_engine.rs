@@ -48,6 +48,8 @@ use super::MediaBackend;
 
 mod answer_local;
 mod offer_local;
+mod renumber;
+use renumber::native_engine_sdp;
 mod siprec;
 mod split;
 pub(crate) use answer_local::NATIVE_ENGINE_ANSWER;
@@ -71,32 +73,6 @@ pub(crate) const NATIVE_ENGINE_OFFER: &str = concat!(
     "a=rtpmap:101 telephone-event/8000\r\n",
     "a=sendrecv\r\n",
 );
-
-/// `base` as the engine shapes it for a command: on the profile's `transport`
-/// (with an RFC 4568 SDES key when it is a secure one), and carrying the
-/// direction the SDP it was given (`input`) states, the way an engine relays a
-/// party's `sendonly` hold to the other party and the other's `recvonly` back.
-fn native_engine_sdp(base: &str, port: &str, transport: Option<&str>, input: &str) -> String {
-    let mut sdp = base.to_string();
-    if let Some(transport) = transport {
-        sdp = sdp.replace(
-            &format!("m=audio {port} RTP/AVP 0 101"),
-            &format!("m=audio {port} {transport} 0 101"),
-        );
-    }
-    if let Some(direction) = ["sendonly", "recvonly", "inactive"]
-        .into_iter()
-        .find(|direction| input.contains(&format!("a={direction}")))
-    {
-        sdp = sdp.replace("a=sendrecv", &format!("a={direction}"));
-    }
-    if transport.is_some_and(|transport| transport.contains("SAVP")) {
-        sdp.push_str(
-            "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz\r\n",
-        );
-    }
-    sdp
-}
 
 /// The SDP the engine returns for every `offer_far`: the offer for the far
 /// leg it binds behind a call it answered itself, on a port of its own, so a
@@ -167,6 +143,9 @@ pub(crate) struct NativeCommand {
     /// The whole profile a command carried, for a test asserting on a
     /// processing setting (`echo_cancellation`, the VAD knobs).
     pub(crate) profile: Option<siphon_rtp_proto::ProfileFlags>,
+    /// The formats the receiving party had agreed, by its own numbers, on an
+    /// `offer`, `answer` or `reoffer` (empty when the command named none).
+    pub(crate) receiver_formats: Vec<siphon_rtp_proto::AgreedFormat>,
     /// The delivery an `attach_x3` asked for, or the one a `detach_x3` named
     /// with all three selectors. `None` on a detach of the whole call.
     pub(crate) x3_delivery: Option<crate::rtpengine::events::X3Delivery>,
@@ -286,6 +265,11 @@ impl Recorded {
             sources: self.sources,
             channels: self.channels,
             scope,
+            receiver_formats: self
+                .profile
+                .as_ref()
+                .map(|profile| profile.receiver_formats.clone())
+                .unwrap_or_default(),
             profile: self.profile,
             x3_delivery: self.x3_delivery,
             sample_rate: self.sample_rate,
@@ -725,6 +709,22 @@ impl X3Model {
     }
 }
 
+/// The `ok` the engine answers a command with: `sdp`, `play_id` and
+/// `recording_id` as the command made them, nothing else set.
+fn ok_result(sdp: Option<String>, play_id: Option<u64>, recording_id: Option<String>) -> CmdResult {
+    CmdResult::Ok {
+        sdp,
+        duration_ms: None,
+        play_id,
+        recording_id,
+        to_tag: None,
+        stats: None,
+        streams: Vec::new(),
+        video_declined: None,
+        stream_id: None,
+    }
+}
+
 /// The engine's `node_info` answer to request `id`, listing `features`.
 fn node_info_answer(id: u64, features: &[String]) -> serde_json::Value {
     serde_json::json!({
@@ -1148,7 +1148,7 @@ impl NativeTestEngine {
                                 Some(native_engine_sdp(
                                     NATIVE_ENGINE_OFFER,
                                     "52000",
-                                    profile.transport_protocol.as_deref(),
+                                    profile,
                                     sdp,
                                 )),
                                 true,
@@ -1170,7 +1170,7 @@ impl NativeTestEngine {
                                 Some(native_engine_sdp(
                                     NATIVE_ENGINE_ANSWER,
                                     "51000",
-                                    profile.transport_protocol.as_deref(),
+                                    profile,
                                     sdp,
                                 )),
                                 false,
@@ -1190,7 +1190,7 @@ impl NativeTestEngine {
                                 Some(native_engine_sdp(
                                     NATIVE_ENGINE_OFFER,
                                     "52000",
-                                    profile.transport_protocol.as_deref(),
+                                    profile,
                                     sdp,
                                 )),
                                 false,
@@ -1294,17 +1294,7 @@ impl NativeTestEngine {
                             _ if refusal.is_some() => CmdResult::Error {
                                 reason: refusal.clone().unwrap_or_default(),
                             },
-                            _ => CmdResult::Ok {
-                                stream_id: None,
-                                sdp,
-                                duration_ms: None,
-                                play_id,
-                                recording_id,
-                                to_tag: None,
-                                stats: None,
-                                streams: Vec::new(),
-                                video_declined: None,
-                            },
+                            _ => ok_result(sdp, play_id, recording_id),
                         };
                         held_answer(&request.command, &mut gates).await;
                         let Ok(bytes) = frame::encode(&Response {

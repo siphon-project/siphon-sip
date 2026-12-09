@@ -162,7 +162,8 @@ pub(crate) fn profile_flags_from_ng(flags: &NgFlags) -> ProfileFlags {
         video_relay: siphon_rtp_proto::VideoRelay::Passthrough,
         // siphon-sip does not mint TURN credentials bound to a call.
         turn_tag: None,
-        receiver_formats: Vec::new(),
+        // The formats the receiving party already agreed, per call.
+        receiver_formats: flags.receiver_formats.clone(),
     }
 }
 
@@ -2312,6 +2313,12 @@ mod tests {
             rtcp_mux: vec!["require".into()],
             text_events: true,
             sip_call_id: Some("a84b4c76e66710@pc33.example.test".into()),
+            receiver_formats: vec![siphon_rtp_proto::AgreedFormat {
+                payload_type: 101,
+                encoding: "telephone-event".into(),
+                clock_rate: 8000,
+                channels: 1,
+            }],
         };
 
         let expected = ProfileFlags {
@@ -2357,10 +2364,57 @@ mod tests {
             video: None,
             video_relay: siphon_rtp_proto::VideoRelay::Passthrough,
             turn_tag: None,
-            receiver_formats: Vec::new(),
+            receiver_formats: vec![siphon_rtp_proto::AgreedFormat {
+                payload_type: 101,
+                encoding: "telephone-event".into(),
+                clock_rate: 8000,
+                channels: 1,
+            }],
         };
 
         assert_eq!(profile_flags_from_ng(&ng), expected);
+    }
+
+    /// `receiver_formats` reaches the JSON wire when stamped and is absent
+    /// when it is not (the engine reads absent as "present the SDP as before").
+    #[test]
+    fn receiver_formats_reach_the_json_wire_only_when_stamped() {
+        let mut ng = NgFlags::default();
+        let unstamped = serde_json::to_value(profile_flags_from_ng(&ng)).unwrap();
+        assert!(unstamped.get("receiver_formats").is_none());
+
+        ng.stamp_receiver_formats(
+            vec![siphon_rtp_proto::AgreedFormat {
+                payload_type: 101,
+                encoding: "telephone-event".into(),
+                clock_rate: 8000,
+                channels: 1,
+            }],
+            "call-1",
+        );
+        let stamped = serde_json::to_value(profile_flags_from_ng(&ng)).unwrap();
+        assert_eq!(stamped["receiver_formats"][0]["payload_type"], 101);
+        assert_eq!(
+            stamped["receiver_formats"][0]["encoding"],
+            "telephone-event"
+        );
+    }
+
+    /// A list the engine would refuse is left out, not sent.
+    #[test]
+    fn receiver_formats_the_engine_would_refuse_are_not_stamped() {
+        let format = |payload_type| siphon_rtp_proto::AgreedFormat {
+            payload_type,
+            encoding: "PCMU".into(),
+            clock_rate: 8000,
+            channels: 1,
+        };
+        let mut ng = NgFlags::default();
+        ng.stamp_receiver_formats(vec![format(0), format(0)], "call-1");
+        assert!(ng.receiver_formats.is_empty());
+        // Positive control: the same entry once is kept.
+        ng.stamp_receiver_formats(vec![format(0)], "call-1");
+        assert_eq!(ng.receiver_formats.len(), 1);
     }
 
     /// Each new 0.3.0 profile field must reach the **wire**, not merely the

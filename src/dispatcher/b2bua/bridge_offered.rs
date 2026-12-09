@@ -117,6 +117,7 @@ pub(crate) async fn bridge_offered_with_state(
             pair_profile: None,
             source: Some(anchor.source_ip),
             sip_call_id: &anchor.sip_call_id,
+            receiver_formats: &peer.agreed_formats,
         },
         &offered.media_call_id,
     );
@@ -161,6 +162,7 @@ pub(crate) async fn bridge_offered_with_state(
     // keeps its own session and the phone is released with its allocation.
     let flags = bridge_peer_answer_flags(
         &anchor_half,
+        &anchor.internal_call_id,
         &peer.internal_call_id,
         &peer.sip_call_id,
         state,
@@ -181,6 +183,13 @@ pub(crate) async fn bridge_offered_with_state(
     {
         Ok(sdp) => sdp,
         Err(error) => {
+            if let Some(cause) = error.payload_type_map_refusal() {
+                tracing::error!(
+                    call_id = %anchor.sip_call_id,
+                    %cause,
+                    "B2BUA bridge: the media engine cannot keep the anchor's payload-type numbers, bridge refused"
+                );
+            }
             release_anchor();
             return Err(BridgeError::Unsupported(format!(
                 "the media engine refused the phone's answer: {error}"

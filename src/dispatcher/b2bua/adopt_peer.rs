@@ -667,6 +667,12 @@ fn offer_for_colleague(
     plan.survivor_ingress
         .stamp_ingress(&mut flags, profiles, plan.survivor_source);
     flags.stamp_sip_call_id(&plan.survivor_sip_call_id);
+    // The SDP this yields goes to the colleague, which keeps the numbers it has
+    // agreed in its own dialog (RFC 3264 §8.3.2).
+    flags.stamp_receiver_formats(
+        resolved.colleague_leg.agreed_formats(),
+        &resolved.colleague_leg.dialog.call_id,
+    );
     crate::script::blocking::block_on_released(backend.reoffer_in_place(
         &plan.engine_call_id,
         &plan.survivor_tag,
@@ -965,6 +971,15 @@ fn answer_engine(
     let mut flags = plan.survivor_shape.resolve(profiles)?;
     plan.colleague_ingress
         .stamp_ingress(&mut flags, profiles, colleague_source);
+    // The description this yields is offered to the caller, which keeps the
+    // numbers it has agreed (RFC 3264 §8.3.2).
+    if let Some(survivor) = state
+        .call_actors
+        .slot_of_leg(target, &plan.survivor_leg_id)
+        .and_then(|in_a_slot| state.call_actors.clone_leg(target, in_a_slot))
+    {
+        flags.stamp_receiver_formats(survivor.agreed_formats(), &plan.survivor_sip_call_id);
+    }
     match crate::script::blocking::block_on_released(backend.answer(
         &plan.engine_call_id,
         &plan.survivor_tag,

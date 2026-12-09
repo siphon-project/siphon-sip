@@ -913,6 +913,8 @@ pub fn anchored_answer(
             half: crate::rtpengine::session::ProfileHalf::Offer,
         },
         Some(&caller),
+        // The callee's own offer carries its numbers, which this answers.
+        Vec::new(),
     ) {
         Some(answer) => {
             sessions.set_delayed_offer_answerer(&a_leg_call_id, caller_tag);

@@ -240,6 +240,7 @@ pub fn b2bua_bridge_inbound_replaces(
                         source: inbound.remote_addr.ip(),
                         policy: repaired.joining.clone(),
                     }),
+                    survivor.agreed_formats(),
                 ),
             };
             let to_new_party = b2bua_transfer_rtpengine_answer(
@@ -257,6 +258,7 @@ pub fn b2bua_bridge_inbound_replaces(
                     source: survivor.transport.remote_addr.ip(),
                     policy: repaired.survivor.clone(),
                 }),
+                Vec::new(),
             );
             match (to_survivor, to_new_party) {
                 (Some(survivor_side), Some(new_side)) => (new_side, survivor_side),
@@ -1393,6 +1395,7 @@ pub fn b2bua_complete_terminated_transfer(
                             policy: repaired.joining.clone(),
                         })
                         .as_ref(),
+                    survivor_agreed_formats(state, call_id, survivor_on_a_leg),
                 )
             }
             _ => None,
