@@ -58,7 +58,8 @@ pub(crate) use answer_local::NATIVE_ENGINE_ANSWER;
 pub(crate) use data_channel::OPENED_STREAM_ID;
 use offer_local::OfferLocalModel;
 pub(crate) use offer_local::{
-    NATIVE_ENGINE_ANSWER_REFUSALS, NATIVE_ENGINE_LOCAL_OFFER, NATIVE_ENGINE_OFFER_LOCAL,
+    NATIVE_ENGINE_ANSWER_REFUSALS, NATIVE_ENGINE_DATA_OFFER, NATIVE_ENGINE_LOCAL_OFFER,
+    NATIVE_ENGINE_OFFER_LOCAL,
 };
 use recorded::Recorded;
 use renumber::native_engine_sdp;
@@ -787,7 +788,7 @@ fn recording_command(command: &Command) -> (Option<Recorded>, Option<String>, bo
         // The engine's own offer for a call whose INVITE carried no SDP.
         Command::OfferLocal { .. } => (
             OfferLocalModel::record(command),
-            Some(NATIVE_ENGINE_LOCAL_OFFER.to_string()),
+            Some(offer_local::local_offer(command).to_string()),
             true,
             false,
         ),

@@ -332,3 +332,33 @@ fn a_bare_hang_up_without_the_apps_id_names_none() {
     assert!(sent(&end).get("callId").is_none());
     assert!(sent(&bare).get("callId").is_none());
 }
+
+#[test]
+fn siphons_ring_to_the_app_is_the_shape_the_apps_own_ring_takes() {
+    let token = json!("0f8e2c1a7b3d4e5f9a6b1c2d3e4f5a6b");
+    let ringing = sent(&ring(&parties(Some(&token)), RING_SDP));
+    assert_eq!(
+        ringing,
+        json!({
+            "msgType": "signaling",
+            "action": "offer",
+            "callId": "0f8e2c1a7b3d4e5f9a6b1c2d3e4f5a6b",
+            "payload": {
+                "type": "offer",
+                "from": "h:bbbb",
+                "to": "h:aaaa",
+                "sessionId": "h:aaaa|h:bbbb",
+                "sdp": RING_SDP,
+                "callId": "0f8e2c1a7b3d4e5f9a6b1c2d3e4f5a6b",
+            },
+        })
+    );
+    // Read back as the app's own ring is: the same frame both ways.
+    assert_eq!(
+        read(ringing),
+        Inbound::Ring {
+            sdp: RING_SDP.to_owned(),
+            call_id: Some(token),
+        }
+    );
+}

@@ -19,12 +19,17 @@ use tracing::{error, warn};
 use super::auth::{AuthClient, RecheckRequest};
 use super::channel;
 use super::channels::AppChannels;
+use super::front_door::{DoorInput, FrontDoor};
 use super::session::{Effect, Input, Session, Setup};
 use crate::rtpengine::backend::MediaBackend;
 use crate::rtpengine::data_channel::{DataChannelEvent, DataChannelEventKind};
 use crate::rtpengine::profile::NgFlags;
 use crate::sip::parser::parse_sip_message_bytes;
 use crate::transport::{ConnectionId, InboundMessage, OutboundMessage, Transport};
+
+/// The most messages held for an app whose channel has not opened yet: a
+/// ring, its cancel and the ends that may follow.
+const MAX_UNSENT: usize = 8;
 
 /// A live session's inputs and whose session it is.
 #[derive(Debug)]
@@ -33,14 +38,21 @@ struct Live {
     identity: String,
 }
 
-/// Live sessions by the app-transport connection their SIP rides.
+/// Live sessions by the app-transport connection their SIP rides, and each
+/// listener's front door by its own.
 #[derive(Debug, Default)]
 pub struct AppConnections {
     by_connection: DashMap<ConnectionId, Live>,
+    doors: DashMap<ConnectionId, flume::Sender<DoorInput>>,
 }
 
 impl AppConnections {
-    fn insert(&self, connection_id: ConnectionId, inputs: flume::Sender<Input>, identity: String) {
+    pub(super) fn insert(
+        &self,
+        connection_id: ConnectionId,
+        inputs: flume::Sender<Input>,
+        identity: String,
+    ) {
         self.by_connection
             .insert(connection_id, Live { inputs, identity });
     }
@@ -64,11 +76,38 @@ impl AppConnections {
         self.by_connection.remove(&connection_id);
     }
 
+    /// Take what siphon sends `connection_id` at a front door.
+    pub(super) fn open_door(&self, connection_id: ConnectionId, inputs: flume::Sender<DoorInput>) {
+        self.doors.insert(connection_id, inputs);
+    }
+
+    pub(super) fn close_door(&self, connection_id: ConnectionId) {
+        self.doors.remove(&connection_id);
+    }
+
     /// Hand a message siphon sent on the app transport, and any messages that
     /// must follow it, to its session in order. False when it names no live
     /// session or any part is not SIP.
     pub fn deliver(&self, message: OutboundMessage) -> bool {
         let connection_id = message.connection_id;
+        if let Some(door) = self
+            .doors
+            .get(&connection_id)
+            .map(|entry| entry.value().clone())
+        {
+            return std::iter::once(message.data)
+                .chain(message.followups.into_iter().flatten())
+                .all(|data| match parse_sip_message_bytes(&data) {
+                    Ok(parsed) => door.send(DoorInput::Sip(parsed)).is_ok(),
+                    Err(error) => {
+                        error!(
+                            connection_id = connection_id.0,
+                            %error, "app transport: siphon sent bytes its own parser refuses"
+                        );
+                        false
+                    }
+                });
+        }
         let Some(inputs) = self
             .by_connection
             .get(&connection_id)
@@ -148,6 +187,9 @@ pub struct Context {
     pub listener: Arc<str>,
     /// The wall clock in ms since the epoch, for `received_at`.
     pub clock: fn() -> u64,
+    /// The listener's front door, which rings sessions with calls to their
+    /// apps; none in tests that only place calls.
+    pub front_door: Option<Arc<FrontDoor>>,
 }
 
 /// One session's own addresses on the app transport.
@@ -180,6 +222,7 @@ pub fn start(setup: Setup, connection: Connection, context: Context) {
         connection,
         context,
         label: None,
+        unsent: Vec::new(),
         inputs_tx,
         releases_tx,
     };
@@ -194,6 +237,9 @@ struct Task {
     context: Context,
     /// The app's channel, learnt from its first event.
     label: Option<String>,
+    /// Messages for the app from before its channel opened: a woken app is
+    /// rung as soon as its offer is answered, before ICE and DTLS are up.
+    unsent: Vec<Vec<u8>>,
     inputs_tx: flume::Sender<Input>,
     releases_tx: flume::Sender<String>,
 }
@@ -218,7 +264,14 @@ impl Task {
             }
             let input = tokio::select! {
                 Ok(input) = inputs.recv_async() => Some(input),
-                Ok(event) = events.recv_async() => self.on_event(event),
+                Ok(event) = events.recv_async() => {
+                    let input = self.on_event(event);
+                    if self.label.is_some() {
+                        // The channel is open: what waited for it goes first.
+                        queue.extend(std::mem::take(&mut self.unsent).into_iter().map(Effect::ToApp));
+                    }
+                    input
+                }
                 Ok(phone_call_id) = releases.recv_async() => {
                     Some(Input::Released { phone_call_id })
                 }
@@ -294,7 +347,11 @@ impl Task {
             }
             Effect::ToApp(bytes) => {
                 let Some(label) = self.label.clone() else {
-                    error!(data_call_id = %self.data_call_id, "app session: no channel to tell the app on");
+                    if self.unsent.len() >= MAX_UNSENT {
+                        error!(data_call_id = %self.data_call_id, "app session: the channel never opened; dropping a message for the app");
+                    } else {
+                        self.unsent.push(bytes);
+                    }
                     return None;
                 };
                 let text = String::from_utf8_lossy(&bytes);
@@ -383,6 +440,65 @@ impl Task {
                     .await
                 {
                     warn!(data_call_id = %self.data_call_id, %error, "app session: could not delete the data call");
+                }
+                None
+            }
+            Effect::OfferPhone {
+                phone_call_id,
+                from_tag,
+                sdp,
+            } => {
+                let result = backend
+                    .offer(
+                        &phone_call_id,
+                        &from_tag,
+                        sdp.as_bytes(),
+                        &NgFlags::default(),
+                    )
+                    .await
+                    .map(|offer| String::from_utf8_lossy(&offer).into_owned())
+                    .map_err(|error| error.to_string());
+                Some(Input::PhoneOffered(result))
+            }
+            Effect::AnswerPhone {
+                phone_call_id,
+                from_tag,
+                to_tag,
+                sdp,
+            } => {
+                let result = backend
+                    .answer(
+                        &phone_call_id,
+                        &from_tag,
+                        &to_tag,
+                        sdp.as_bytes(),
+                        &NgFlags::default(),
+                    )
+                    .await
+                    .map(|answer| String::from_utf8_lossy(&answer).into_owned())
+                    .map_err(|error| error.to_string());
+                Some(Input::PhoneAnswered(result))
+            }
+            Effect::DeletePhone {
+                phone_call_id,
+                from_tag,
+            } => {
+                // Deleting it unbinds it, and the release notice follows.
+                if let Err(error) = backend.delete(&phone_call_id, &from_tag).await {
+                    warn!(%phone_call_id, %error, "app session: could not delete the phone call");
+                }
+                None
+            }
+            Effect::ToFrontDoor { sip_call_id, event } => {
+                let told = self.context.front_door.as_ref().is_some_and(|door| {
+                    door.send(DoorInput::Device {
+                        sip_call_id,
+                        device: self.connection.connection_id,
+                        event,
+                    })
+                });
+                if !told {
+                    warn!(data_call_id = %self.data_call_id, "app session: no front door to tell");
                 }
                 None
             }

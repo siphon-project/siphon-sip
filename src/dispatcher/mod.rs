@@ -124,6 +124,8 @@ mod answer_after_preview_tests;
 #[cfg(test)]
 mod app_client_control_tests;
 #[cfg(test)]
+mod app_client_wake_tests;
+#[cfg(test)]
 mod app_transport_send_tests;
 #[cfg(test)]
 mod async_request_handler_tests;

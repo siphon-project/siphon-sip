@@ -241,6 +241,18 @@ pub fn answer(parties: &Parties<'_>, sdp: &str) -> Vec<u8> {
     message.to_string().into_bytes()
 }
 
+/// A call to the app: the engine's offer for it, bundled onto the data
+/// call's transport, in the shape the app's own ring takes.
+pub fn ring(parties: &Parties<'_>, sdp: &str) -> Vec<u8> {
+    let mut message = json!({
+        "msgType": "signaling",
+        "action": "offer",
+        "payload": signaling_payload("offer", parties, sdp),
+    });
+    with_call_id(&mut message, parties.call_id);
+    message.to_string().into_bytes()
+}
+
 /// The answer to the app's inactive hang-up re-offer.
 pub fn end_answer(parties: &Parties<'_>, sdp: &str) -> Vec<u8> {
     let mut message = json!({

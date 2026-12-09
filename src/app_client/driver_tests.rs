@@ -3,8 +3,10 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::*;
+use crate::app_client::front_door::{DoorInput, FrontDoor};
+use crate::app_client::session::DeviceEvent;
 use crate::app_client::ua::Endpoint;
-use crate::rtpengine::test_native_engine::NativeTestEngine;
+use crate::rtpengine::test_native_engine::{NativeCommand, NativeTestEngine};
 use crate::sip::builder::build_response_skeleton;
 use crate::sip::message::{Method, SipMessage};
 use siphon_rtp_proto::DataChannelCloseReason;
@@ -82,6 +84,7 @@ fn context(
         auth: AuthClient::new(auth_url, Duration::from_secs(1), None).expect("client"),
         listener: Arc::from("apps"),
         clock: fixed_clock,
+        front_door: None,
     }
 }
 
@@ -126,6 +129,10 @@ async fn rig() -> Rig {
 }
 
 async fn rig_with(setup: Setup, auth_url: String) -> Rig {
+    rig_at_door(setup, auth_url, None).await
+}
+
+async fn rig_at_door(setup: Setup, auth_url: String, front_door: Option<Arc<FrontDoor>>) -> Rig {
     let engine = NativeTestEngine::start().await;
     engine.admit(&setup.data_call_id);
     let backend = engine.backend();
@@ -138,13 +145,16 @@ async fn rig_with(setup: Setup, auth_url: String) -> Rig {
             connection_id: CONNECTION,
             remote_addr: "192.0.2.200:1".parse().expect("address"),
         },
-        context(
-            backend.clone(),
-            inbound_tx,
-            connections.clone(),
-            channels,
-            auth_url,
-        ),
+        Context {
+            front_door,
+            ..context(
+                backend.clone(),
+                inbound_tx,
+                connections.clone(),
+                channels,
+                auth_url,
+            )
+        },
     );
     Rig {
         engine,
@@ -576,4 +586,114 @@ async fn a_session_is_closed_at_its_maximum_age_however_busy() {
         rig.connections.is_empty() && rig.channels.is_empty()
     })
     .await;
+}
+
+/// The engine's commands named `name` for the phone call, not the data call.
+fn phone_commands(rig: &Rig, name: &str) -> Vec<NativeCommand> {
+    rig.engine
+        .commands(name)
+        .into_iter()
+        .filter(|command| command.call_id.starts_with("app-in-"))
+        .collect()
+}
+
+async fn door_told(told: &flume::Receiver<DoorInput>) -> (String, ConnectionId, DeviceEvent) {
+    match tokio::time::timeout(WAIT, told.recv_async())
+        .await
+        .expect("the front door is told in time")
+        .expect("open")
+    {
+        DoorInput::Device {
+            sip_call_id,
+            device,
+            event,
+        } => (sip_call_id, device, event),
+        other => panic!("a device event, not {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_rung_app_is_offered_the_call_as_the_far_side_and_its_answer_reaches_the_door() {
+    let (door_inputs, told) = flume::unbounded();
+    let door = Arc::new(FrontDoor::new(door_inputs));
+    let rig = rig_at_door(setup(), NO_AUTH.to_owned(), Some(door)).await;
+    const TOKEN: &str = "0f8e2c1a7b3d4e5f9a6b1c2d3e4f5a6b";
+
+    // Rung before its channel is open: a woken app is.
+    assert!(rig.connections.send(
+        CONNECTION,
+        Input::Rung {
+            sip_call_id: "b2b-call-1".to_owned(),
+            offer: ANSWER_SDP.to_owned(),
+            call_token: TOKEN.to_owned(),
+        },
+    ));
+    until("the engine is offered the call", || {
+        phone_commands(&rig, "offer").len() == 1
+    })
+    .await;
+    let offer = &phone_commands(&rig, "offer")[0];
+    let association = offer.association.clone().expect("bound to the data call");
+    assert_eq!(association.call_id, "data-1");
+    assert_eq!(association.from_tag, "dtag-1");
+    assert_eq!(association.side, siphon_rtp_proto::AssociationSide::Far);
+    assert!(
+        rig.engine.commands("send_data_channel").is_empty(),
+        "the ring waits for the channel"
+    );
+
+    rig.channels.deliver(event(DataChannelEventKind::Open {
+        protocol: String::new(),
+    }));
+    let ring = &told_app(&rig, 1).await[0];
+    assert_eq!(ring["action"], "offer");
+    assert_eq!(ring["callId"], TOKEN);
+    assert_eq!(ring["payload"]["type"], "offer");
+    assert!(ring["payload"]["sdp"]
+        .as_str()
+        .expect("sdp")
+        .starts_with("v=0"));
+
+    app_says(
+        &rig,
+        json!({"msgType": "signaling", "payload": {"type": "answer", "sdp": ANSWER_SDP}, "callId": TOKEN}),
+    );
+    let (sip_call_id, device, answered) = door_told(&told).await;
+    assert_eq!((sip_call_id.as_str(), device), ("b2b-call-1", CONNECTION));
+    let DeviceEvent::Answered { sdp } = answered else {
+        panic!("answered, not {answered:?}");
+    };
+    assert!(sdp.starts_with("v=0"));
+    let answer = &phone_commands(&rig, "answer")[0];
+    assert_eq!(answer.call_id, offer.call_id);
+    assert!(
+        offer.from_tag.starts_with("sip-"),
+        "offered as the caller's side"
+    );
+    assert!(
+        answer
+            .detail
+            .as_deref()
+            .is_some_and(|to_tag| to_tag.starts_with("app-")),
+        "answered as the app's side: {:?}",
+        answer.detail
+    );
+    assert_eq!(told_app(&rig, 2).await[1]["ackFor"], "answer");
+
+    // The far party hangs up: the app is told and the phone call deleted,
+    // which releases the binding.
+    assert!(rig.connections.send(CONNECTION, Input::RungHungUp));
+    let end = &told_app(&rig, 3).await[2];
+    assert_eq!(end["action"], "end");
+    until("the phone call is deleted", || {
+        phone_commands(&rig, "delete").len() == 1
+    })
+    .await;
+    match &*rig.backend {
+        MediaBackend::SiphonRtp(set) => {
+            until("the binding is released", || set.app_calls() == 0).await;
+        }
+        _ => panic!("native backend"),
+    }
+    assert!(told.is_empty(), "the door ended it, so it is not told back");
 }

@@ -2977,6 +2977,26 @@ log:
 # ({ok: false, status, close: true} ends the channel too). While a channel is
 # up the app counts as present. POST /admin/app_clients/revoke {identity}
 # ends every session of an identity at once.
+#
+# Calls to an app: a dial, originate or script call to sip:<identity>@<domain>
+# goes to the listener's front door. The media engine makes a data-only offer
+# for the call (offer_local; the engine must run with --ice-full), and siphon
+# posts {type: "wake", listener, identity, caller, caller_display, call_nonce,
+# session_id, sdp, candidates, sent_at, expires_at} to wake.url so the
+# operator can push the offer to the app. The woken app answers it with a
+# /notify {type: "answer", from, to, sdp, candidates, callNonce}: matched by
+# callNonce, or without one by the pair while only one call waits for it; its
+# from must be the identity woken (else 403); it is not sent to auth.url. The
+# answer brings up the app's data channel, siphon opens "chat" on it and rings
+# the app there; the app's answer on the channel takes the call. A /notify
+# {type: "reject"} declines it (603). A webhook that says {ok: false, status:
+# "no-device"} or no answer in answer_timeout_ms is 480 "App Not Reached", an
+# offer the engine refuses or a failed webhook 480 "Wake Failed". When the
+# call is answered, declined or given up, siphon posts {type: "cancel",
+# listener, identity, call_nonce, reason} (answered-elsewhere, declined or
+# caller-cancelled) so the push can be withdrawn. An INVITE to an app must
+# carry an offer: a controller dial does so for an app target by itself. With
+# no wake block every call to the domain is 480 "App Not Reached".
 # app_clients:
 #   - name: apps                      # in logs, metrics and the auth request
 #     listen: "0.0.0.0:9443"
@@ -2994,6 +3014,11 @@ log:
 #     max_future_ms: 30000            # how far ahead of siphon's clock it may be
 #     idle_timeout_ms: 300000         # channel with no call; 10000 to 3600000
 #     max_session_ms: 43200000        # channel lifetime; 60000 to 86400000
+#     wake:                           # optional: calls to the apps
+#       url: https://push.example.invalid/wake
+#       timeout_ms: 5000              # the webhook's answer; no answer = 480
+#       answer_timeout_ms: 30000      # for the woken app to answer; 1000 to 300000
+#       bearer_token_file: /etc/siphon/app-wake.token   # as for auth
 
 # ---------------------------------------------------------------------------
 # Script configuration: tables the script reads through `config`

@@ -16,6 +16,15 @@
 //! answered is held for the attempt ([`super::early_ice`]) and applied once
 //! the attempt exists. Follow-ups siphon has nothing to do for are
 //! answered 200 `{ok, ignored, reason}`, which the shipped app expects.
+//!
+//! A woken app ([`super::wake`]) does not offer: it answers the data-only
+//! offer its push carried. That `answer`, and a `reject` instead of one, name
+//! the call by the wake's `callNonce` (or, without one, by the pair while
+//! only one call waits for it) and must come `from` the identity woken; they
+//! are not sent to the auth service. The answer completes the engine's data
+//! call, starts the session and opens its `chat` channel; the call is rung
+//! there once it is up. Candidates the woken app trickles before its answer
+//! are kept for it.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -36,8 +45,11 @@ use super::driver::{self, Connection, Context};
 use super::early_ice::{EarlyIce, HeldBatch};
 use super::envelope::{parse_notify, NotifyKind, NotifyRequest};
 use super::freshness::{parse_x_data, ReplayGuard};
+use super::front_door::{DoorInput, Unmatched};
+use super::front_door_task::{DoorSetup, Wake};
 use super::session::{Input, Setup};
 use super::ua::Endpoint;
+use super::wake::WakeClient;
 use crate::config::app_client::AppClientConfig;
 use crate::rtpengine::profile::NgFlags;
 use crate::transport::{next_connection_id, ConnectionId};
@@ -47,6 +59,12 @@ use crate::transport::{next_connection_id, ConnectionId};
 const RELEASE_GRACE: Duration = Duration::from_secs(5);
 /// How often used `x-data` ids and ended attempts are forgotten.
 const SWEEP_EVERY: Duration = Duration::from_secs(30);
+/// The channel siphon opens to a woken app, which the app signals on.
+const CHAT_LABEL: &str = "chat";
+/// How often, and for how long, the `chat` channel is tried while the woken
+/// app's ICE, DTLS and SCTP come up (the engine answers `not_open` until then).
+const OPEN_RETRY: Duration = Duration::from_millis(250);
+const OPEN_FOR: Duration = Duration::from_secs(15);
 
 /// One attempt: an offer that set up a data call and its session.
 #[derive(Debug, Clone)]
@@ -59,6 +77,9 @@ struct Attempt {
     /// The app's identity and who it called, as the reply named them.
     from: String,
     to: String,
+    /// A woken app's answer set it up: its follow-ups are bound by the
+    /// wake's nonce, like the answer, and need not be signed.
+    woken: bool,
 }
 
 /// A listener's state, shared by its requests.
@@ -186,8 +207,8 @@ async fn notify(
         NotifyKind::Offer => offer(&listener, request).await,
         NotifyKind::IceBatch => ice_batch(&listener, request).await,
         NotifyKind::Cancel => cancel(&listener, request).await,
-        NotifyKind::Answer => ignored(&request, "answer", "no-call-offered"),
-        NotifyKind::Reject => ignored(&request, "reject", "no-call-offered"),
+        NotifyKind::Answer => woken_answer(&listener, request).await,
+        NotifyKind::Reject => woken_reject(&listener, request),
         NotifyKind::Other(kind) => ignored(&request, kind, "unknown-type"),
     }
 }
@@ -202,7 +223,7 @@ fn attempt_id(request: &NotifyRequest) -> String {
 }
 
 /// `sorted(from, to)` joined with `|`, as the app keys a session.
-fn session_id(from: &str, to: &str) -> String {
+pub(super) fn session_id(from: &str, to: &str) -> String {
     if from <= to {
         format!("{from}|{to}")
     } else {
@@ -289,6 +310,7 @@ async fn offer(listener: &Arc<AppListener>, request: NotifyRequest) -> Response 
         candidates: candidates.clone(),
         from: from.to_owned(),
         to: to.to_owned(),
+        woken: false,
     };
     listener.attempts.insert(key.clone(), attempt.clone());
     let held = listener.early_ice.take(&key, (listener.context.clock)());
@@ -395,6 +417,10 @@ async fn verify_follow_up(
 ) -> Option<Response> {
     let (Some(x_sign), Some(x_data)) = (request.x_sign.as_deref(), request.x_data.as_deref())
     else {
+        if attempt.woken && request.from.as_deref() == Some(attempt.from.as_str()) {
+            // Bound by the wake's nonce, as the answer that set it up was.
+            return None;
+        }
         warn!(listener = %listener.name, kind, "app follow-up without a signature refused");
         return Some(refuse(
             StatusCode::FORBIDDEN,
@@ -501,6 +527,10 @@ fn hold_early(listener: &AppListener, request: &NotifyRequest) -> Response {
 
 async fn ice_batch(listener: &AppListener, request: NotifyRequest) -> Response {
     let Some(attempt) = find_attempt(listener, &request) else {
+        if hold_for_woken_answer(listener, &request) {
+            // What the edge answers an early batch with; the app keeps trickling.
+            return ignored(&request, "ice-batch", "stale-nonce");
+        }
         return hold_early(listener, &request);
     };
     if let Some(refused) = verify_follow_up(listener, "ice-batch", &request, &attempt).await {
@@ -525,6 +555,193 @@ async fn ice_batch(listener: &AppListener, request: NotifyRequest) -> Response {
     )
 }
 
+/// Keep a woken app's candidates for the answer it has not sent yet. False
+/// when the batch names no call waiting at the front door.
+fn hold_for_woken_answer(listener: &AppListener, request: &NotifyRequest) -> bool {
+    let (Some(door), Some(from)) = (
+        listener.context.front_door.as_ref(),
+        request.from.as_deref(),
+    ) else {
+        return false;
+    };
+    let (lines, end_of_candidates) = candidate_lines(&request.candidates);
+    door.hold_candidates(
+        request.call_nonce.as_deref(),
+        from,
+        request.to.as_deref(),
+        lines,
+        end_of_candidates,
+    )
+}
+
+/// What a woken app's answer or reject that names no call is told: a stale
+/// or ambiguous one is ignored as the edge ignores it, one for another
+/// identity's call refused.
+fn unmatched(
+    listener: &AppListener,
+    request: &NotifyRequest,
+    kind: &str,
+    why: Unmatched,
+) -> Response {
+    match why {
+        Unmatched::OtherIdentity => {
+            warn!(listener = %listener.name, kind, "woken app: a callNonce for another identity's call");
+            refuse(
+                StatusCode::FORBIDDEN,
+                "the callNonce is for another identity's call",
+            )
+        }
+        Unmatched::Ambiguous => ignored(request, kind, "ambiguous-attempt"),
+        Unmatched::Stale => ignored(request, kind, "stale-nonce"),
+    }
+}
+
+/// A woken app's answer to the offer its wake carried: complete the data
+/// call, start the session, open its `chat` channel and have the call rung
+/// there.
+async fn woken_answer(listener: &Arc<AppListener>, request: NotifyRequest) -> Response {
+    let Some(door) = listener.context.front_door.as_ref() else {
+        return ignored(&request, "answer", "no-call-offered");
+    };
+    let (Some(from), Some(sdp)) = (request.from.as_deref(), request.sdp.as_deref()) else {
+        return refuse(StatusCode::BAD_REQUEST, "an answer needs from and sdp");
+    };
+    let taken = match door.take_answer(request.call_nonce.as_deref(), from, request.to.as_deref()) {
+        Ok(taken) => taken,
+        Err(why) => return unmatched(listener, &request, "answer", why),
+    };
+    let offered = taken.offered.clone();
+    let backend = &listener.context.backend;
+    let uuid = uuid::Uuid::new_v4().as_simple().to_string();
+    let app_tag = format!("app-{}", &uuid[..16]);
+    let flags = super::front_door_task::offer_flags(&listener.context.data_flags);
+    if let Err(error) = backend
+        .complete_offer_local(
+            &offered.data_call_id,
+            &offered.data_from_tag,
+            &app_tag,
+            sdp.as_bytes(),
+            &flags,
+        )
+        .await
+    {
+        warn!(listener = %listener.name, %error, "woken app: the media engine refused its answer");
+        // The answer took the data call from the front door: it is ours to
+        // delete, and the call cannot go on without it.
+        if let Err(error) = backend
+            .delete(&offered.data_call_id, &offered.data_from_tag)
+            .await
+        {
+            warn!(listener = %listener.name, %error, "woken app: deleting the refused data call failed");
+        }
+        door.send(DoorInput::AnswerFailed {
+            call_token: taken.call_token,
+        });
+        return refuse(
+            StatusCode::BAD_GATEWAY,
+            "the media engine refused the answer",
+        );
+    }
+
+    let connection_id = next_connection_id();
+    let session_id = session_id(&taken.identity, &taken.caller);
+    driver::start(
+        Setup {
+            endpoint: listener.endpoint.clone(),
+            identity: taken.identity.clone(),
+            dialled: taken.caller.clone(),
+            session_id: session_id.clone(),
+            data_call_id: offered.data_call_id.clone(),
+            data_from_tag: offered.data_from_tag.clone(),
+            idle_timeout: listener.idle_timeout,
+            release_grace: RELEASE_GRACE,
+            max_session: listener.max_session,
+            service_provider: request.service_provider.clone(),
+        },
+        Connection {
+            connection_id,
+            remote_addr: app_address(connection_id),
+        },
+        listener.context.clone(),
+    );
+    let attempt = Attempt {
+        data_call_id: offered.data_call_id.clone(),
+        data_from_tag: offered.data_from_tag.clone(),
+        connection_id,
+        // The app has siphon's candidates from its push.
+        candidates: Vec::new(),
+        from: taken.identity.clone(),
+        to: taken.caller.clone(),
+        woken: true,
+    };
+    listener.attempts.insert(
+        (session_id.clone(), taken.call_token.clone()),
+        attempt.clone(),
+    );
+    let (mut lines, mut end_of_candidates) = candidate_lines(&request.candidates);
+    lines.extend(taken.held);
+    end_of_candidates |= taken.held_end;
+    apply_candidates(listener, &attempt, lines, end_of_candidates).await;
+    tokio::spawn(open_chat(Arc::clone(listener), attempt));
+    // Rung once its session is up; the ring waits for the channel.
+    door.arrived(&taken.call_token, connection_id);
+    info!(listener = %listener.name, %session_id, "woken app answered its offer");
+    reply(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "type": "answer",
+            "sessionId": session_id,
+            "callNonce": taken.call_token,
+        }),
+    )
+}
+
+/// Open the `chat` channel to a woken app once its data call is up, for as
+/// long as its session lasts or [`OPEN_FOR`].
+async fn open_chat(listener: Arc<AppListener>, attempt: Attempt) {
+    let deadline = tokio::time::Instant::now() + OPEN_FOR;
+    loop {
+        if !listener.context.connections.contains(attempt.connection_id) {
+            return;
+        }
+        let opened = listener
+            .context
+            .backend
+            .open_data_channel(&attempt.data_call_id, &attempt.data_from_tag, CHAT_LABEL)
+            .await;
+        match opened {
+            Ok(_) => return,
+            Err(error) if tokio::time::Instant::now() >= deadline => {
+                warn!(listener = %listener.name, %error, "woken app: its chat channel never opened");
+                listener
+                    .context
+                    .connections
+                    .send(attempt.connection_id, Input::ChannelClosed);
+                return;
+            }
+            Err(_) => tokio::time::sleep(OPEN_RETRY).await,
+        }
+    }
+}
+
+/// A woken app declining the call, before or after answering its offer.
+fn woken_reject(listener: &AppListener, request: NotifyRequest) -> Response {
+    let (Some(door), Some(from)) = (
+        listener.context.front_door.as_ref(),
+        request.from.as_deref(),
+    ) else {
+        return ignored(&request, "reject", "no-call-offered");
+    };
+    match door.reject(request.call_nonce.as_deref(), from, request.to.as_deref()) {
+        Ok(()) => reply(
+            StatusCode::OK,
+            json!({"ok": true, "type": "reject", "sessionId": request.session_id}),
+        ),
+        Err(why) => unmatched(listener, &request, "reject", why),
+    }
+}
+
 async fn cancel(listener: &AppListener, request: NotifyRequest) -> Response {
     let Some(attempt) = find_attempt(listener, &request) else {
         return ignored(&request, "cancel", "session-not-ready");
@@ -544,7 +761,7 @@ async fn cancel(listener: &AppListener, request: NotifyRequest) -> Response {
 
 /// The address a session is known by inside siphon: loopback, so it can
 /// never name a host on any network, with a port per connection.
-fn app_address(connection_id: ConnectionId) -> SocketAddr {
+pub(super) fn app_address(connection_id: ConnectionId) -> SocketAddr {
     let port = u16::try_from(connection_id.0 % 64_511 + 1_024).unwrap_or(1_024);
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
 }
@@ -731,6 +948,44 @@ pub fn start_all(
                 continue;
             }
         };
+        let wake = match config.wake.as_ref().map(|wake| {
+            wake.bearer(&config.name)
+                .and_then(|bearer| {
+                    WakeClient::new(wake.url.trim().to_owned(), wake.timeout(), bearer)
+                })
+                .map(|client| Wake {
+                    client,
+                    answer_timeout: wake.answer_timeout(),
+                })
+        }) {
+            None => None,
+            Some(Ok(wake)) => Some(wake),
+            Some(Err(error)) => {
+                tracing::error!(listener = %config.name, %error, "app client listener not started");
+                continue;
+            }
+        };
+        let name: Arc<str> = Arc::from(config.name.as_str());
+        let endpoint = Endpoint {
+            domain: config.domain.trim().to_owned(),
+            sent_by: address.to_string(),
+        };
+        let door_connection = next_connection_id();
+        let door_address = app_address(door_connection);
+        let door = super::front_door_task::start(DoorSetup {
+            listener: name.clone(),
+            endpoint,
+            connection_id: door_connection,
+            remote_addr: door_address,
+            local_addr: address,
+            wake,
+            backend: backend.clone(),
+            data_flags: NgFlags::default(),
+            inbound: inbound.clone(),
+            connections: connections.clone(),
+            clock: now_ms,
+        });
+        super::front_door::open(&config.domain, door_connection, address, door_address);
         let context = Context {
             backend: backend.clone(),
             inbound: inbound.clone(),
@@ -739,8 +994,9 @@ pub fn start_all(
             local_addr: address,
             data_flags: NgFlags::default(),
             auth,
-            listener: Arc::from(config.name.as_str()),
+            listener: name,
             clock: now_ms,
+            front_door: Some(door),
         };
         let listener = Arc::new(AppListener::new(config, context));
         let tls = config.tls.clone();

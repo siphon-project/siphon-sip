@@ -33,6 +33,43 @@ pub(crate) const NATIVE_ENGINE_LOCAL_OFFER: &str = concat!(
     "a=sendrecv\r\n",
 );
 
+/// The SDP the engine offers for an `offer_local` whose profile asks for a
+/// data-only session (`transport_protocol: UDP/DTLS/SCTP`, RFC 8841), as
+/// siphon-rtp 1.2.0 shapes it: the one data channel section, `actpass`, and
+/// the candidates it gathered before answering.
+pub(crate) const NATIVE_ENGINE_DATA_OFFER: &str = concat!(
+    "v=0\r\n",
+    "o=- 14 1 IN IP4 203.0.113.63\r\n",
+    "s=-\r\n",
+    "t=0 0\r\n",
+    "a=group:BUNDLE 0\r\n",
+    "m=application 54100 UDP/DTLS/SCTP webrtc-datachannel\r\n",
+    "c=IN IP4 203.0.113.63\r\n",
+    "a=mid:0\r\n",
+    "a=ice-ufrag:Eg1n\r\n",
+    "a=ice-pwd:9c2b7e10d4a35f68e1b0c7d2\r\n",
+    "a=candidate:1 1 udp 2130706431 203.0.113.63 54100 typ host\r\n",
+    "a=fingerprint:sha-256 1F:2E:3D:4C:5B:6A:79:88:97:A6:B5:C4:D3:E2:F1:00:1F:2E:3D:4C:5B:6A:79:88:97:A6:B5:C4:D3:E2:F1:00\r\n",
+    "a=setup:actpass\r\n",
+    "a=sctp-port:5000\r\n",
+    "a=max-message-size:65536\r\n",
+);
+
+/// The offer the engine makes for `command`, an `offer_local`.
+pub(super) fn local_offer(command: &Command) -> &'static str {
+    match command {
+        Command::OfferLocal { profile, .. }
+            if profile
+                .transport_protocol
+                .as_deref()
+                .is_some_and(|transport| transport.eq_ignore_ascii_case("UDP/DTLS/SCTP")) =>
+        {
+            NATIVE_ENGINE_DATA_OFFER
+        }
+        _ => NATIVE_ENGINE_LOCAL_OFFER,
+    }
+}
+
 /// The tokens an `answer` on a pending call is refused with, which a test asks
 /// for by putting `a=x-test-answer-<token>` in the answer's SDP.
 pub(crate) const NATIVE_ENGINE_ANSWER_REFUSALS: [&str; 12] = [

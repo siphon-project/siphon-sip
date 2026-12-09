@@ -389,7 +389,10 @@ impl std::fmt::Display for LegDestinationError {
 /// 3. A flow left standing is where the INVITE goes, over the connection the
 ///    phone registered on (RFC 5626 §5.3, and the only way to reach a WebSocket
 ///    phone, RFC 7118 §5).
-/// 4. Otherwise the routing URI ([`b_leg_routing_uri`]) is resolved (RFC 3263).
+/// 4. A routing URI in an app-client listener's domain goes to that listener's
+///    front door ([`crate::app_client::front_door`]): an app user is reached
+///    through its listener, never through DNS or the registrar.
+/// 5. Otherwise the routing URI ([`b_leg_routing_uri`]) is resolved (RFC 3263).
 ///
 /// The Request-URI is not decided here: it stays `target_uri` in every case, so
 /// the called party's shape survives on the wire.
@@ -411,6 +414,7 @@ pub(super) fn resolve_leg_destination<'a>(
     let routing_uri =
         b_leg_routing_uri(next_hop, route_next_hop.as_deref(), target_uri).to_string();
 
+    let flow = flow.or_else(|| crate::app_client::front_door::flow_for_uri(&routing_uri));
     if let Some(flow) = flow {
         let transport = match flow.transport.as_str() {
             "udp" => Transport::Udp,
@@ -418,6 +422,7 @@ pub(super) fn resolve_leg_destination<'a>(
             "tls" => Transport::Tls,
             "ws" => Transport::WebSocket,
             "wss" => Transport::WebSocketSecure,
+            "app" => Transport::App,
             other => return Err(LegDestinationError::UnknownFlowTransport(other.to_string())),
         };
         return Ok(LegDestination {
@@ -1020,6 +1025,30 @@ fn send_to_target_marked(
             }
         }
         Transport::App => {
+            // A listener's front door keeps its address for the life of the
+            // listener, so a send that kept only a leg's address (the ACK for a
+            // 2xx, a CANCEL) still reaches it over its connection.
+            if let Some(door) = crate::app_client::front_door::flow_for_address(destination) {
+                let connection_id = ConnectionId(door.connection_id);
+                let outbound_message = OutboundMessage {
+                    relayed,
+                    followups: None,
+                    connection_id,
+                    transport,
+                    destination,
+                    data,
+                    source_local_addr: Some(door.local_addr),
+                    server_name: None,
+                    verify_server: None,
+                };
+                return match state.outbound.send(outbound_message) {
+                    Ok(()) => SendOutcome::sent(connection_id),
+                    Err(error) => {
+                        error!(%destination, "app front door send failed: {error}");
+                        SendOutcome::failed()
+                    }
+                };
+            }
             // An app session is reached only over its own flow (its session's
             // connection), never by address: it has no address a send could
             // resolve to. Falling through to the arm below would hand it to the

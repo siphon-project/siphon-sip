@@ -488,7 +488,7 @@ impl AppCall {
     }
 }
 
-fn via(endpoint: &Endpoint) -> String {
+pub(super) fn via(endpoint: &Endpoint) -> String {
     format!(
         "SIP/2.0/APP {};branch={}",
         endpoint.sent_by,
@@ -551,6 +551,32 @@ pub(crate) fn escape_user(user: &str) -> String {
     escaped
 }
 
+/// The user part as it was before [`escape_user`]: `%XX` decoded, anything
+/// that is not a valid escape kept as it is.
+pub(crate) fn unescape_user(user: &str) -> String {
+    let bytes = user.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let escape = (bytes[index] == b'%')
+            .then(|| bytes.get(index + 1..index + 3))
+            .flatten()
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match escape {
+            Some(byte) => {
+                decoded.push(byte);
+                index += 3;
+            }
+            None => {
+                decoded.push(bytes[index]);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
 fn cseq_method(message: &SipMessage) -> Option<Method> {
     let cseq = message.headers.cseq()?;
     let method = cseq.split_whitespace().nth(1)?;
@@ -558,7 +584,7 @@ fn cseq_method(message: &SipMessage) -> Option<Method> {
 }
 
 /// The URI of a name-addr (`<uri>;params`) or a bare addr-spec.
-fn name_addr_uri(value: &str) -> String {
+pub(super) fn name_addr_uri(value: &str) -> String {
     let value = value.trim();
     match (value.find('<'), value.find('>')) {
         (Some(start), Some(end)) if start < end => value[start + 1..end].to_owned(),
@@ -567,7 +593,7 @@ fn name_addr_uri(value: &str) -> String {
 }
 
 /// The comma-separated values of a header, keeping each name-addr whole.
-fn split_list(value: &str) -> Vec<String> {
+pub(super) fn split_list(value: &str) -> Vec<String> {
     let mut values = Vec::new();
     let mut depth = 0usize;
     let mut start = 0usize;

@@ -81,6 +81,21 @@ pub fn any_early_offer(targets: &[DialTarget], dial_offer: Option<DialOffer>) ->
         .any(|target| target.offer.or(dial_offer) == Some(DialOffer::Early))
 }
 
+/// The offer mode `target` rings with: its own, else the dial's
+/// (`dial_offer`), else early for an app client and delayed for anything else.
+/// An app is rung with the caller's media, so an INVITE to one must carry an
+/// offer; a SIP phone or trunk may offer in its 2xx instead.
+pub fn settled_offer(target: &DialTarget, dial_offer: Option<DialOffer>) -> DialOffer {
+    target.offer.or(dial_offer).unwrap_or_else(|| {
+        let routing = target.next_hop.as_deref().unwrap_or(&target.uri);
+        if target.flow.is_none() && crate::app_client::front_door::flow_for_uri(routing).is_some() {
+            DialOffer::Early
+        } else {
+            DialOffer::Delayed
+        }
+    })
+}
+
 /// Allocate the offer a leg's INVITE carries: the caller's media description
 /// offered under the leg's media `profile`, on an engine call of the leg's own.
 /// Returns the offer and the allocation it was made on.
@@ -194,6 +209,58 @@ mod tests {
         for mode in [DialOffer::Early, DialOffer::Delayed] {
             assert_eq!(DialOffer::parse(mode.as_str()), Some(mode));
         }
+    }
+
+    #[test]
+    fn an_app_client_is_rung_with_an_early_offer_unless_one_is_named() {
+        crate::app_client::front_door::open(
+            "settle.example.invalid",
+            crate::transport::ConnectionId(9_101),
+            "192.0.2.1:9443".parse().unwrap(),
+            "127.0.0.3:9".parse().unwrap(),
+        );
+        let target = |uri: &str, next_hop: Option<&str>, offer| DialTarget {
+            uri: uri.to_string(),
+            next_hop: next_hop.map(str::to_string),
+            offer,
+            ..Default::default()
+        };
+        let app = "sip:h%3Aaaaa@settle.example.invalid";
+        assert_eq!(
+            settled_offer(&target(app, None, None), None),
+            DialOffer::Early
+        );
+        assert_eq!(
+            settled_offer(
+                &target(
+                    "sip:+15550100@settle.example.invalid",
+                    Some("sip:203.0.113.5"),
+                    None
+                ),
+                None
+            ),
+            DialOffer::Delayed,
+            "routed elsewhere: not the app's front door"
+        );
+        assert_eq!(
+            settled_offer(&target("sip:201@198.51.100.7", Some(app), None), None),
+            DialOffer::Early,
+            "routed to the front door"
+        );
+        assert_eq!(
+            settled_offer(&target(app, None, Some(DialOffer::Delayed)), None),
+            DialOffer::Delayed,
+            "a mode the target names is kept"
+        );
+        assert_eq!(
+            settled_offer(&target(app, None, None), Some(DialOffer::Delayed)),
+            DialOffer::Delayed,
+            "and so is the dial's"
+        );
+        assert_eq!(
+            settled_offer(&target("sip:201@198.51.100.7", None, None), None),
+            DialOffer::Delayed
+        );
     }
 
     #[test]

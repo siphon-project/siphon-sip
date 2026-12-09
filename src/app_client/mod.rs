@@ -14,9 +14,14 @@ pub mod driver;
 pub mod early_ice;
 pub mod envelope;
 pub mod freshness;
+pub mod front_door;
+pub mod front_door_task;
+pub mod incoming;
 pub mod listener;
 pub mod session;
 pub mod ua;
+pub mod ua_callee;
+pub mod wake;
 
 use std::sync::{Arc, OnceLock};
 
