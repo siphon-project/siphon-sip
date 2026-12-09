@@ -488,7 +488,7 @@ fn answer(
         receiver_source,
         &media.receiver_sip_call_id,
     )?;
-    // The result answers the sender's offer, on the numbers it has agreed.
+    // The 200 to the sender's hold or resume must carry the sender's own numbers, not the receiver's.
     flags.stamp_receiver_formats(media.sender_formats.clone(), &media.sender_sip_call_id);
     crate::script::blocking::block_on_released(backend.answer(
         &media.media_call_id,

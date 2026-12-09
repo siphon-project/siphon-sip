@@ -700,6 +700,10 @@ fn audio_format_of(section: &MediaLine, format: &str) -> Option<(u8, String, u32
 /// description. A `telephone-event` is matched per clock rate (RFC 4733 §2.1)
 /// because the clock rate is part of the comparison. Empty when either side has
 /// no audio stream, no format is shared, or a description cannot be read.
+///
+/// The rule is conservative: the number and the format must both match on both
+/// sides. A format one side carries under a different number than the other is
+/// not listed, and the engine is left to present it as it would have.
 pub fn agreed_formats(
     sent_to_leg: &[u8],
     received_from_leg: &[u8],

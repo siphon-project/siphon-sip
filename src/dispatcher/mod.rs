@@ -384,6 +384,8 @@ mod public_api_surface;
 #[cfg(test)]
 mod receiver_formats_bridge_tests;
 #[cfg(test)]
+mod receiver_formats_site_tests;
+#[cfg(test)]
 mod recording_finished_event_tests;
 #[cfg(test)]
 mod refer_answer_tests;
