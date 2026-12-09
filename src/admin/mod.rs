@@ -21,6 +21,7 @@ use axum::Router;
 use serde::Serialize;
 use tracing::{info, warn};
 
+mod app_clients;
 mod auth_cache;
 mod config_reload;
 mod refresh;
@@ -184,6 +185,7 @@ pub(super) fn router(mut state: AdminState, cors: Option<&CorsConfig>, ui_enable
             "/admin/auth/cache/invalidate",
             post(auth_cache_invalidate_handler),
         )
+        .merge(app_clients::routes())
         .route("/admin/capture/{call_id}", get(capture_handler))
         .route("/admin/search", get(search_handler))
         .route("/admin/logs", get(logs_handler))

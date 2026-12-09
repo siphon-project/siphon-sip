@@ -56,9 +56,9 @@ fn offer_response() -> Response {
             stats: None,
             streams: Vec::new(),
             video_declined: None,
+            stream_id: None,
             play_id: None,
             recording_id: None,
-            stream_id: None,
         },
     }
 }

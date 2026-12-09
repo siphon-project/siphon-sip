@@ -218,6 +218,7 @@ fn router_with(
             ws,
             wss,
             sctp: None,
+            app: None,
         },
         udp_rx,
     )

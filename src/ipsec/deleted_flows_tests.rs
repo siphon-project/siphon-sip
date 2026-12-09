@@ -57,6 +57,7 @@ fn router() -> (OutboundRouter, flume::Receiver<OutboundMessage>) {
             ws: other.clone(),
             wss: other,
             sctp: None,
+            app: None,
         },
         wire,
     )

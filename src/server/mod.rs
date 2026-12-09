@@ -1493,6 +1493,7 @@ impl SiphonServer {
             ws: ws_outbound_tx,
             wss: wss_outbound_tx,
             sctp: sctp_outbound_tx,
+            app: crate::app_client::start(&config, &pre_rtpengine, &inbound_tx),
         });
 
         // --- Start transport listeners ---

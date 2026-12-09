@@ -26,14 +26,14 @@
 use std::borrow::Cow;
 use std::future::Future;
 
-use siphon_rtp_proto::Command;
+use siphon_rtp_proto::{Association, Command};
 use tracing::warn;
 
 use super::scope::{require_scope_feature, CallScope};
 use super::x3_at_offer::EngineCallChange;
 use super::{
-    expect_ok, expect_sdp, is_codec_change_refusal, profile_flags_from_ng, SiphonRtpClient,
-    SiphonRtpClientSet,
+    expect_ok, expect_sdp, is_codec_change_refusal, profile_flags_from_ng, AppAssociation,
+    ReleaseNotice, SiphonRtpClient, SiphonRtpClientSet,
 };
 use crate::rtpengine::error::RtpEngineError;
 use crate::rtpengine::profile::NgFlags;
@@ -164,6 +164,21 @@ impl SiphonRtpClient {
         sdp: &[u8],
         flags: &NgFlags,
     ) -> Result<Vec<u8>, RtpEngineError> {
+        self.offer_associated(scope, call_id, from_tag, sdp, flags, None)
+            .await
+    }
+
+    /// [`Self::offer_in`] for a phone call whose app side rides `association`,
+    /// an app's data-only call (none for an ordinary SIP call).
+    pub(crate) async fn offer_associated(
+        &self,
+        scope: Option<&CallScope>,
+        call_id: &str,
+        from_tag: &str,
+        sdp: &[u8],
+        flags: &NgFlags,
+        association: Option<Association>,
+    ) -> Result<Vec<u8>, RtpEngineError> {
         let framed = framed(scope);
         let scope = self.per_call_scope(framed.as_ref()).await?;
         let result = self
@@ -174,9 +189,7 @@ impl SiphonRtpClient {
                     from_tag: from_tag.to_string(),
                     sdp: String::from_utf8_lossy(sdp).into_owned(),
                     profile: profile_flags_from_ng(flags),
-                    // siphon-sip anchors no WebRTC data-only call, so no side of
-                    // the call rides one.
-                    association: None,
+                    association,
                 },
             )
             .await?;
@@ -221,6 +234,23 @@ impl SiphonRtpClient {
         sdp: &[u8],
         flags: &NgFlags,
     ) -> Result<Vec<u8>, RtpEngineError> {
+        self.answer_associated(scope, call_id, from_tag, to_tag, sdp, flags, None)
+            .await
+    }
+
+    /// [`Self::answer_in`] for a phone call whose app side rides
+    /// `association`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn answer_associated(
+        &self,
+        scope: Option<&CallScope>,
+        call_id: &str,
+        from_tag: &str,
+        to_tag: &str,
+        sdp: &[u8],
+        flags: &NgFlags,
+        association: Option<Association>,
+    ) -> Result<Vec<u8>, RtpEngineError> {
         let framed = framed(scope);
         let scope = self.per_call_scope(framed.as_ref()).await?;
         let result = self
@@ -232,9 +262,7 @@ impl SiphonRtpClient {
                     to_tag: to_tag.to_string(),
                     sdp: String::from_utf8_lossy(sdp).into_owned(),
                     profile: profile_flags_from_ng(flags),
-                    // siphon-sip anchors no WebRTC data-only call, so no side of
-                    // the call rides one.
-                    association: None,
+                    association,
                 },
             )
             .await?;
@@ -275,6 +303,48 @@ impl SiphonRtpClientSet {
         self.clients.first().and_then(|client| client.scopes.node())
     }
 
+    /// Bind the phone call `call_id` to an app's data-only call: its offers
+    /// and answers name that call and go to the instance that holds it, until
+    /// the phone call is deleted or [`Self::unbind_app_call`].
+    pub fn bind_app_call(
+        &self,
+        call_id: &str,
+        association: AppAssociation,
+        on_release: Option<ReleaseNotice>,
+    ) {
+        self.associations.bind(call_id, association, on_release);
+    }
+
+    /// Forget the binding of `call_id`; whether there was one.
+    pub fn unbind_app_call(&self, call_id: &str) -> bool {
+        self.associations.unbind(call_id)
+    }
+
+    /// How many phone calls are bound to an app's data-only call.
+    pub fn app_calls(&self) -> usize {
+        self.associations.len()
+    }
+
+    /// The association an `offer` or `answer` on `call_id` carries, with the
+    /// phone call's engine affinity set to the data-only call's instance: the
+    /// association lives there, and only there.
+    fn follow_association(
+        &self,
+        scope: Option<&CallScope>,
+        key: &str,
+        call_id: &str,
+        from_tag: &str,
+    ) -> Option<Association> {
+        let association = self.associations.for_command(call_id, from_tag)?;
+        if let Some(data_call) = self.associations.data_call(call_id) {
+            let data_key = scoped_key(&data_call, scope);
+            if let Some(index) = self.affinity.get(data_key.as_ref()).map(|index| *index) {
+                self.affinity.insert(key.to_owned(), index);
+            }
+        }
+        Some(association)
+    }
+
     /// Send an `offer` under `scope`, binding the engine call's affinity to the
     /// selected instance. Two legs of one Call-ID under two scopes are two
     /// engine calls, and each may land on its own instance.
@@ -289,11 +359,12 @@ impl SiphonRtpClientSet {
         let framed = framed(scope);
         let scope = framed.as_ref();
         let key = scoped_key(call_id, scope);
+        let association = self.follow_association(scope, &key, call_id, from_tag);
         // An `offer` on an id the engine already holds replaces that call.
         let ending = self.calls.ending(scope, call_id, from_tag);
         let result = self
             .select_key(&key)
-            .offer_in(scope, call_id, from_tag, sdp, flags)
+            .offer_associated(scope, call_id, from_tag, sdp, flags, association)
             .await;
         // An offer the engine refused replaced nothing.
         ending.settle(match &result {
@@ -380,9 +451,11 @@ impl SiphonRtpClientSet {
     ) -> Result<Vec<u8>, RtpEngineError> {
         let framed = framed(scope);
         let scope = framed.as_ref();
+        let key = scoped_key(call_id, scope);
+        let association = self.follow_association(scope, &key, call_id, from_tag);
         let answered = self
-            .select_key(&scoped_key(call_id, scope))
-            .answer_in(scope, call_id, from_tag, to_tag, sdp, flags)
+            .select_key(&key)
+            .answer_associated(scope, call_id, from_tag, to_tag, sdp, flags, association)
             .await?;
         let dialog = flags.sip_call_id.as_deref();
         self.calls
@@ -407,6 +480,8 @@ impl SiphonRtpClientSet {
             .await;
         ending.settle(EngineCallChange::end_outcome(&result));
         self.affinity.remove(key.as_ref());
+        // A deleted phone call is over, and its binding with it.
+        self.associations.unbind(call_id);
         result
     }
 
@@ -424,6 +499,7 @@ impl SiphonRtpClientSet {
         let scope = framed.as_ref();
         let key = scoped_key(call_id, scope);
         let ending = self.calls.ending(scope, call_id, "");
+        self.associations.unbind(call_id);
         let mut last: Option<RtpEngineError> = None;
         for client in &self.clients {
             match client.delete_in(scope, call_id, "").await {

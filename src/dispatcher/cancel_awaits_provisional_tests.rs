@@ -327,6 +327,7 @@ fn capture_streams(sequence: &mut Sequence) -> flume::Receiver<OutboundMessage> 
         ws: sender.clone(),
         wss: sender.clone(),
         sctp: Some(sender),
+        app: None,
     });
     streams
 }

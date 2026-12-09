@@ -33,6 +33,7 @@ use super::siphon_rtp::{PlayMediaOutcome, SiphonRtpClientSet};
 // local twin would only add a conversion that could be wrong.
 pub use siphon_rtp_proto::X3TargetLeg;
 
+mod app_client;
 mod conference;
 mod release;
 pub use conference::{
@@ -1853,6 +1854,28 @@ mod tests {
     }
 
     // -- backend capability reporting -----------------------------------------
+
+    #[tokio::test]
+    async fn only_the_native_engine_binds_an_app_call() {
+        let association = || crate::rtpengine::siphon_rtp::AppAssociation {
+            data_call_id: "data-1".to_owned(),
+            data_from_tag: "data-tag".to_owned(),
+            app_tag: "app-tag".to_owned(),
+        };
+        for backend in [rtpengine_backend().await, rtpproxy_backend().await] {
+            let refused = backend
+                .bind_app_call("phone-1", association(), None)
+                .expect_err("an engine that cannot bundle refuses");
+            assert!(refused.to_string().contains("siphon-rtp"), "{refused}");
+            assert!(!backend.unbind_app_call("phone-1"));
+        }
+        let native = siphon_rtp_backend();
+        native
+            .bind_app_call("phone-1", association(), None)
+            .expect("the native engine binds");
+        assert!(native.unbind_app_call("phone-1"));
+        assert!(!native.unbind_app_call("phone-1"));
+    }
 
     async fn rtpengine_backend() -> MediaBackend {
         let set = RtpEngineSet::new(vec![(dead_address(), 200, 1)])

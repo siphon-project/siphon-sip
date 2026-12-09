@@ -71,6 +71,7 @@ fn p_cscf() -> Harness {
         ws: stream_sender.clone(),
         wss: stream_sender.clone(),
         sctp: Some(stream_sender),
+        app: None,
     });
     Harness {
         proxy: Proxy {

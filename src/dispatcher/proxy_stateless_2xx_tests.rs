@@ -278,6 +278,7 @@ async fn every_answer_reaches_a_caller_on_a_stream_over_its_own_connection() {
         ws: other_sender.clone(),
         wss: other_sender.clone(),
         sctp: Some(other_sender),
+        app: None,
     });
     let caller: SocketAddr = CALLER.parse().expect("a literal address");
     dispatcher

@@ -25,6 +25,7 @@ fn router_with(
             ws,
             wss,
             sctp: None,
+            app: None,
         }),
         udp_rx,
     )
@@ -500,6 +501,7 @@ fn tcp_loop(plain_port: u16) -> TcpLoop {
         ws: flume::unbounded().0,
         wss: flume::unbounded().0,
         sctp: None,
+        app: None,
     });
     let mut context = context(outbound, Some(Arc::clone(&sockets)), plain_port);
     context.connection_pool = Arc::clone(&pool);

@@ -42,6 +42,7 @@ fn lab(mtu: Option<u16>) -> Lab {
         ws: other_tx.clone(),
         wss: other_tx.clone(),
         sctp: Some(other_tx),
+        app: None,
     });
     let (inbound_tx, inbound) = flume::unbounded();
     std::mem::forget(inbound);

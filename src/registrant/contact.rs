@@ -143,6 +143,9 @@ pub(super) fn default_contact_uri(
         Transport::WebSocket => ";transport=ws",
         Transport::WebSocketSecure => ";transport=wss",
         Transport::Sctp => ";transport=sctp",
+        // Registrant transports are validated to SIP ones at load; the token
+        // is here only so every transport has one.
+        Transport::App => ";transport=app",
     };
     // For IMS the username is the IMPI (`user@home-domain`); the Contact
     // userpart is just the `user` portion — otherwise we'd emit a malformed

@@ -30,24 +30,7 @@ impl LoadedBearer {
                 validate_endpoint(name, endpoint)?;
             }
         }
-        let contents = std::fs::read_to_string(path)
-            .map_err(|error| format!("SBI bearer token file '{path}': {error}"))?;
-        let token = contents.trim();
-        // RFC 6750: 1*(ALPHA / DIGIT / "-" / "." / "_" / "~" / "+" / "/") *"=".
-        let unpadded = token.trim_end_matches('=');
-        if unpadded.is_empty()
-            || !unpadded.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric()
-                    || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/')
-            })
-        {
-            return Err(format!(
-                "SBI bearer token file '{path}': expected a nonempty RFC 6750 b64token"
-            ));
-        }
-        let mut header = HeaderValue::from_str(&format!("Bearer {token}"))
-            .map_err(|_| format!("SBI bearer token file '{path}': invalid header value"))?;
-        header.set_sensitive(true);
+        let header = read_bearer_token(path, "SBI bearer token file")?;
         let name = match config.bearer_token_header {
             super::SbiBearerHeader::Authorization => AUTHORIZATION,
             super::SbiBearerHeader::ProxyAuthorization => PROXY_AUTHORIZATION,
@@ -67,9 +50,38 @@ impl LoadedBearer {
 }
 
 fn validate_endpoint(name: &str, endpoint: &str) -> Result<(), String> {
+    require_secure_endpoint(&format!("sbi.{name}"), endpoint)
+}
+
+/// The `Authorization: Bearer` value for the token in `path`, marked
+/// sensitive so it never reaches a log. `label` names the file in errors.
+pub(crate) fn read_bearer_token(path: &str, label: &str) -> Result<HeaderValue, String> {
+    let contents =
+        std::fs::read_to_string(path).map_err(|error| format!("{label} '{path}': {error}"))?;
+    let token = contents.trim();
+    // RFC 6750: 1*(ALPHA / DIGIT / "-" / "." / "_" / "~" / "+" / "/") *"=".
+    let unpadded = token.trim_end_matches('=');
+    if unpadded.is_empty()
+        || !unpadded.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/')
+        })
+    {
+        return Err(format!(
+            "{label} '{path}': expected a nonempty RFC 6750 b64token"
+        ));
+    }
+    let mut header = HeaderValue::from_str(&format!("Bearer {token}"))
+        .map_err(|_| format!("{label} '{path}': invalid header value"))?;
+    header.set_sensitive(true);
+    Ok(header)
+}
+
+/// A bearer token may only go over HTTPS, or plain HTTP to a loopback host.
+/// `label` names the endpoint's config key in the error.
+pub(crate) fn require_secure_endpoint(label: &str, endpoint: &str) -> Result<(), String> {
     let error = || {
         format!(
-            "sbi.{name}: bearer authentication requires HTTPS (HTTP is allowed only for loopback hosts)"
+            "{label}: bearer authentication requires HTTPS (HTTP is allowed only for loopback hosts)"
         )
     };
     let url = reqwest::Url::parse(endpoint).map_err(|_| error())?;

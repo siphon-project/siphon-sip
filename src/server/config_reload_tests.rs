@@ -424,6 +424,7 @@ async fn uac_and_registrant_requests_carry_the_reloaded_user_agent() {
         ws: stream_sender.clone(),
         wss: stream_sender.clone(),
         sctp: Some(stream_sender),
+        app: None,
     });
     let uac = crate::uac::UacSender::new(
         router,

@@ -474,6 +474,11 @@ pub enum Transport {
     WebSocket,
     WebSocketSecure,
     Sctp,
+    /// In-process: an app client's session, signalled over HTTPS and a WebRTC
+    /// data channel and carried to siphon as SIP inside the process (see
+    /// [`crate::app_client`]). Never a socket, and never addressed toward a
+    /// SIP peer: a message for it reaches an existing session or nobody.
+    App,
 }
 
 impl Transport {
@@ -489,6 +494,7 @@ impl Transport {
             Transport::WebSocket => "WS",
             Transport::WebSocketSecure => "WSS",
             Transport::Sctp => "SCTP",
+            Transport::App => "APP",
         }
     }
 }
@@ -552,6 +558,7 @@ impl Transport {
             Transport::WebSocket => "ws",
             Transport::WebSocketSecure => "wss",
             Transport::Sctp => "sctp",
+            Transport::App => "app",
         }
     }
 
@@ -565,7 +572,11 @@ impl Transport {
     pub fn is_stream(self) -> bool {
         matches!(
             self,
-            Transport::Tcp | Transport::Tls | Transport::WebSocket | Transport::WebSocketSecure
+            Transport::Tcp
+                | Transport::Tls
+                | Transport::WebSocket
+                | Transport::WebSocketSecure
+                | Transport::App
         )
     }
 
@@ -600,12 +611,19 @@ impl Transport {
             Transport::WebSocket | Transport::WebSocketSecure => Transport::WebSocketSecure,
             Transport::Udp | Transport::Tcp | Transport::Tls => Transport::Tls,
             Transport::Sctp => Transport::Sctp,
+            Transport::App => Transport::App,
         }
     }
 
     /// Whether this transport protects the traffic it carries.
+    ///
+    /// An app session is: its signalling crosses HTTPS and a DTLS data channel
+    /// (an app-client listener with no `tls` must sit behind a TLS front).
     pub const fn is_secure(self) -> bool {
-        matches!(self, Transport::Tls | Transport::WebSocketSecure)
+        matches!(
+            self,
+            Transport::Tls | Transport::WebSocketSecure | Transport::App
+        )
     }
 }
 
@@ -959,6 +977,10 @@ pub struct OutboundRouter {
     /// queue grew for the life of the process. `send` now refuses instead, and
     /// says which destination it refused.
     pub sctp: Option<flume::Sender<OutboundMessage>>,
+    /// The in-process app-client lane ([`Transport::App`]), present only when
+    /// an `app_clients:` listener runs and reads it. `None` refuses an app send
+    /// for the same reason as `sctp`: nothing would ever drain the queue.
+    pub app: Option<flume::Sender<OutboundMessage>>,
 }
 
 impl OutboundRouter {
@@ -1111,6 +1133,23 @@ impl OutboundRouter {
                         metrics
                             .outbound_unserved_total
                             .with_label_values(&[Transport::Sctp.as_scheme()])
+                            .inc();
+                    }
+                    Err(flume::SendError(message))
+                }
+            },
+            Transport::App => match &self.app {
+                Some(sender) => sender.send(message),
+                None => {
+                    tracing::error!(
+                        destination = %message.destination,
+                        "refusing an outbound app-client message: this node runs no \
+                         app_clients listener, so no app session can receive it"
+                    );
+                    if let Some(metrics) = crate::metrics::try_metrics() {
+                        metrics
+                            .outbound_unserved_total
+                            .with_label_values(&[Transport::App.as_scheme()])
                             .inc();
                     }
                     Err(flume::SendError(message))
@@ -1349,11 +1388,74 @@ mod tests {
             Transport::WebSocket,
             Transport::WebSocketSecure,
             Transport::Sctp,
+            Transport::App,
         ] {
             assert_eq!(transport.label(), transport.to_string());
         }
         assert_eq!(Transport::WebSocket.label(), "WS");
         assert_eq!(Transport::WebSocketSecure.label(), "WSS");
+        assert_eq!(Transport::App.label(), "APP");
+    }
+
+    #[test]
+    fn the_app_transport_is_a_secure_stream_that_maps_to_itself() {
+        // A session ending is its flow ending (RFC 5626 §4.2.2), as on a
+        // WebSocket, and it is reliable, so the transaction layer never
+        // retransmits over it.
+        assert!(Transport::App.is_stream());
+        assert!(Transport::App.is_secure());
+        assert_eq!(Transport::App.secure_form(), Transport::App);
+        assert_eq!(Transport::App.as_scheme(), "app");
+        assert_eq!(
+            crate::transaction::state::Transport::from(Transport::App),
+            crate::transaction::state::Transport::Reliable
+        );
+    }
+
+    fn router_with_app(app: Option<flume::Sender<OutboundMessage>>) -> OutboundRouter {
+        let (dummy, _) = flume::unbounded();
+        OutboundRouter {
+            udp: dummy.clone().into(),
+            udp_by_local: std::collections::HashMap::new(),
+            udp_dynamic: None,
+            tcp: dummy.clone(),
+            tls: dummy.clone(),
+            ws: dummy.clone(),
+            wss: dummy,
+            sctp: None,
+            app,
+        }
+    }
+
+    fn app_message() -> OutboundMessage {
+        OutboundMessage {
+            connection_id: ConnectionId(7),
+            transport: Transport::App,
+            destination: "192.0.2.1:1".parse().expect("address"),
+            data: Bytes::from_static(b"SIP/2.0 200 OK\r\n\r\n"),
+            source_local_addr: None,
+            server_name: None,
+            verify_server: None,
+            followups: None,
+            relayed: false,
+        }
+    }
+
+    #[test]
+    fn an_app_message_goes_to_the_app_lane_and_only_there() {
+        let (app, received) = flume::unbounded();
+        let router = router_with_app(Some(app));
+        router.send(app_message()).expect("sent");
+        let delivered = received.try_recv().expect("on the app lane");
+        assert_eq!(delivered.connection_id, ConnectionId(7));
+        assert_eq!(delivered.transport, Transport::App);
+    }
+
+    #[test]
+    fn an_app_message_with_no_app_listener_is_refused_not_queued() {
+        let router = router_with_app(None);
+        let refused = router.send(app_message()).expect_err("refused");
+        assert_eq!(refused.0.connection_id, ConnectionId(7));
     }
 
     #[test]
@@ -1819,6 +1921,10 @@ mod tests {
         );
         assert_eq!(Transport::from_scheme("sctp"), Some(Transport::Sctp));
         assert_eq!(Transport::from_scheme("carrier-pigeon"), None);
+        // Never from the wire: a peer naming siphon's in-process transport in a
+        // Via or a `;transport=` must not make siphon route toward it.
+        assert_eq!(Transport::from_scheme("app"), None);
+        assert_eq!(Transport::from_scheme("APP"), None);
     }
 
     #[test]
@@ -1868,6 +1974,7 @@ mod tests {
             ws: dummy.clone(),
             wss: dummy.clone(),
             sctp: Some(dummy),
+            app: None,
         };
 
         let make = |source: Option<SocketAddr>| OutboundMessage {
@@ -1947,6 +2054,7 @@ mod tests {
             ws: dummy.clone(),
             wss: dummy.clone(),
             sctp: Some(dummy),
+            app: None,
         };
 
         // MO INVITE over the SA: sourced from port_uc, addressed to the P-CSCF's
@@ -1996,6 +2104,7 @@ mod tests {
             ws: dummy.clone(),
             wss: dummy.clone(),
             sctp: Some(dummy),
+            app: None,
         };
 
         router
@@ -2095,6 +2204,7 @@ mod tests {
             ws: dummy.clone(),
             wss: dummy.clone(),
             sctp: None,
+            app: None,
         };
 
         let destination = addr("198.51.100.20:5060");
@@ -2149,6 +2259,7 @@ mod tests {
             ws: dummy.clone(),
             wss: dummy.clone(),
             sctp: Some(sctp.0.clone()),
+            app: None,
         };
 
         router

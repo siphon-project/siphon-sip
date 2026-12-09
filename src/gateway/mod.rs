@@ -1986,6 +1986,7 @@ pub(crate) mod tests {
             ws: ws_tx,
             wss: wss_tx,
             sctp: Some(sctp_tx),
+            app: None,
         });
 
         let uac_sender = Arc::new(UacSender::new(
@@ -2060,6 +2061,7 @@ pub(crate) mod tests {
             ws: ws_tx,
             wss: wss_tx,
             sctp: Some(sctp_tx),
+            app: None,
         });
 
         let sender = UacSender::new(

@@ -446,6 +446,7 @@ mod tests {
                 ws: router.ws.clone(),
                 wss: router.wss.clone(),
                 sctp: router.sctp.clone(),
+                app: router.app.clone(),
             });
             // A proxy fronts several phones. Its registry may now describe a
             // different connection on this socket or only a sibling socket.

@@ -44,6 +44,7 @@ fn wire(mtu: Option<u16>) -> Wire {
         ws: ws_tx,
         wss: wss_tx,
         sctp: None,
+        app: None,
     });
     let (inbound_tx, inbound) = flume::unbounded();
     let connection_map: Arc<DashMap<ConnectionId, SendQueue>> = Arc::new(DashMap::new());

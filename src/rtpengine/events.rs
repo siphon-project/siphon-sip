@@ -125,6 +125,9 @@ pub enum RtpEngineEvent {
         call_id: Option<String>,
         from_tag: Option<String>,
     },
+    /// A data channel opened, carried a message or closed on a native-engine
+    /// call: an app client's session.
+    DataChannel(super::data_channel::DataChannelEvent),
 }
 
 impl RtpEngineEvent {
@@ -155,6 +158,7 @@ impl RtpEngineEvent {
             Self::MediaStarted(event) => Some(&mut event.call_id),
             Self::ActiveSpeaker(_) => None,
             Self::Unknown { call_id, .. } => call_id.as_mut(),
+            Self::DataChannel(event) => Some(&mut event.call_id),
         }
     }
 }

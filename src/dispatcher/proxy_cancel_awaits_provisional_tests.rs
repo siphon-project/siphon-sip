@@ -850,6 +850,7 @@ fn caller_gave_up_on_a_silent_stream_branch(
         ws: other_sender.clone(),
         wss: other_sender.clone(),
         sctp: Some(other_sender),
+        app: None,
     });
     let proxy = Proxy {
         state: Arc::new(dispatcher.state),

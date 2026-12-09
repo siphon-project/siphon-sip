@@ -89,6 +89,7 @@ fn router() -> (OutboundRouter, flume::Receiver<OutboundMessage>) {
             ws,
             wss,
             sctp: None,
+            app: None,
         },
         udp_rx,
     )

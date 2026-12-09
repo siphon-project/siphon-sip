@@ -331,6 +331,7 @@ async fn the_protected_server_port_accepts_tcp_when_the_protected_register_leave
         ws: flume::unbounded().0,
         wss: flume::unbounded().0,
         sctp: None,
+        app: None,
     });
     let loop_task = tokio::spawn(crate::registrant::registration_loop(
         Arc::clone(&registrant),

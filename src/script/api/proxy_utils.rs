@@ -2553,6 +2553,7 @@ mod tests {
                     ws: ws_tx,
                     wss: wss_tx,
                     sctp: Some(sctp_tx),
+                    app: None,
                 });
                 let (inbound_tx, inbound_rx) = flume::unbounded();
                 let pool = Arc::new(crate::transport::pool::ConnectionPool::for_tests(

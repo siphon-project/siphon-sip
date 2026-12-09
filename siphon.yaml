@@ -2962,6 +2962,40 @@ log:
 #   @b2bua.* handler does.
 
 # ---------------------------------------------------------------------------
+# App clients: WebRTC apps that signal over HTTPS and a data channel
+# ---------------------------------------------------------------------------
+# A listener takes an app's signed offer on POST /notify, has the operator's
+# auth service say whose signature it is, and answers it with a data-only call
+# on the native siphon-rtp engine (required: without it no listener starts).
+# The app then rings over the data channel, and siphon places that as a SIP
+# call from sip:<identity>@<domain> to sip:<dialled>@<domain>, with the
+# identity in P-Asserted-Identity, through the normal B2BUA path.
+#
+# The channel stays up after a call and the app can ring again on it. That
+# ring is checked first: siphon posts {listener, identity, recheck: true,
+# received_at} to auth.url, and anything but 200 {ok: true} refuses it
+# ({ok: false, status, close: true} ends the channel too). While a channel is
+# up the app counts as present. POST /admin/app_clients/revoke {identity}
+# ends every session of an identity at once.
+# app_clients:
+#   - name: apps                      # in logs, metrics and the auth request
+#     listen: "0.0.0.0:9443"
+#     domain: app.example.invalid     # the SIP domain the apps are users in
+#     tls:                            # absent = plain HTTP behind a TLS proxy
+#       certificate: /etc/siphon/apps.crt
+#       private_key: /etc/siphon/apps.key
+#     auth:
+#       url: https://auth.example.invalid/verify
+#       timeout_ms: 5000              # no answer in time = 503, never a yes
+#       # Sent as Authorization: Bearer on every call to url. Needs https://,
+#       # or http:// to a loopback host.
+#       bearer_token_file: /etc/siphon/app-auth.token
+#     max_age_ms: 300000              # oldest signed x-data timestamp accepted
+#     max_future_ms: 30000            # how far ahead of siphon's clock it may be
+#     idle_timeout_ms: 300000         # channel with no call; 10000 to 3600000
+#     max_session_ms: 43200000        # channel lifetime; 60000 to 86400000
+
+# ---------------------------------------------------------------------------
 # Script configuration: tables the script reads through `config`
 # ---------------------------------------------------------------------------
 # Routes, rule lists and policy the script walks, kept out of the script so

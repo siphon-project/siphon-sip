@@ -696,6 +696,7 @@ impl Call {
             ws: to_stream.clone(),
             wss: to_stream.clone(),
             sctp: Some(to_stream),
+            app: None,
         });
         let call = Call::bridged_on(TestDispatcher { state, udp: others }, false);
         if let Some(mut actor) = call.state.call_actors.get_call_mut(&call.call_id) {
@@ -835,6 +836,7 @@ async fn a_stream_flow_dial_advertises_the_public_listener_and_keeps_its_connect
             ws: sender.clone(),
             wss: sender.clone(),
             sctp: Some(sender),
+            app: None,
         });
         let (state, _, call_id) = Call::caller_on(dispatcher);
         let flow = crate::script::api::registrar::PyFlow {

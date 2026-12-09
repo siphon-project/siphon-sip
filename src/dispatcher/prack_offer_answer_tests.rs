@@ -1034,6 +1034,7 @@ fn place_with_split_egress(
         ws: to_stream.clone(),
         wss: to_stream.clone(),
         sctp: Some(to_stream),
+        app: None,
     });
     let state = Arc::new(state);
     let raw = caller_invite(offer);

@@ -47,16 +47,22 @@ use tokio::net::TcpListener;
 use super::MediaBackend;
 
 mod answer_local;
+mod data_channel;
 mod offer_local;
+mod recorded;
 mod renumber;
-use renumber::native_engine_sdp;
+mod result;
 mod siprec;
 mod split;
 pub(crate) use answer_local::NATIVE_ENGINE_ANSWER;
+pub(crate) use data_channel::OPENED_STREAM_ID;
 use offer_local::OfferLocalModel;
 pub(crate) use offer_local::{
     NATIVE_ENGINE_ANSWER_REFUSALS, NATIVE_ENGINE_LOCAL_OFFER, NATIVE_ENGINE_OFFER_LOCAL,
 };
+use recorded::Recorded;
+use renumber::native_engine_sdp;
+use result::accepted_result;
 use split::SplitModel;
 pub(crate) use split::NATIVE_ENGINE_WS_SPLIT;
 
@@ -152,21 +158,8 @@ pub(crate) struct NativeCommand {
     /// The `sample_rate` an `attach_ws_split` asked for; `None` when it named
     /// none or the command is another.
     pub(crate) sample_rate: Option<u32>,
-}
-
-/// What a recorded command carried, before the engine decides on it.
-struct Recorded {
-    name: &'static str,
-    call_id: String,
-    from_tag: String,
-    detail: Option<String>,
-    repeat: Option<String>,
-    profile: Option<siphon_rtp_proto::ProfileFlags>,
-    dtmf: Option<String>,
-    sources: Vec<String>,
-    channels: Option<String>,
-    x3_delivery: Option<crate::rtpengine::events::X3Delivery>,
-    sample_rate: Option<u32>,
+    /// The app data-only call an `offer` or `answer` named (`association`).
+    pub(crate) association: Option<siphon_rtp_proto::Association>,
 }
 
 /// What the engine makes of a command on a call `offer_far` grew (or the
@@ -241,55 +234,6 @@ fn grown_call_command(command: &Command, grown: &Mutex<HashSet<String>>) -> Opti
             }),
         }),
         _ => None,
-    }
-}
-
-impl Recorded {
-    /// What the engine keeps of the command, once it has decided on it.
-    fn logged(self, refused: bool, scope: Option<String>) -> NativeCommand {
-        let profile = self.profile.as_ref();
-        NativeCommand {
-            transport_protocol: profile.and_then(|profile| profile.transport_protocol.clone()),
-            received_from: profile.and_then(|profile| profile.received_from),
-            sip_call_id: profile.and_then(|profile| profile.sip_call_id.clone()),
-            ws_uri: profile.and_then(|profile| profile.ws_uri.clone()),
-            ws_tee: profile.and_then(|profile| profile.ws_tee.clone()),
-            address_family: profile.and_then(|profile| profile.address_family.clone()),
-            name: self.name,
-            call_id: self.call_id,
-            from_tag: self.from_tag,
-            detail: self.detail,
-            repeat: self.repeat,
-            refused,
-            dtmf: self.dtmf,
-            sources: self.sources,
-            channels: self.channels,
-            scope,
-            receiver_formats: self
-                .profile
-                .as_ref()
-                .map(|profile| profile.receiver_formats.clone())
-                .unwrap_or_default(),
-            profile: self.profile,
-            x3_delivery: self.x3_delivery,
-            sample_rate: self.sample_rate,
-        }
-    }
-
-    fn new(name: &'static str, call_id: &str, from_tag: &str) -> Self {
-        Recorded {
-            name,
-            call_id: call_id.to_string(),
-            from_tag: from_tag.to_string(),
-            detail: None,
-            repeat: None,
-            profile: None,
-            dtmf: None,
-            sources: Vec::new(),
-            channels: None,
-            x3_delivery: None,
-            sample_rate: None,
-        }
     }
 }
 
@@ -709,22 +653,6 @@ impl X3Model {
     }
 }
 
-/// The `ok` the engine answers a command with: `sdp`, `play_id` and
-/// `recording_id` as the command made them, nothing else set.
-fn ok_result(sdp: Option<String>, play_id: Option<u64>, recording_id: Option<String>) -> CmdResult {
-    CmdResult::Ok {
-        sdp,
-        duration_ms: None,
-        play_id,
-        recording_id,
-        to_tag: None,
-        stats: None,
-        streams: Vec::new(),
-        video_declined: None,
-        stream_id: None,
-    }
-}
-
 /// The engine's `node_info` answer to request `id`, listing `features`.
 fn node_info_answer(id: u64, features: &[String]) -> serde_json::Value {
     serde_json::json!({
@@ -1139,10 +1067,12 @@ impl NativeTestEngine {
                                 from_tag,
                                 profile,
                                 sdp,
+                                association,
                                 ..
                             } => (
                                 Some(Recorded {
                                     profile: Some(profile.clone()),
+                                    association: association.clone(),
                                     ..Recorded::new("offer", call_id, from_tag)
                                 }),
                                 Some(native_engine_sdp(
@@ -1160,10 +1090,12 @@ impl NativeTestEngine {
                                 to_tag,
                                 profile,
                                 sdp,
+                                association,
                                 ..
                             } => (
                                 Some(Recorded {
                                     profile: Some(profile.clone()),
+                                    association: association.clone(),
                                     detail: Some(to_tag.clone()),
                                     ..Recorded::new("answer", call_id, from_tag)
                                 }),
@@ -1252,8 +1184,10 @@ impl NativeTestEngine {
                             Command::AttachWsSplit(_) | Command::DetachWsSplit(_) => {
                                 (SplitModel::record(&request.command), None, false, true)
                             }
-                            // A recording or a tee, or nothing the engine records.
-                            _ => recording_command(&request.command),
+                            // A data-channel verb, a recording or a tee, or nothing
+                            // the engine records.
+                            _ => data_channel::record(&request.command)
+                                .unwrap_or_else(|| recording_command(&request.command)),
                         };
                         let mut refused = false;
                         if let (Some(record), Ok(mut live)) = (record.as_ref(), held.lock()) {
@@ -1294,7 +1228,8 @@ impl NativeTestEngine {
                             _ if refusal.is_some() => CmdResult::Error {
                                 reason: refusal.clone().unwrap_or_default(),
                             },
-                            _ => ok_result(sdp, play_id, recording_id),
+                            Command::OpenDataChannel { .. } => data_channel::opened(),
+                            _ => accepted_result(sdp, play_id, recording_id),
                         };
                         held_answer(&request.command, &mut gates).await;
                         let Ok(bytes) = frame::encode(&Response {

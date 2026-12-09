@@ -315,6 +315,7 @@ pub(super) fn with_stream_egress(
         ws: stream_sender.clone(),
         wss: stream_sender.clone(),
         sctp: Some(stream_sender),
+        app: None,
     });
     Proxy {
         state: Arc::new(state),
