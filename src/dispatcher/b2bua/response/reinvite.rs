@@ -24,6 +24,18 @@ pub fn forward_reinvite_response(
     state: &DispatcherState,
     snapshot: &BLegResponseSnapshot,
 ) -> bool {
+    // A challenge to a re-INVITE siphon originated (a session refresh, a hold, a
+    // media re-anchor) is answered with credentials, and the retry's response
+    // settles the re-INVITE.
+    let tracked_reinvite = snapshot
+        .b_leg_target
+        .as_deref()
+        .is_some_and(|target| target.starts_with("reinvite:"));
+    if tracked_reinvite
+        && retry_if_originated(call_id, branch, message, status_code, snapshot, state)
+    {
+        return true;
+    }
     forward_reinvite_response_from(
         call_id,
         branch,
@@ -610,6 +622,14 @@ pub fn rewrite_reinvite_answer_sdp(
                         if let Some(responder_call_id) = responder_dialog_call_id {
                             answer_flags.stamp_sip_call_id(responder_call_id);
                         }
+                        // The answer goes to the party that offered, which keeps
+                        // the numbers it has agreed (RFC 3264 §8.3.2).
+                        super::super::reinvite_in::stamp_agreed_formats_of_leg(
+                            state,
+                            a_sip_call_id,
+                            is_a2b,
+                            &mut answer_flags,
+                        );
                         match crate::script::blocking::block_on_released(rtpengine_set.answer(
                             session.rtpengine_id(),
                             answer_from,
@@ -647,9 +667,8 @@ pub fn rewrite_reinvite_answer_sdp(
     // re-INVITEs — a siphon-originated re-INVITE response is absorbed, not
     // forwarded.
     if is_bridged_reinvite && (200..300).contains(&status_code) && !message.body.is_empty() {
-        if let Some((sess_id, version)) = state.call_actors.reserve_leg_sdp_version(call_id, is_a2b)
-        {
-            stamp_sdp_origin(&mut message.body, &state.sdp_name, sess_id, version, None);
+        if let Some(origin) = state.call_actors.reserve_leg_sdp_origin(call_id, is_a2b) {
+            stamp_sdp_origin(&mut message.body, &state.sdp_name, &origin, None);
             message
                 .headers
                 .set("Content-Length", message.body.len().to_string());

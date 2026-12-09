@@ -105,6 +105,13 @@ class RegistrantRow:
     """Optional ``gateway:`` group this trunk's calls egress through, linking
     the registration to a gateway destination so one row describes one trunk."""
 
+    contact_user: Optional[str] = None
+    """User part of the Contact siphon generates, in place of :attr:`username`
+    (e.g. the trunk's number), for a provider that routes inbound calls by the
+    Contact user. Address, transport and node token stay generated. An RFC 3261
+    user part (no ``@``); ``None`` or ``""``: the username. Ignored when
+    :attr:`contact` is set. Editing it re-registers the trunk."""
+
     proxy: Optional[str] = None
     """Outbound proxy, a SIP URI ``sip:host[:port][;transport=udp|tcp|tls]``
     (``sips:`` is TLS). Every request of the trunk (REGISTER, refresh, the
@@ -142,6 +149,7 @@ class RegistrantRow:
             "realm",
             "interval",
             "contact",
+            "contact_user",
             "gateway",
             "proxy",
             "hold_secs",
@@ -166,6 +174,7 @@ class RegistrantRow:
             transport=data.get("transport", "udp"),
             enabled=data.get("enabled", True),
             gateway=data.get("gateway"),
+            contact_user=data.get("contact_user"),
             proxy=data.get("proxy"),
             hold_secs=data.get("hold_secs"),
         )

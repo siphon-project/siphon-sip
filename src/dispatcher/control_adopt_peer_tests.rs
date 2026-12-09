@@ -517,6 +517,7 @@ async fn the_colleagues_answer_completes_the_swap_and_reports_peer_replaced() {
         scene.colleague_on_y()
     );
     assert_eq!(replaced.payload["replaced_leg_released"], false);
+    assert_eq!(replaced.payload["streams_ended"], serde_json::json!([]));
     assert_eq!(
         replaced.payload["from"]["call_actor_id"],
         scene.y.internal_call_id
@@ -2643,4 +2644,138 @@ async fn putting_the_colleague_back_reserves_its_dialog() {
         !leg.expect("the colleague's leg").pending_reinvite,
         "the reservation ends with the answer"
     );
+}
+
+// ---------------------------------------------------------------------------
+// RFC 3264 §8.3.2: each engine command names what its receiver agreed
+// ---------------------------------------------------------------------------
+
+/// A party's two SDPs as they stand when it has agreed `telephone-event` on
+/// `event`: what it sent and what siphon sent it.
+fn agreed_sdp(direction: &str, event: u8) -> Vec<u8> {
+    sdp("192.0.2.50", 41000, direction)
+        .replace("101", &event.to_string())
+        .into_bytes()
+}
+
+/// Put the party on one slot of `call` on `event`, or, with `None`, have
+/// siphon having sent it nothing: a party that has agreed nothing.
+fn set_agreement(
+    scene: &Scene,
+    internal_call_id: &str,
+    on_a_leg: bool,
+    event: Option<u8>,
+    direction: &str,
+) {
+    let state = scene.state();
+    match event {
+        Some(event) => {
+            state
+                .call_actors
+                .set_leg_last_sdp(internal_call_id, on_a_leg, &agreed_sdp("", event));
+            state.call_actors.set_leg_sent_sdp(
+                internal_call_id,
+                on_a_leg,
+                agreed_sdp(direction, event),
+            );
+        }
+        None => {
+            let mut call = state
+                .call_actors
+                .get_call_mut(internal_call_id)
+                .expect("the call");
+            let winner = call.winner;
+            let leg = if on_a_leg {
+                Some(&mut call.a_leg)
+            } else {
+                winner.and_then(|index| call.b_legs.get_mut(index))
+            };
+            leg.expect("the leg").dialog.last_sent_sdp = None;
+        }
+    }
+}
+
+fn events_of(body: &[u8]) -> Vec<u8> {
+    super::receiver_formats_site_tests::event_numbers(body)
+}
+
+/// offer_for_colleague: the caller's media is re-offered for the colleague,
+/// which keeps the number it agreed on its own call.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_colleague_is_offered_the_numbers_it_agreed() {
+    for (agreed, stamped, wire) in [(Some(96), vec![96], vec![96]), (None, vec![], vec![101])] {
+        let scene = new_scene("adopt-formats-offer", COMMON).await;
+        set_agreement(
+            &scene,
+            &scene.y.internal_call_id,
+            scene.layout.colleague_placed_y,
+            agreed,
+            "",
+        );
+        scene.adopt().await;
+        let reoffer = scene
+            .engine
+            .commands("reoffer")
+            .pop()
+            .expect("the caller's media is re-offered");
+        let reinvite = scene.colleague_reinvite();
+        assert_eq!(
+            super::receiver_formats_site_tests::stamped_events(&reoffer),
+            stamped,
+            "agreement {agreed:?}: command"
+        );
+        assert_eq!(
+            events_of(&reinvite.body),
+            wire,
+            "agreement {agreed:?}: wire"
+        );
+    }
+}
+
+/// answer_engine: the colleague's answer yields the caller's description, which
+/// goes to the caller (here held, so it is sent) on the number it agreed.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_caller_is_sent_the_numbers_it_agreed_when_the_colleague_answers() {
+    for (agreed, stamped, wire) in [(Some(96), vec![96], vec![96]), (None, vec![], vec![101])] {
+        let scene = new_scene("adopt-formats-answer", COMMON).await;
+        let caller_in_a_slot = scene.caller_on_x().2;
+        // Held, so the caller is re-INVITEd once the colleague has answered.
+        set_agreement(
+            &scene,
+            &scene.x.internal_call_id,
+            caller_in_a_slot,
+            agreed.or(Some(101)),
+            "a=sendonly\r\n",
+        );
+        if agreed.is_none() {
+            // No agreement on the telephone-event: what the caller sent names
+            // a number siphon's SDP does not.
+            scene.state().call_actors.set_leg_last_sdp(
+                &scene.x.internal_call_id,
+                caller_in_a_slot,
+                &agreed_sdp("", 97),
+            );
+        }
+        scene.adopt().await;
+        let reinvite = scene.colleague_reinvite();
+        scene.colleague_answers(&reinvite, 200);
+        let answer = scene
+            .engine
+            .commands("answer")
+            .pop()
+            .expect("the engine was given the colleague's answer");
+        let sent = drain(&scene.controller.dispatcher.udp);
+        let to_caller = reinvites_to(&sent, CALLER);
+        assert_eq!(to_caller.len(), 1, "agreement {agreed:?}: {sent:?}");
+        assert_eq!(
+            super::receiver_formats_site_tests::stamped_events(&answer),
+            stamped,
+            "agreement {agreed:?}: command"
+        );
+        assert_eq!(
+            events_of(&to_caller[0].body),
+            wire,
+            "agreement {agreed:?}: wire"
+        );
+    }
 }

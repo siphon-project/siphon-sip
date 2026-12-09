@@ -172,11 +172,13 @@ async fn a_dial_bridge_hang_up_reports_the_pair_to_both_owners() {
         .expect("the pair's summary");
     assert_eq!(after_stasis_end.payload["duration_ms"], 42_000);
 
-    // Spent: a repeat reaches nobody, and nothing is kept.
+    // Delivered once: a repeat reaches nobody. The record stays for the
+    // stream ends that follow the summary and expires with its release
+    // (`rtpengine::session::session_parties_tests`, which runs the clock).
     engine_reports(&controller, &pair);
     assert!(published(&caller.call_id).is_empty());
     assert!(published(&phone_call_id).is_empty());
-    assert_eq!(engine_parties(&controller), 0);
+    assert_eq!(engine_parties(&controller), 1);
     assert_eq!(controller.bus.channel_tombstone_count(), 0);
 }
 
@@ -285,6 +287,7 @@ async fn an_unbridged_pair_hung_up_reports_to_both_owners() {
             "{channel}"
         );
     }
-    assert_eq!(engine_parties(&controller), 0);
+    // Kept for late stream ends until its release expires (see above).
+    assert_eq!(engine_parties(&controller), 1);
     assert_eq!(controller.bus.channel_tombstone_count(), 0);
 }

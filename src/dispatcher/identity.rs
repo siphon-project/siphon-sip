@@ -403,6 +403,11 @@ pub(super) fn augment_options_response(
 /// response's own `Allow` lists and sends whoever is debugging after a missing
 /// handler instead of a dialog that is gone. Method inspection still comes first
 /// (§8.2.1), so a method siphon does not implement is 405 in a dialog too.
+///
+/// A BYE is 481 with or without a To-tag (§15.1.2: a BYE that does not match
+/// an existing dialog gets 481). A UAC whose INVITE never got a final response
+/// has no To-tag to put in its BYE, and nothing out of a dialog is a BYE's to
+/// end.
 /// OPTIONS keeps its own answer, so `server.auto_options: false` still means
 /// silence.
 ///
@@ -436,7 +441,9 @@ pub(super) fn build_no_handler_response(
         let mut response = build_response(request, 200, "OK", server_header, &[]);
         augment_options_response(&mut response, via_host, via_port, transport, allow);
         Some(response)
-    } else if super::request::to_has_tag(request) && is_implemented_method(method) {
+    } else if (method == "BYE" || super::request::to_has_tag(request))
+        && is_implemented_method(method)
+    {
         Some(build_response(
             request,
             481,

@@ -61,7 +61,7 @@ pub(super) async fn on_ws_split_started(
     // The call is isolated from here until a detach, whoever attached it: a
     // bridge plan on this leg has to take it off first.
     if let Some(store) = event_store(state, scope.as_ref()) {
-        store.set_ws_split_attached(&call_id, true);
+        store.set_ws_split_attached_on(&call_id, &started.call_id, true);
     }
     // A scoped leg is a proxy's, which has no channel on the control rail.
     if scope.is_none() {
@@ -149,7 +149,7 @@ pub(super) async fn on_ws_split_ended(
     // Isolation outlives every end but a detach and the call going: the leg
     // stays flagged so a bridge plan still sends its detach.
     if let Some(store) = event_store(state, scope.as_ref()) {
-        store.set_ws_split_attached(&call_id, !ended.restores_direct_audio());
+        store.set_ws_split_attached_on(&call_id, &ended.call_id, !ended.restores_direct_audio());
     }
     if scope.is_none() {
         publish_ws_split_ended(state, &ended);

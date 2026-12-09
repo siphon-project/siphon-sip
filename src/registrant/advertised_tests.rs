@@ -422,3 +422,79 @@ async fn the_stored_contact_carries_the_token_as_sent() {
     );
     assert!(contact(&built).contains(&stored.contact));
 }
+
+/// `contact_user` replaces only the user part of the generated Contact: the
+/// advertised address, the transport and the node token stay as generated, on
+/// every REGISTER of the registration, and the restart clean-up predicts the
+/// same Contact (a provider that routes by the Contact user).
+#[test]
+fn a_contact_user_is_the_generated_contacts_user_on_every_register() {
+    let number = "+15550100100";
+    let manager = node_manager("node-a");
+    let mut entry = trunk(AOR);
+    entry.contact_user = Some(number.to_string());
+    let listen = wildcards();
+    let merged = HashMap::new();
+    let defaults = EgressDefaults::new(addr("0.0.0.0:5060"), &listen)
+        .with_advertised(&merged, Some("203.0.113.10"));
+    let predicted = manager.predicted_contact(&entry, defaults);
+    manager.add(entry);
+
+    let initial = manager.build_register(AOR, defaults, 600).expect("initial");
+    let challenged = manager
+        .build_register_with_auth(AOR, defaults, &challenge(), false, 600)
+        .expect("challenged");
+    let deregister = manager
+        .build_register(AOR, defaults, 0)
+        .expect("de-REGISTER");
+
+    let expected = format!(
+        "sip:{number}@203.0.113.10:5060;rnode={}",
+        super::contact::instance_token("node-a", AOR)
+    );
+    for (name, built) in [
+        ("initial", &initial),
+        ("challenged", &challenged),
+        ("de-REGISTER", &deregister),
+    ] {
+        assert_eq!(contact(built), format!("<{expected}>"), "{name}");
+    }
+    assert_eq!(predicted, expected, "the restart clean-up predicts it");
+}
+
+#[test]
+fn without_a_contact_user_the_generated_user_is_the_auth_username() {
+    let manager = test_support::manager();
+    let entry = trunk(AOR);
+    let username = entry.credentials.username.clone();
+    manager.add(entry);
+    let listen = wildcards();
+    let merged = HashMap::new();
+    let defaults = EgressDefaults::new(addr("0.0.0.0:5060"), &listen)
+        .with_advertised(&merged, Some("203.0.113.10"));
+    let built = manager
+        .build_register(AOR, defaults, 600)
+        .expect("REGISTER");
+    assert_eq!(
+        contact(&built),
+        format!("<sip:{username}@203.0.113.10:5060>")
+    );
+}
+
+/// Both set: the explicit `contact` is used as given.
+#[test]
+fn an_explicit_contact_wins_over_a_contact_user() {
+    let manager = node_manager("node-a");
+    let mut entry = trunk(AOR);
+    entry.contact_uri = Some("sip:trunk@192.0.2.1:5060".to_string());
+    entry.contact_user = Some("+15550100100".to_string());
+    manager.add(entry);
+    let listen = wildcards();
+    let merged = HashMap::new();
+    let defaults = EgressDefaults::new(addr("0.0.0.0:5060"), &listen)
+        .with_advertised(&merged, Some("203.0.113.10"));
+    let built = manager
+        .build_register(AOR, defaults, 600)
+        .expect("REGISTER");
+    assert_eq!(contact(&built), "<sip:trunk@192.0.2.1:5060>");
+}

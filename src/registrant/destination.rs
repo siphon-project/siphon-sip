@@ -66,10 +66,32 @@ impl RegistrarDestination {
     /// Resolve it (blocking DNS for a hostname). The refusal names the proxy,
     /// or else `registrar_label` (how the caller words the registrar).
     pub fn resolve(&self, registrar_label: &str) -> Result<std::net::SocketAddr, String> {
-        crate::gateway::resolve_address(&self.address_str).map_err(|error| match self.proxy {
+        self.resolve_all(registrar_label)
+            .map(|(destination, _)| destination)
+    }
+
+    /// [`resolve`](Self::resolve), with every address the name resolved to:
+    /// the peers a call on this registration may come from.
+    pub fn resolve_all(
+        &self,
+        registrar_label: &str,
+    ) -> Result<(std::net::SocketAddr, Vec<std::net::IpAddr>), String> {
+        let refuse = |error: String| match self.proxy {
             Some(_) => format!("cannot resolve proxy {}: {error}", self.address_str),
             None => format!("cannot resolve {registrar_label}: {error}"),
-        })
+        };
+        if let Ok(literal) = self.address_str.parse::<std::net::SocketAddr>() {
+            return Ok((literal, vec![literal.ip()]));
+        }
+        let addresses = crate::script::waits::resolve_socket_addrs(&self.address_str)
+            .map_err(|error| refuse(error.to_string()))?;
+        let first = *addresses
+            .first()
+            .ok_or_else(|| refuse("DNS returned no addresses".to_string()))?;
+        Ok((
+            first,
+            addresses.iter().map(|address| address.ip()).collect(),
+        ))
     }
 }
 

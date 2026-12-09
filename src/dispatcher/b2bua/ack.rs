@@ -661,14 +661,8 @@ pub fn stamp_b_leg_origin(
 ) {
     let host = state.via_host(transport);
     hide_sdp_identity(body, state, Some(&host));
-    stamp_sdp_origin(
-        body,
-        &state.sdp_name,
-        leg.dialog.sdp_session_id,
-        leg.dialog.sdp_version,
-        Some(&host),
-    );
-    leg.dialog.sdp_version += 1;
+    let origin = leg.dialog.reserve_sdp_origin();
+    stamp_sdp_origin(body, &state.sdp_name, &origin, Some(&host));
     crate::media::body::strip_sdp_attributes(content_type, body, &state.sdp_strip_attributes);
 }
 
@@ -919,6 +913,8 @@ pub fn anchored_answer(
             half: crate::rtpengine::session::ProfileHalf::Offer,
         },
         Some(&caller),
+        // The callee's own offer carries its numbers, which this answers.
+        Vec::new(),
     ) {
         Some(answer) => {
             sessions.set_delayed_offer_answerer(&a_leg_call_id, caller_tag);

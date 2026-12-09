@@ -588,6 +588,9 @@ pub enum MediaStep {
         /// the engine files the offerer leg's captures under the anchor's dialog
         /// rather than the pair's engine call-id.
         sip_call_id: String,
+        /// What the party the resulting SDP goes to (the peer) has already
+        /// agreed, by its own numbers; empty when it has agreed nothing.
+        receiver_formats: Vec<siphon_rtp_proto::AgreedFormat>,
     },
     /// Renegotiate the anchor leg's **live, relaying** session on the ports it
     /// already holds, yielding the SDP to offer the peer. Never a repeat
@@ -608,6 +611,8 @@ pub enum MediaStep {
         ingress: SideFlags,
         /// The anchor's SIP Call-ID, as for [`MediaStep::Offer`].
         sip_call_id: String,
+        /// The peer's agreed formats, as for [`MediaStep::Offer`].
+        receiver_formats: Vec<siphon_rtp_proto::AgreedFormat>,
     },
 }
 
@@ -693,6 +698,9 @@ pub struct AnchorOffer<'a> {
     pub source: Option<IpAddr>,
     /// The anchor's SIP Call-ID, the dialog the offered SDP belongs to.
     pub sip_call_id: &'a str,
+    /// What the peer, the party the engine's SDP goes to, has already agreed in
+    /// its own dialog (RFC 3264 §8.3.2); empty when it has agreed nothing.
+    pub receiver_formats: &'a [siphon_rtp_proto::AgreedFormat],
 }
 
 /// The ordered media work a bridge performs before it puts anything on the SIP
@@ -754,6 +762,7 @@ pub fn bridge_media_plan(
         let received_from = anchor_offer.source;
         let ingress = bridge_anchor_ingress(anchor_offer.pair_profile, anchor);
         let sip_call_id = anchor_offer.sip_call_id.to_string();
+        let receiver_formats = anchor_offer.receiver_formats.to_vec();
         steps.push(if anchor.relaying {
             MediaStep::Reoffer {
                 media_call_id: anchor.media_call_id.clone(),
@@ -763,6 +772,7 @@ pub fn bridge_media_plan(
                 received_from,
                 ingress,
                 sip_call_id,
+                receiver_formats,
             }
         } else {
             MediaStep::Offer {
@@ -773,6 +783,7 @@ pub fn bridge_media_plan(
                 received_from,
                 ingress,
                 sip_call_id,
+                receiver_formats,
             }
         });
     }
@@ -1046,6 +1057,39 @@ mod tests {
             pair_profile: None,
             source: None,
             sip_call_id: "anchor-dialog@192.0.2.10",
+            receiver_formats: &[],
+        }
+    }
+
+    /// The peer's agreed formats ride on the negotiating step, whichever verb
+    /// the anchor's session calls for, and an anchor offered with none carries
+    /// none (the control that makes the carried list the plan's doing).
+    #[test]
+    fn plan_carries_the_peers_agreed_formats_on_the_negotiating_step() {
+        let agreed = vec![siphon_rtp_proto::AgreedFormat {
+            payload_type: 96,
+            encoding: "telephone-event".to_string(),
+            clock_rate: 8000,
+            channels: 1,
+        }];
+        let carried = |steps: &[MediaStep]| match steps.last() {
+            Some(MediaStep::Offer {
+                receiver_formats, ..
+            })
+            | Some(MediaStep::Reoffer {
+                receiver_formats, ..
+            }) => receiver_formats.clone(),
+            other => panic!("no negotiating step last: {other:?}"),
+        };
+        for anchor in [relaying_leg("cid-a", "tag-a"), local_leg("cid-a", "tag-a")] {
+            let offer = |receiver_formats| AnchorOffer {
+                receiver_formats,
+                ..offer_of(b"v=0\r\n")
+            };
+            let with = bridge_media_plan(Some(&anchor), None, offer(&agreed), "cid-fresh");
+            let without = bridge_media_plan(Some(&anchor), None, offer(&[]), "cid-fresh");
+            assert_eq!(carried(&with), agreed);
+            assert!(carried(&without).is_empty());
         }
     }
 
@@ -1708,6 +1752,7 @@ mod tests {
             received_from: None,
             ingress: own_ingress("rtp_passthrough"),
             sip_call_id: "anchor-dialog@192.0.2.10".to_string(),
+            receiver_formats: Vec::new(),
         };
         assert_eq!(
             classify_media_failure(&step, false, true, "backend cannot reoffer"),
@@ -1730,6 +1775,7 @@ mod tests {
             received_from: None,
             ingress: own_ingress("rtp_passthrough"),
             sip_call_id: "anchor-dialog@192.0.2.10".to_string(),
+            receiver_formats: Vec::new(),
         };
         assert_eq!(
             classify_media_failure(&offer, false, true, "backend cannot offer"),

@@ -729,6 +729,14 @@ export interface PeerReplacedPayload {
   origin: string;
   /** For `origin` `"adopt"`: the call the party came from, and its channel. */
   from?: { call_actor_id: string; channel?: string | null } | null;
+  /**
+   * The WebSocket streams (`"bridge"`, `"tee"`, `"split"`, as `stream_start`
+   * names their modes) attached to the engine call siphon released with the
+   * replaced leg and asked the engine to delete. An end event follows for each
+   * one that had not already ended; none needs a `stream_stop`. Empty or absent
+   * when none was (absent from an older siphon).
+   */
+  streams_ended?: string[];
 }
 
 /**
@@ -926,9 +934,11 @@ export interface WsSplitChannel {
   /** `offerer` or `answerer`. */
   party: string;
   /**
-   * The SIP Call-ID of that party's dialog, which is the id of its channel on
-   * this rail. `null` when siphon holds no dialog for it: the answerer of a
-   * call that is not a bridged pair.
+   * The SIP Call-ID of that party's dialog: the id of its channel on this rail
+   * when it has one (a leg a `dial` placed has none). Named for a bridged pair
+   * and for a dialled call once a branch answered, also after a transfer,
+   * `replace_peer` or `adopt_peer`. `null` only when siphon holds no second
+   * dialog for the call.
    */
   sip_call_id: string | null;
 }

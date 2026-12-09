@@ -54,7 +54,7 @@ fn needs_more_than_formats(sdp: &SdpBody) -> bool {
 }
 
 /// The `a=rtpmap:` encoding of `format` in `section`, when it gives one.
-fn encoding<'a>(section: &'a MediaLine, format: &str) -> Option<&'a str> {
+pub(crate) fn encoding<'a>(section: &'a MediaLine, format: &str) -> Option<&'a str> {
     let payload_type = format.parse::<u16>().ok()?;
     section
         .rtpmap

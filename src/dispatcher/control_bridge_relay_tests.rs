@@ -320,6 +320,51 @@ async fn a_carrier_hold_is_relayed_to_the_phone_on_each_sides_media() {
     assert_no_local_answer_on_the_pair(&pair);
 }
 
+/// A party holding the call itself is offered `inactive` when the other party
+/// holds too (RFC 3264 §8.4): the phone holds first, then the carrier. The
+/// test above, where the phone is not holding, is the control: there the same
+/// carrier hold reaches the phone `sendonly`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hold_relayed_to_a_party_already_holding_is_offered_inactive() {
+    const PHONE: &str = "198.51.100.174:5060";
+    let pair = srtp_pair("relay-double-hold", PHONE).await;
+    // The phone holds: the carrier is offered the hold and accepts it.
+    deliver(
+        &pair,
+        PHONE,
+        request(&pair, false, "INVITE", Some(&sdp_from(PHONE, "sendonly"))),
+    );
+    let sent = wait_for(&pair, |sent| !reinvites_to(sent, CALLER).is_empty()).await;
+    let to_carrier = reinvites_to(&sent, CALLER)
+        .into_iter()
+        .next()
+        .expect("the phone's hold reaches the carrier");
+    assert!(
+        text(&to_carrier).contains("a=sendonly"),
+        "{}",
+        text(&to_carrier)
+    );
+    accept_with(&pair, CALLER, &to_carrier, "recvonly");
+    wait_for(&pair, |sent| !finals_to(sent, PHONE).is_empty()).await;
+
+    // Now the carrier holds as well.
+    deliver(
+        &pair,
+        CALLER,
+        request(&pair, true, "INVITE", Some(&sdp_from(CALLER, "sendonly"))),
+    );
+    let sent = wait_for(&pair, |sent| !reinvites_to(sent, PHONE).is_empty()).await;
+    let to_phone = reinvites_to(&sent, PHONE)
+        .into_iter()
+        .next()
+        .expect("the carrier's hold reaches the phone");
+    assert!(
+        text(&to_phone).contains("a=inactive") && !text(&to_phone).contains("a=sendonly"),
+        "the phone, holding the call itself, is offered inactive: {}",
+        text(&to_phone)
+    );
+}
+
 /// The party at `address` accepts the relayed `offer` stating `direction`.
 pub(super) fn accept_with(pair: &Pair, address: &str, offer: &SipMessage, direction: &str) {
     let contact = if address == pair.phone {

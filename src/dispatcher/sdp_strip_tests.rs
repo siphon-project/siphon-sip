@@ -1081,7 +1081,8 @@ async fn the_200_to_a_replaces_newcomer_hides_the_survivors_sdp() {
     assert_eq!(
         state
             .call_actors
-            .reserve_leg_sdp_version(&replaced_call_id, true),
+            .reserve_leg_sdp_origin(&replaced_call_id, true)
+            .map(|origin| (origin.session_id, origin.version)),
         Some((session_id, 1)),
         "the newcomer's next SDP does not go on from the version it was answered with"
     );

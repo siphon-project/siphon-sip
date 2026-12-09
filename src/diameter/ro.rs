@@ -507,6 +507,9 @@ pub fn encode_service_information_with(
     }
     if let Some(sms) = sms {
         inner.extend_from_slice(&sms.encode_sms_information_avp());
+        if let Some(mms) = sms.encode_mms_information_avp() {
+            inner.extend_from_slice(&mms);
+        }
     }
     if let Some(vcs) = vcs {
         inner.extend_from_slice(&vcs.encode_vcs_information_avp());
@@ -769,6 +772,17 @@ pub struct SmsChargingData {
     /// SIP-MESSAGE-based SMS.  Carried directly under
     /// `Service-Information` alongside the SMS-Information grouped AVP.
     pub user_session_id: Option<String>,
+
+    /// `Message-ID (1210)` in `MMS-Information`: the TP-Message-Reference
+    /// (TP-MR) of the SM (TS 32.274 table 6.3.1.1.1, "Message Id"). The
+    /// CDF's SMS records require it (TS 32.298 `messageReference`).
+    pub message_id: Option<String>,
+    /// `Message-Size (1212)` in `MMS-Information`: the TP-User-Data-Length
+    /// (TP-UDL) of the SM.
+    pub message_size: Option<u32>,
+    /// `Delivery-Report-Requested (1216)` in `MMS-Information`: the
+    /// TP-Status-Report-Request (TP-SRR) of the SM, YES (1) or NO (0).
+    pub delivery_report_requested: Option<bool>,
 }
 
 impl SmsChargingData {
@@ -896,6 +910,27 @@ impl SmsChargingData {
         sms_inner
     }
 
+    /// The `MMS-Information` (877) grouped AVP that carries the SM's
+    /// Message Id, Message Size and Delivery Report Requested (TS 32.274
+    /// table 6.3.1.1.1), in the order of its ABNF (TS 32.299 clause
+    /// 7.2.106); `None` when the SM has none of them.
+    pub fn encode_mms_information_avp(&self) -> Option<Vec<u8>> {
+        let mut members = Vec::new();
+        if let Some(ref id) = self.message_id {
+            members.extend_from_slice(&encode_avp_utf8_3gpp(avp::MESSAGE_ID, id));
+        }
+        if let Some(size) = self.message_size {
+            members.extend_from_slice(&encode_avp_u32_3gpp(avp::MESSAGE_SIZE, size));
+        }
+        if let Some(requested) = self.delivery_report_requested {
+            members.extend_from_slice(&encode_avp_u32_3gpp(
+                avp::DELIVERY_REPORT_REQUESTED,
+                u32::from(requested),
+            ));
+        }
+        (!members.is_empty()).then(|| encode_avp_grouped_3gpp(avp::MMS_INFORMATION, &members))
+    }
+
     /// Encode just the `SMS-Information` (2000) grouped AVP, ready to nest
     /// inside a `Service-Information` envelope.
     pub fn encode_sms_information_avp(&self) -> Vec<u8> {
@@ -909,7 +944,11 @@ impl SmsChargingData {
     /// `Session-Id` carries the correlation, and IMS-Information carries
     /// `User-Session-Id` for hybrid records via [`encode_service_information`].
     pub fn encode_service_information(&self) -> Vec<u8> {
-        encode_avp_grouped_3gpp(avp::SERVICE_INFORMATION, &self.encode_sms_information_avp())
+        let mut members = self.encode_sms_information_avp();
+        if let Some(mms) = self.encode_mms_information_avp() {
+            members.extend_from_slice(&mms);
+        }
+        encode_avp_grouped_3gpp(avp::SERVICE_INFORMATION, &members)
     }
 }
 
@@ -2386,6 +2425,111 @@ mod tests {
 
     // ── SMS-Information (TS 32.299 §7.2.79) ────────────────────────────
 
+    /// The ACR of an SM with MMS-Information as a `text2pcap` hex dump in
+    /// `SIPHON_SMS_MMS_HEX`, for Wireshark to read with its own dictionary
+    /// (it shares none of our misreadings). Nothing in an ordinary run.
+    #[test]
+    fn emit_sms_acr_with_mms_information_for_external_dissection() {
+        let Ok(path) = std::env::var("SIPHON_SMS_MMS_HEX") else {
+            return;
+        };
+        let data = SmsChargingData {
+            originator_address: Some("001010000000001".into()),
+            recipient_address: Some("001010000000002".into()),
+            sm_message_type: Some(0),
+            message_id: Some("7".into()),
+            message_size: Some(140),
+            delivery_report_requested: Some(true),
+            ..Default::default()
+        };
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&encode_avp_utf8(avp::SESSION_ID, "test;sms"));
+        payload.extend_from_slice(&encode_avp_u32(avp::ACCOUNTING_RECORD_TYPE, 1));
+        payload.extend_from_slice(&data.encode_service_information());
+        let wire = encode_diameter_message(
+            FLAG_REQUEST | FLAG_PROXIABLE,
+            dictionary::CMD_ACCOUNTING,
+            dictionary::RF_APP_ID,
+            1,
+            2,
+            &payload,
+        );
+        let mut dump = String::new();
+        for (offset, chunk) in wire.chunks(16).enumerate() {
+            dump.push_str(&format!("{:06x}", offset * 16));
+            for byte in chunk {
+                dump.push_str(&format!(" {byte:02x}"));
+            }
+            dump.push('\n');
+        }
+        std::fs::write(path, dump).expect("a writable hex dump");
+    }
+
+    /// TS 32.274 table 6.3.1.1.1: the Message Id (TP-MR), Message Size
+    /// (TP-UDL) and Delivery Report Requested (TP-SRR) of an SM go in
+    /// MMS-Information (877, TS 32.299 clause 7.2.106), beside SMS-Information.
+    /// Octets by hand from RFC 6733 clause 4.1 and the AVP table of TS 32.299
+    /// (Message-ID 1210 UTF8String, Message-Size 1212 Unsigned32,
+    /// Delivery-Report-Requested 1216 Enumerated YES = 1; V and M set, vendor
+    /// 10415), in the order of the MMS-Information ABNF.
+    #[test]
+    fn sms_message_reference_size_and_report_request_go_in_mms_information() {
+        let data = SmsChargingData {
+            sm_message_type: Some(0),
+            message_id: Some("7".into()),
+            message_size: Some(140),
+            delivery_report_requested: Some(true),
+            ..Default::default()
+        };
+        #[rustfmt::skip]
+        let expected: Vec<u8> = [
+            &[0x00, 0x00, 0x03, 0x6d, 0xc0, 0x00, 0x00, 0x3c, 0x00, 0x00, 0x28, 0xaf][..],
+            &[0x00, 0x00, 0x04, 0xba, 0xc0, 0x00, 0x00, 0x0d, 0x00, 0x00, 0x28, 0xaf, 0x37, 0x00, 0x00, 0x00],
+            &[0x00, 0x00, 0x04, 0xbc, 0xc0, 0x00, 0x00, 0x10, 0x00, 0x00, 0x28, 0xaf, 0x00, 0x00, 0x00, 0x8c],
+            &[0x00, 0x00, 0x04, 0xc0, 0xc0, 0x00, 0x00, 0x10, 0x00, 0x00, 0x28, 0xaf, 0x00, 0x00, 0x00, 0x01],
+        ]
+        .concat();
+        let sms = data.encode_sms_information_avp();
+        let mut members = sms.clone();
+        members.extend_from_slice(&expected);
+        assert_eq!(
+            data.encode_service_information(),
+            encode_avp_grouped_3gpp(avp::SERVICE_INFORMATION, &members)
+        );
+        // The same when the record is a hybrid with IMS-Information.
+        let ims = ImsChargingData::default();
+        let mut hybrid = ims.encode_ims_information_avp();
+        hybrid.extend_from_slice(&sms);
+        hybrid.extend_from_slice(&expected);
+        assert_eq!(
+            encode_service_information_with(Some(&ims), Some(&data), None),
+            encode_avp_grouped_3gpp(avp::SERVICE_INFORMATION, &hybrid)
+        );
+        // A CDF on this library reads them back by name (the dictionary
+        // knows MMS-Information as grouped), not as opaque octets.
+        let decoded = decode_sms_service_info(&data);
+        let mms = decoded
+            .get("Service-Information")
+            .and_then(|service| service.get("MMS-Information"))
+            .expect("MMS-Information decoded as a group");
+        assert_eq!(mms.get("Message-ID").and_then(|v| v.as_str()), Some("7"));
+        assert_eq!(mms.get("Message-Size").and_then(|v| v.as_u64()), Some(140));
+        assert_eq!(
+            mms.get("Delivery-Report-Requested")
+                .and_then(|v| v.as_u64()),
+            Some(1)
+        );
+        // Nothing of MMS-Information without any of the three.
+        let bare = SmsChargingData {
+            sm_message_type: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(
+            bare.encode_service_information(),
+            encode_avp_grouped_3gpp(avp::SERVICE_INFORMATION, &bare.encode_sms_information_avp())
+        );
+    }
+
     /// Roundtrip helper: wrap an `SmsChargingData` Service-Information
     /// block in a minimal ACR-EVENT envelope and decode it.
     fn decode_sms_service_info(data: &SmsChargingData) -> serde_json::Value {
@@ -2489,6 +2633,9 @@ mod tests {
             originating_ioi: Some("orig.example.com".into()),
             terminating_ioi: Some("term.example.com".into()),
             user_session_id: Some("call-id-abc-123".into()),
+            message_id: None,
+            message_size: None,
+            delivery_report_requested: None,
         };
         let avps = decode_sms_service_info(&data);
         let svc_info = avps

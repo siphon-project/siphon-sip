@@ -20,6 +20,24 @@ use super::*;
 
 // ---------------------------------------------------------------------------
 
+/// The `o=` identity of one SDP siphon sends a dialog's peer (RFC 4566 §5.2):
+/// the username (`None` for siphon's configured `sdp_name`), the session id and
+/// the version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SdpOrigin {
+    pub username: Option<String>,
+    pub session_id: u64,
+    pub version: u64,
+}
+
+impl SdpOrigin {
+    /// The username to write: the dialog's own, or `sdp_name` when siphon's name
+    /// has been the dialog's from its first SDP.
+    pub fn username_or<'a>(&'a self, sdp_name: &'a str) -> &'a str {
+        self.username.as_deref().unwrap_or(sdp_name)
+    }
+}
+
 /// The RFC 4028 session timer of one dialog: its session interval, which side
 /// refreshes, and when the session was last refreshed (§7.2, §9). The rules that
 /// drive it are in [`crate::b2bua::session_timer`].
@@ -138,6 +156,12 @@ pub struct Dialog {
     /// SDP the peer saw — otherwise a strict RFC 3264 §8 answerer may treat the
     /// changed offer as unchanged and skip re-answering.
     pub sdp_version: u64,
+    /// The `o=` username of the first SDP siphon sent this leg's peer when that
+    /// SDP went out under someone else's origin (a media engine's or a script's
+    /// answer, the callee's early media), which the dialog then adopted. Every
+    /// later SDP on the dialog keeps it (RFC 3264 §8). `None` when siphon's own
+    /// `sdp_name` named the dialog's first SDP.
+    pub sdp_origin_username: Option<String>,
     /// The session description siphon has in force toward this leg's peer: the
     /// SDP of the last offer the peer accepted, or of the last answer siphon sent
     /// it, as it went on the wire. What an RFC 4028 session refresh offers again,
@@ -169,6 +193,7 @@ impl Dialog {
             remote_to_uri: None,
             sdp_session_id: generate_sdp_session_id(),
             sdp_version: 0,
+            sdp_origin_username: None,
             last_sent_sdp: None,
             session_timer: None,
             peer_allows_update: false,
@@ -193,21 +218,72 @@ impl Dialog {
             remote_to_uri: None,
             sdp_session_id: generate_sdp_session_id(),
             sdp_version: 0,
+            sdp_origin_username: None,
             last_sent_sdp: None,
             session_timer: None,
             peer_allows_update: false,
         }
     }
 
+    /// Reserve the `o=` for the next SDP siphon sends this dialog's peer: the
+    /// dialog's username and session id at its next version (RFC 3264 §8), which
+    /// this advances.
+    pub fn reserve_sdp_origin(&mut self) -> SdpOrigin {
+        let origin = SdpOrigin {
+            username: self.sdp_origin_username.clone(),
+            session_id: self.sdp_session_id,
+            version: self.sdp_version,
+        };
+        self.sdp_version += 1;
+        origin
+    }
+
+    /// The `o=` an SDP someone else described (a media engine's or a script's
+    /// answer) has to go out under on this dialog, `sent` being the `o=` it has.
+    ///
+    /// `None` when it goes as it is: it repeats the session in force byte for
+    /// byte, or it is the first SDP the dialog sends, whose `origin` the dialog
+    /// takes as its own (RFC 3264 §8). Otherwise the dialog's own username and
+    /// session id at its next version, which this reserves.
+    pub fn continue_origin(&mut self, sdp: &[u8], sent: Option<SdpOrigin>) -> Option<SdpOrigin> {
+        if self.last_sent_sdp.as_deref() == Some(sdp) {
+            return None;
+        }
+        if self.sdp_version == 0 {
+            if let Some(sent) = sent {
+                self.sdp_origin_username = sent.username;
+                self.sdp_session_id = sent.session_id;
+                self.sdp_version = sent.version.saturating_add(1);
+            }
+            return None;
+        }
+        Some(self.reserve_sdp_origin())
+    }
+
     /// Put `sdp`, a session description siphon sent this dialog's peer without
-    /// putting its own `o=` version on it, in force on the dialog, with `origin`,
-    /// its `o=` session id and version, as the dialog's own (RFC 3264 §8): a session
-    /// refresh offers it unchanged, and the next SDP siphon sends the peer keeps
-    /// that session id at the version after it.
-    pub fn adopt_sent_sdp(&mut self, sdp: Vec<u8>, origin: Option<(u64, u64)>) {
-        if let Some((session_id, version)) = origin {
-            self.sdp_session_id = session_id;
-            self.sdp_version = version.saturating_add(1);
+    /// putting its own `o=` on it, in force on the dialog.
+    ///
+    /// When it is the first SDP the dialog sent, its `origin` becomes the
+    /// dialog's (RFC 3264 §8): the username and session id every later SDP keeps,
+    /// at the version after it. After that the dialog's origin is settled, and an
+    /// SDP under another one cannot be taken back; the version still moves past
+    /// it, so the next SDP is not older than one the peer has seen.
+    pub fn adopt_sent_sdp(&mut self, sdp: Vec<u8>, origin: Option<SdpOrigin>) {
+        if let Some(origin) = origin {
+            let next_version = origin.version.saturating_add(1);
+            if self.sdp_version == 0 {
+                self.sdp_origin_username = origin.username;
+                self.sdp_session_id = origin.session_id;
+                self.sdp_version = next_version;
+            } else {
+                if origin.session_id != self.sdp_session_id {
+                    tracing::warn!(
+                        call_id = %self.call_id,
+                        "B2BUA: an SDP went to the peer under an o= other than the dialog's (RFC 3264 §8)"
+                    );
+                }
+                self.sdp_version = self.sdp_version.max(next_version);
+            }
         }
         self.last_sent_sdp = Some(sdp);
     }
@@ -401,6 +477,10 @@ pub struct Leg {
     /// responder accepts it with a 2xx, so a refused offer, a hold the far end
     /// turned down, never becomes what a later session refresh offers again.
     pub offered_sdp: Option<Vec<u8>>,
+    /// On the tracking leg of an in-dialog request siphon originated: what it
+    /// takes to send that request again with credentials when the peer
+    /// challenges it (RFC 3261 §22.2). `None` on every other leg.
+    pub originated_retry: Option<Box<OriginatedRetry>>,
     /// On a B-leg: the SDP of the last early media response from it that siphon
     /// relayed to the caller, as the caller got it. The session description in
     /// force on the caller's dialog when this leg answers with a 2xx that carries
@@ -472,6 +552,7 @@ impl Leg {
             pending_cancel: false,
             auth_challenged: false,
             offered_sdp: None,
+            originated_retry: None,
             early_answer_sent: None,
             early_answer_withheld: None,
             early_answer_revised: None,
@@ -534,6 +615,7 @@ impl Leg {
             pending_cancel: false,
             auth_challenged: false,
             offered_sdp: None,
+            originated_retry: None,
             early_answer_sent: None,
             early_answer_withheld: None,
             early_answer_revised: None,
@@ -588,6 +670,17 @@ impl Leg {
             self.early_answer_withheld = None;
             self.early_answer_revised = None;
             self.early_answer_dialog = dialog;
+        }
+    }
+
+    /// The audio formats this leg's party has agreed, by its own payload-type
+    /// numbers: its own session description ([`Leg::last_sdp`]) against the one
+    /// siphon has in force toward it ([`Dialog::last_sent_sdp`]). Empty until
+    /// both exist, so a leg with no agreement yet asks the engine for nothing.
+    pub fn agreed_formats(&self) -> Vec<siphon_rtp_proto::AgreedFormat> {
+        match (&self.dialog.last_sent_sdp, &self.last_sdp) {
+            (Some(sent), Some(received)) => crate::media::sdp::agreed_formats(sent, received),
+            _ => Vec::new(),
         }
     }
 
@@ -780,6 +873,26 @@ impl BranchEntry {
 /// Tracked so a 401/407 can be retried with the call's credentials
 /// (`call.set_credentials()`); without this the challenge matches no branch at
 /// all and the transfer fails silently.
+/// An in-dialog request siphon originated, kept on its tracking leg so a 401 or
+/// 407 to it can be answered by the same request with credentials: a new
+/// transaction in the same dialog at the next CSeq (RFC 3261 §22.2), carrying
+/// the same body.
+#[derive(Debug, Clone)]
+pub struct OriginatedRetry {
+    /// Which of the call's legs the request went out on (`true` = A-leg).
+    pub on_a_leg: bool,
+    /// INVITE or UPDATE.
+    pub method: crate::sip::message::Method,
+    /// The headers the request carried on top of what the dialog gives it.
+    pub extra_headers: Vec<(String, String)>,
+    /// The body as it went on the wire when it framed the SDP in another part
+    /// (RFC 5621): its `Content-Type` and bytes.
+    pub framed: Option<(String, Vec<u8>)>,
+    /// Credentialed retries already sent for this request, capped so a peer
+    /// that challenges unconditionally cannot drive an unbounded loop.
+    pub auth_retries: u32,
+}
+
 #[derive(Debug, Clone)]
 pub struct OriginatedRefer {
     /// Internal call id the REFER was sent on.

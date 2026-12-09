@@ -140,7 +140,7 @@ impl PyRegistration {
     // Wide by necessity: outbound registration exposes the full carrier-trunk
     // + AKA + IPsec credential set as keyword arguments to scripts.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (aor, registrar, *, user, password="", interval=None, realm=None, contact=None, transport=None, auth=None, k=None, op=None, opc=None, amf=None, sqn=None, ipsec=false, ue_port_c=None, ue_port_s=None, ipsec_alg=None, ipsec_ealg=None, ipsec_offer=None, imei=None, ims_features=None, register_body=None, register_headers=None, local_addr=None, require_local_addr=false, refresh_window=None, proxy=None))]
+    #[pyo3(signature = (aor, registrar, *, user, password="", interval=None, realm=None, contact=None, transport=None, auth=None, k=None, op=None, opc=None, amf=None, sqn=None, ipsec=false, ue_port_c=None, ue_port_s=None, ipsec_alg=None, ipsec_ealg=None, ipsec_offer=None, imei=None, ims_features=None, register_body=None, register_headers=None, local_addr=None, require_local_addr=false, refresh_window=None, proxy=None, contact_user=None))]
     fn add(
         &self,
         aor: &str,
@@ -171,7 +171,11 @@ impl PyRegistration {
         require_local_addr: bool,
         refresh_window: Option<(f64, f64)>,
         proxy: Option<&str>,
+        contact_user: Option<&str>,
     ) -> PyResult<()> {
+        let contact_user =
+            crate::registrant::parse_contact_user("registration.add(contact_user=)", contact_user)
+                .map_err(pyo3::exceptions::PyValueError::new_err)?;
         // The same set, from the same function, as the YAML validator — refused
         // rather than silently downgraded to UDP, which is how a script asking
         // for one transport got another.
@@ -271,6 +275,9 @@ impl PyRegistration {
             }
             _ => entry,
         };
+        let mut entry = entry;
+        entry.contact_user = contact_user;
+        crate::registrant::entry_config::warn_contact_wins(&entry);
 
         // IMS AKAv1-MD5: attach the USIM secrets so the 401 challenge runs
         // through Milenage instead of password digest (RFC 3310 / TS 33.203).
@@ -742,6 +749,7 @@ mod tests {
             false,
             None,
             None,
+            None,
         )
     }
 
@@ -778,6 +786,7 @@ mod tests {
             None,
             None,
             false,
+            None,
             None,
             None,
         )
@@ -862,6 +871,7 @@ mod tests {
                 None,
                 None,
                 false,
+                None,
                 None,
                 None,
             )
@@ -970,6 +980,20 @@ assert 'registration.on_change' in kinds, kinds
         transport: Option<&str>,
         proxy: Option<&str>,
     ) -> PyResult<()> {
+        add_with_everything(py_reg, registrar, transport, proxy, None)
+    }
+
+    fn add_with_contact_user(py_reg: &PyRegistration, contact_user: Option<&str>) -> PyResult<()> {
+        add_with_everything(py_reg, "sip:198.51.100.20:5060", None, None, contact_user)
+    }
+
+    fn add_with_everything(
+        py_reg: &PyRegistration,
+        registrar: &str,
+        transport: Option<&str>,
+        proxy: Option<&str>,
+        contact_user: Option<&str>,
+    ) -> PyResult<()> {
         py_reg.add(
             "sip:trunk@carrier.example",
             registrar,
@@ -999,7 +1023,32 @@ assert 'registration.on_change' in kinds, kinds
             false,
             None,
             proxy,
+            contact_user,
         )
+    }
+
+    #[test]
+    fn py_registration_add_takes_a_contact_user_and_refuses_a_bad_one() {
+        let manager = make_manager();
+        let py_reg = PyRegistration::new(Arc::clone(&manager), "127.0.0.1:5060".parse().unwrap());
+        assert!(add_with_contact_user(&py_reg, Some("a@b")).is_err());
+        assert_eq!(py_reg.count(), 0);
+        add_with_contact_user(&py_reg, Some("+15550100100")).expect("a number");
+        let built = manager
+            .build_register(
+                "sip:trunk@carrier.example",
+                crate::registrant::messages::EgressDefaults::new(
+                    "127.0.0.1:5060".parse().unwrap(),
+                    &std::collections::HashMap::new(),
+                ),
+                3600,
+            )
+            .expect("a REGISTER");
+        let raw = String::from_utf8_lossy(&built.message.to_bytes()).to_string();
+        assert!(
+            raw.contains("Contact: <sip:+15550100100@127.0.0.1:5060"),
+            "{raw}"
+        );
     }
 
     #[test]
@@ -1144,6 +1193,7 @@ assert 'registration.on_change' in kinds, kinds
             local_addr,
             require_local_addr,
             refresh_window,
+            None,
             None,
         )
     }
@@ -1335,6 +1385,7 @@ assert 'registration.on_change' in kinds, kinds
             false,
             None,
             None,
+            None,
         )
     }
 
@@ -1497,6 +1548,7 @@ assert 'registration.on_change' in kinds, kinds
             None,
             None,
             false,
+            None,
             None,
             None,
         )?;

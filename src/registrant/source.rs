@@ -75,6 +75,12 @@ pub struct RegistrantRow {
     /// Contact URI override. Generated from the local address when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contact: Option<String>,
+    /// User part of the generated Contact (e.g. the trunk's number) in place
+    /// of `username`, for a provider that routes inbound calls by the Contact
+    /// user. Address, transport and node token stay generated. An RFC 3261
+    /// user part; empty or null: the username. Ignored when `contact` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact_user: Option<String>,
     /// `udp` (default), `tcp` or `tls`.
     #[serde(default = "default_transport")]
     pub transport: String,
@@ -137,6 +143,9 @@ pub struct DesiredRegistrant {
     pub realm: Option<String>,
     pub interval: Option<u32>,
     pub contact: Option<String>,
+    /// The row's `contact_user`, validated, `None` when absent or empty. Part
+    /// of the [fingerprint](Self::fingerprint).
+    pub contact_user: Option<String>,
     pub transport: String,
     pub gateway: Option<String>,
     /// The row's `proxy`, trimmed, `None` when absent or empty. Part of the
@@ -190,6 +199,8 @@ impl DesiredRegistrant {
             crate::config::parse_outbound_transport(&transport)
                 .unwrap_or(crate::transport::Transport::Udp),
         )?;
+        let contact_user =
+            super::parse_contact_user("`contact_user` column", row.contact_user.as_deref())?;
         let hold_secs = match row.hold_secs {
             None => None,
             Some(seconds) => Some(u32::try_from(seconds).map_err(|_| {
@@ -204,6 +215,7 @@ impl DesiredRegistrant {
             realm: row.realm.clone(),
             interval: row.interval,
             contact: row.contact.clone(),
+            contact_user,
             transport,
             gateway: row.gateway.clone(),
             proxy,
@@ -238,6 +250,7 @@ impl DesiredRegistrant {
         self.realm.hash(&mut hasher);
         self.interval.hash(&mut hasher);
         self.contact.hash(&mut hasher);
+        self.contact_user.hash(&mut hasher);
         self.transport.hash(&mut hasher);
         self.gateway.hash(&mut hasher);
         self.proxy.hash(&mut hasher);
@@ -323,7 +336,8 @@ pub fn entry_from_desired(
     let planned =
         super::destination::RegistrarDestination::plan(&desired.registrar, entry_transport, proxy);
     let transport = planned.transport;
-    let destination = planned.resolve(&format!("registrar {registrar_host:?}"))?;
+    let (destination, peer_addresses) =
+        planned.resolve_all(&format!("registrar {registrar_host:?}"))?;
     let is_hostname = planned.is_hostname();
     let address_str = planned.address_str;
     let proxy = planned.proxy;
@@ -343,13 +357,17 @@ pub fn entry_from_desired(
     )
     .from_source(desired.fingerprint());
     entry.hold_secs = desired.hold_secs;
+    entry.peer_addresses = peer_addresses;
 
     // Only a hostname gets re-resolved on failure; a literal has nothing to
     // re-resolve to.
     if is_hostname {
         entry.address_str = Some(address_str);
     }
-    Ok(entry.with_outbound_proxy(proxy))
+    let mut entry = entry.with_outbound_proxy(proxy);
+    entry.contact_user = desired.contact_user.clone();
+    super::entry_config::warn_contact_wins(&entry);
+    Ok(entry)
 }
 
 // ---------------------------------------------------------------------------
@@ -701,6 +719,7 @@ mod postgres {
             realm: text(row, "realm"),
             interval: integer(row, "interval").map(|value| value.max(0) as u32),
             contact: text(row, "contact"),
+            contact_user: text(row, "contact_user"),
             transport: text(row, "transport").unwrap_or_else(|| "udp".to_string()),
             enabled: boolean(row, "enabled").unwrap_or(true),
             gateway: text(row, "gateway"),
@@ -1020,6 +1039,7 @@ mod tests {
             realm: None,
             interval: None,
             contact: None,
+            contact_user: None,
             transport: "udp".to_string(),
             enabled: true,
             gateway: None,
@@ -1083,6 +1103,66 @@ mod tests {
         assert_ne!(base.fingerprint(), moved.fingerprint());
         let actions = reconcile(&[moved], &live_from(&[&base]));
         assert!(matches!(actions.as_slice(), [ReconcileAction::Update(_)]));
+    }
+
+    // --- Contact user ---
+
+    #[test]
+    fn a_row_contact_user_is_validated_trimmed_and_carried_to_the_entry() {
+        let mut numbered = row("sip:a@carrier.example");
+        numbered.registrar = "sip:127.0.0.1:5060".to_string();
+        numbered.contact_user = Some(" +15550100100 ".to_string());
+        let desired = DesiredRegistrant::from_row(&numbered)
+            .expect("valid")
+            .expect("enabled");
+        assert_eq!(desired.contact_user.as_deref(), Some("+15550100100"));
+        let entry = entry_from_desired(&desired, 3600).expect("entry");
+        assert_eq!(entry.contact_user.as_deref(), Some("+15550100100"));
+        assert_eq!(entry.generated_contact_user(), "+15550100100");
+        for empty in [None, Some(String::new()), Some("  ".to_string())] {
+            let mut plain = row("sip:a@carrier.example");
+            plain.contact_user = empty;
+            let desired = DesiredRegistrant::from_row(&plain)
+                .expect("valid")
+                .expect("enabled");
+            assert_eq!(desired.contact_user, None);
+        }
+    }
+
+    #[test]
+    fn a_row_with_a_contact_user_that_is_no_user_part_is_refused_naming_the_column() {
+        let mut bad = row("sip:a@carrier.example");
+        bad.contact_user = Some("1234@carrier.example".to_string());
+        let error = DesiredRegistrant::from_row(&bad).expect_err("refused");
+        assert!(error.contains("`contact_user` column"), "{error}");
+    }
+
+    #[test]
+    fn editing_the_contact_user_changes_the_fingerprint_so_the_trunk_re_registers() {
+        let base = desired("sip:a@carrier.example");
+        let mut numbered = row("sip:a@carrier.example");
+        numbered.contact_user = Some("+15550100100".to_string());
+        let numbered = DesiredRegistrant::from_row(&numbered)
+            .expect("valid")
+            .expect("enabled");
+        assert_ne!(base.fingerprint(), numbered.fingerprint());
+    }
+
+    #[test]
+    fn the_http_row_reads_contact_user_and_omits_it_when_absent() {
+        let parsed: RegistrantRow = serde_json::from_str(
+            r#"{"aor":"sip:a@carrier.example","registrar":"sip:carrier.example","username":"acct","password":"x","contact_user":"+15550100100"}"#,
+        )
+        .expect("a row");
+        assert_eq!(parsed.contact_user.as_deref(), Some("+15550100100"));
+        let without: RegistrantRow = serde_json::from_str(
+            r#"{"aor":"sip:a@carrier.example","registrar":"sip:carrier.example","username":"acct","password":"x"}"#,
+        )
+        .expect("a row");
+        assert_eq!(without.contact_user, None);
+        assert!(!serde_json::to_string(&without)
+            .expect("json")
+            .contains("contact_user"));
     }
 
     #[test]

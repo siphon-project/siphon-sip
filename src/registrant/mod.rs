@@ -16,11 +16,14 @@
 
 pub mod address;
 pub mod aka;
+mod inbound_credentials;
+pub use inbound_credentials::credentials_for_inbound;
 mod contact;
 pub mod destination;
 #[cfg(test)]
 pub(crate) use contact::contact_token_for_tests;
 use contact::default_contact_uri;
+pub use contact::parse_contact_user;
 mod egress;
 #[cfg(test)]
 pub(crate) use egress::{established_ue, rotate_sa_set, rotate_sa_set_against};
@@ -597,6 +600,15 @@ pub struct RegistrantEntry {
     /// `address_str` and `transport` already describe the proxy; this keeps
     /// what they cannot, namely the name a TLS connection to it presents.
     pub outbound_proxy: Option<crate::config::OutboundProxy>,
+    /// User part of the generated Contact in place of the auth username (a
+    /// trunk whose provider routes inbound calls by the Contact user). Ignored
+    /// when `contact_uri` is set; validated by `contact::parse_contact_user`.
+    pub contact_user: Option<String>,
+    /// Every address the registrar (or outbound proxy) name resolved to when it
+    /// was last looked up: the peers a call on this registration may come from
+    /// ([`credentials_for_inbound`]). The destination alone when it is a
+    /// literal.
+    pub peer_addresses: Vec<std::net::IpAddr>,
 }
 
 impl RegistrantEntry {
@@ -649,7 +661,17 @@ impl RegistrantEntry {
             require_local_addr: false,
             refresh_window: None,
             outbound_proxy: None,
+            contact_user: None,
+            peer_addresses: vec![destination.ip()],
         }
+    }
+
+    /// The user part of the Contact siphon generates for this entry: its
+    /// `contact_user`, else the auth username.
+    pub(crate) fn generated_contact_user(&self) -> &str {
+        self.contact_user
+            .as_deref()
+            .unwrap_or(&self.credentials.username)
     }
 
     /// Send this entry's requests to `proxy` ([`destination::RegistrarDestination`]
@@ -1358,6 +1380,7 @@ impl RegistrantManager {
             // attached threads, which must not wait on a lookup.
             if let Some((address_str, old)) = re_resolve {
                 if let Ok(addrs) = crate::script::waits::resolve_socket_addrs(&address_str) {
+                    self.refresh_peer_addresses(aor, &address_str, &addrs);
                     let new_addr = addrs
                         .iter()
                         .copied()

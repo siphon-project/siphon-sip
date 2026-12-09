@@ -691,7 +691,7 @@ async fn an_engine_answered_call_shows_the_offer_and_answers_it_from_the_engine(
         vec![
             (
                 "application/sdp".to_string(),
-                NATIVE_ENGINE_ANSWER.trim_end().to_string()
+                engine_answer_to_the_hold().trim_end().to_string()
             ),
             (INFO_TYPE.to_string(), ANSWER_INFO.to_string()),
         ]
@@ -705,7 +705,19 @@ async fn an_engine_answered_call_shows_the_offer_and_answers_it_from_the_engine(
     );
     let (given, in_force) = call.descriptions();
     assert_eq!(given.as_deref(), Some(HOLD.trim_end()));
-    assert_eq!(in_force.as_deref(), Some(NATIVE_ENGINE_ANSWER));
+    assert_eq!(
+        in_force.as_deref(),
+        Some(engine_answer_to_the_hold().as_str())
+    );
+}
+
+/// The engine's answer to `HOLD`, `recvonly`, as the caller is sent it: under
+/// the `o=` of the engine's first answer on the dialog, at the next version
+/// (RFC 3264 §8).
+fn engine_answer_to_the_hold() -> String {
+    NATIVE_ENGINE_ANSWER
+        .replace("a=sendrecv", "a=recvonly")
+        .replace("o=- 7 7 ", "o=- 7 8 ")
 }
 
 /// Without a handler a multipart offer on such a call is answered by the
@@ -720,7 +732,7 @@ async fn an_engine_answered_call_answers_a_multipart_offer_from_its_sdp_part() {
         answered.headers.get("Content-Type").map(String::as_str),
         Some("application/sdp")
     );
-    assert_eq!(body(&answered), NATIVE_ENGINE_ANSWER);
+    assert_eq!(body(&answered), engine_answer_to_the_hold());
     assert_eq!(
         call.engine
             .commands("answer_local")

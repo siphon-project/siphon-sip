@@ -567,13 +567,9 @@ fn answer_reoffer_here(
     let mut sent_sdp = None;
     if let Some((mut body, changed)) = body {
         if changed {
-            let identity = offerer.update(call_id, state, |leg| {
-                let identity = (leg.dialog.sdp_session_id, leg.dialog.sdp_version);
-                leg.dialog.sdp_version += 1;
-                identity
-            });
-            if let Some((session_id, version)) = identity {
-                stamp_sdp_origin(&mut body, &state.sdp_name, session_id, version, None);
+            let identity = offerer.update(call_id, state, |leg| leg.dialog.reserve_sdp_origin());
+            if let Some(origin) = identity {
+                stamp_sdp_origin(&mut body, &state.sdp_name, &origin, None);
             }
         }
         sent_sdp = Some(body);

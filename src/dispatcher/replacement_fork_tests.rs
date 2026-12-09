@@ -1092,6 +1092,309 @@ async fn each_losing_targets_engine_call_is_deleted_and_the_winners_is_kept() {
     );
 }
 
+/// P33: `PeerReplaced` names the WebSocket streams that ran on the engine call
+/// the replacement deleted, so a controller neither waits on nor detaches them;
+/// a call with none reports an empty list.
+#[tokio::test(flavor = "multi_thread")]
+async fn peer_replaced_names_the_streams_the_deleted_anchor_carried() {
+    for split_attached in [false, true] {
+        let engine = NativeTestEngine::start().await;
+        let port = if split_attached { 47100 } else { 47150 };
+        let (ringing, old_anchor) = ring_two_anchored(port, &engine).await;
+        let desk = ringing.desk();
+        let sessions = ringing
+            .state()
+            .rtpengine_sessions
+            .clone()
+            .expect("a session store");
+        sessions.set_ws_split_attached(&ringing.call.a_call_id, split_attached);
+        ringing.events();
+
+        respond(
+            &ringing.call.dispatcher,
+            &ringing.call_id,
+            desk,
+            &ringing.to_desk,
+            answer(&ringing.to_desk, desk, "desk-tag"),
+        );
+        assert!(eventually(|| !engine.holds(&old_anchor)).await);
+        let events = ringing.events();
+        let replaced = events
+            .iter()
+            .find(|(name, _)| name == "PeerReplaced")
+            .map(|(_, payload)| payload)
+            .expect("PeerReplaced");
+        let expected: &[&str] = if split_attached { &["split"] } else { &[] };
+        assert_eq!(
+            replaced["streams_ended"],
+            serde_json::json!(expected),
+            "split attached: {split_attached}"
+        );
+    }
+}
+
+/// P33 / review: when the caller is the party replaced, the call's channel
+/// follows it to the target's Call-ID. A split end on the deleted old anchor,
+/// reported after the transfer, goes where the channel now is, not to the
+/// caller's retired Call-ID.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_split_end_on_the_old_anchor_follows_a_replaced_caller() {
+    let engine = NativeTestEngine::start().await;
+    let (ringing, old_anchor) = ring_two_anchored_replacing(47200, &engine, true).await;
+    let desk = ringing.desk();
+    let retired = ringing.call.a_call_id.clone();
+    let target = header(&ringing.to_desk, "Call-ID");
+    let sessions = ringing
+        .state()
+        .rtpengine_sessions
+        .clone()
+        .expect("a session store");
+    sessions.set_ws_split_attached(&retired, true);
+
+    respond(
+        &ringing.call.dispatcher,
+        &ringing.call_id,
+        desk,
+        &ringing.to_desk,
+        answer(&ringing.to_desk, desk, "desk-tag"),
+    );
+    assert!(eventually(|| !engine.holds(&old_anchor)).await);
+    assert_eq!(
+        ringing
+            .state()
+            .call_actors
+            .get_call(&ringing.call_id)
+            .map(|call| call.a_leg.dialog.call_id.clone()),
+        Some(target.clone()),
+        "positive control: the target took the A-leg slot"
+    );
+
+    channel_event_capture::watch(&target);
+    channel_event_capture::watch(&retired);
+    let _ = channel_event_capture::take(&retired);
+    publish_ws_split_ended(
+        ringing.state(),
+        &crate::rtpengine::events::WsSplitEnded {
+            call_id: old_anchor.clone(),
+            from_tag: "a-tag".to_string(),
+            stream_id: "split-old".to_string(),
+            reason: "call_deleted".to_string(),
+        },
+    );
+    let to_target = channel_event_capture::take(&target);
+    let to_retired = channel_event_capture::take(&retired);
+    assert!(to_retired.is_empty(), "{to_retired:?}");
+    assert_eq!(names(&to_target), ["WsSplitEnded"]);
+}
+
+/// The `channels` a `WsSplitStarted` on engine call `engine_call_id`, offered by
+/// the party tagged `from_tag`, names, as the call's channel `channel` gets it.
+fn split_channels_seen(
+    state: &DispatcherState,
+    channel: &str,
+    engine_call_id: &str,
+    from_tag: &str,
+) -> serde_json::Value {
+    channel_event_capture::watch(channel);
+    let _ = channel_event_capture::take(channel);
+    publish_ws_split_started(
+        state,
+        &crate::rtpengine::events::WsSplitStarted {
+            call_id: engine_call_id.to_string(),
+            from_tag: from_tag.to_string(),
+            stream_id: "split-new".to_string(),
+            ws_uri: "wss://bot.example.net/call".to_string(),
+            sample_rate: 16_000,
+        },
+    );
+    let seen = channel_event_capture::take(channel);
+    assert_eq!(names(&seen), ["WsSplitStarted"], "{seen:?}");
+    seen[0].1["channels"].clone()
+}
+
+fn channels(offerer: &str, answerer: &str) -> serde_json::Value {
+    serde_json::json!([
+        {"channel": 0, "party": "offerer", "sip_call_id": offerer},
+        {"channel": 1, "party": "answerer", "sip_call_id": answerer},
+    ])
+}
+
+/// P32: a split on an ordinary dialled call names the callee's dialog on
+/// channel 1, as `DialAnswered` named it, not `null`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_split_on_a_dialled_call_names_the_callee_on_channel_one() {
+    let engine = NativeTestEngine::start().await;
+    let (ringing, old_anchor) = ring_two_anchored(47300, &engine).await;
+    let callee = header(&ringing.call.to_b, "Call-ID");
+    assert_eq!(
+        split_channels_seen(
+            ringing.state(),
+            &ringing.call.a_call_id,
+            &old_anchor,
+            "a-tag"
+        ),
+        channels(&ringing.call.a_call_id, &callee)
+    );
+    assert_eq!(
+        split_channels_seen(
+            ringing.state(),
+            &ringing.call.a_call_id,
+            &old_anchor,
+            "b-tag"
+        ),
+        channels(&callee, &ringing.call.a_call_id),
+        "the callee offered"
+    );
+    // A tag that is neither party's names nobody on channel 1 rather than
+    // guessing which dialog it is.
+    let stranger = split_channels_seen(
+        ringing.state(),
+        &ringing.call.a_call_id,
+        &old_anchor,
+        "stranger-tag",
+    );
+    assert_eq!(stranger[1]["sip_call_id"], serde_json::Value::Null);
+
+    // An `adopt_peer` in flight puts the colleague's audio on a party's
+    // engine tag before it moves the dialogs: nobody is named meanwhile.
+    let claim = crate::b2bua::actor::PeerAdoptionClaim {
+        counterpart: "consultation-call".to_string(),
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(32),
+        role: crate::b2bua::actor::PeerAdoptionRole::Target,
+    };
+    let set_claim = |claim: Option<crate::b2bua::actor::PeerAdoptionClaim>| {
+        ringing
+            .state()
+            .call_actors
+            .get_call_mut(&ringing.call_id)
+            .expect("the call")
+            .peer_adoption = claim;
+    };
+    set_claim(Some(claim));
+    let adopting = split_channels_seen(
+        ringing.state(),
+        &ringing.call.a_call_id,
+        &old_anchor,
+        "a-tag",
+    );
+    assert_eq!(adopting[1]["sip_call_id"], serde_json::Value::Null);
+    set_claim(None);
+    assert_eq!(
+        split_channels_seen(
+            ringing.state(),
+            &ringing.call.a_call_id,
+            &old_anchor,
+            "a-tag"
+        ),
+        channels(&ringing.call.a_call_id, &callee),
+        "named again once the adoption is settled"
+    );
+}
+
+/// P32: after a transfer replaced the callee, a new split names the caller and
+/// the target that answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_split_after_the_callee_was_replaced_names_the_target() {
+    let engine = NativeTestEngine::start().await;
+    let (ringing, old_anchor) = ring_two_anchored(47350, &engine).await;
+    let desk = ringing.desk();
+    let target = header(&ringing.to_desk, "Call-ID");
+    respond(
+        &ringing.call.dispatcher,
+        &ringing.call_id,
+        desk,
+        &ringing.to_desk,
+        answer(&ringing.to_desk, desk, "desk-tag"),
+    );
+    assert!(eventually(|| !engine.holds(&old_anchor)).await);
+
+    assert_eq!(
+        split_channels_seen(ringing.state(), &ringing.call.a_call_id, &target, "a-tag"),
+        channels(&ringing.call.a_call_id, &target)
+    );
+}
+
+/// P32: after a transfer replaced the caller, the engine call is offered by the
+/// survivor (the callee's dialog). Channel 0 is that dialog and channel 1 the
+/// target, whichever of the two the engine names the offerer; the event goes
+/// to the call's channel, which followed the target.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_split_after_the_caller_was_replaced_names_each_party_by_its_tag() {
+    let engine = NativeTestEngine::start().await;
+    let (ringing, old_anchor) = ring_two_anchored_replacing(47400, &engine, true).await;
+    let desk = ringing.desk();
+    let survivor = header(&ringing.call.to_b, "Call-ID");
+    let target = header(&ringing.to_desk, "Call-ID");
+    respond(
+        &ringing.call.dispatcher,
+        &ringing.call_id,
+        desk,
+        &ringing.to_desk,
+        answer(&ringing.to_desk, desk, "desk-tag"),
+    );
+    assert!(eventually(|| !engine.holds(&old_anchor)).await);
+
+    assert_eq!(
+        split_channels_seen(ringing.state(), &target, &target, "b-tag"),
+        channels(&survivor, &target),
+        "the survivor offered"
+    );
+    assert_eq!(
+        split_channels_seen(ringing.state(), &target, &target, "desk-tag"),
+        channels(&target, &survivor),
+        "the target offered"
+    );
+}
+
+/// P32 / review: a transfer promotes its target before the media is
+/// re-anchored, and a failed re-anchor leaves the call's session describing
+/// the replaced pair. A split on that engine call carries the replaced
+/// callee's audio on channel 1, so the target is not named there: `null`,
+/// rather than the wrong party.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_split_on_media_the_actor_no_longer_describes_names_nobody_on_channel_one() {
+    let engine = NativeTestEngine::start().await;
+    let (ringing, old_anchor) = ring_two_anchored(47450, &engine).await;
+    let desk = ringing.desk();
+    respond(
+        &ringing.call.dispatcher,
+        &ringing.call_id,
+        desk,
+        &ringing.to_desk,
+        answer(&ringing.to_desk, desk, "desk-tag"),
+    );
+    assert!(eventually(|| !engine.holds(&old_anchor)).await);
+    // The session as a failed re-anchor leaves it: still the caller and the
+    // replaced callee, on the old engine call.
+    ringing
+        .state()
+        .rtpengine_sessions
+        .as_ref()
+        .expect("a session store")
+        .insert(crate::rtpengine::session::MediaSession {
+            call_id: ringing.call.a_call_id.clone(),
+            rtpengine_call_id: old_anchor.clone(),
+            from_tag: "a-tag".to_string(),
+            to_tag: Some("b-tag".to_string()),
+            profile: "rtp_passthrough".to_string(),
+            ws_uri: None,
+            ws_tee: None,
+            ws_bridge_attached: false,
+            ws_split_attached: false,
+            bridge_sides: None,
+            created_at: std::time::Instant::now(),
+        });
+
+    let seen = split_channels_seen(
+        ringing.state(),
+        &ringing.call.a_call_id,
+        &old_anchor,
+        "a-tag",
+    );
+    assert_eq!(seen[0]["sip_call_id"], ringing.call.a_call_id.as_str());
+    assert_eq!(seen[1]["sip_call_id"], serde_json::Value::Null, "{seen}");
+}
+
 /// The callee of a media-anchored call is replaced. The call is keyed on the
 /// caller's Call-ID before and after, and the new pair's media session is the
 /// one stored there, on the engine call of the target that answered: a later
@@ -1289,6 +1592,16 @@ async fn eventually(check: impl Fn() -> bool) -> bool {
 /// caller's Call-ID, as a script's `rtpengine.offer` / `answer` leave it.
 /// Returns the engine call-id of that anchor too.
 async fn ring_two_anchored(prefix: u32, engine: &NativeTestEngine) -> (Ringing, String) {
+    ring_two_anchored_replacing(prefix, engine, false).await
+}
+
+/// [`ring_two_anchored`], replacing the caller instead of the callee when
+/// `replace_a_leg` is set.
+async fn ring_two_anchored_replacing(
+    prefix: u32,
+    engine: &NativeTestEngine,
+    replace_a_leg: bool,
+) -> (Ringing, String) {
     let mut call = establish(prefix, "terminate");
     call.dispatcher.state.rtpengine_set = Some(engine.backend());
     call.dispatcher.state.rtpengine_profiles =
@@ -1318,6 +1631,7 @@ async fn ring_two_anchored(prefix: u32, engine: &NativeTestEngine) -> (Ringing, 
             &old_anchor,
             "rtp_passthrough",
             None,
+            Vec::new(),
         )
         .is_some());
         assert!(b2bua_transfer_rtpengine_answer(
@@ -1332,6 +1646,7 @@ async fn ring_two_anchored(prefix: u32, engine: &NativeTestEngine) -> (Ringing, 
                 half: crate::rtpengine::session::ProfileHalf::Answer,
             },
             None,
+            Vec::new(),
         )
         .is_some());
     });
@@ -1349,7 +1664,12 @@ async fn ring_two_anchored(prefix: u32, engine: &NativeTestEngine) -> (Ringing, 
         created_at: std::time::Instant::now(),
     });
     assert!(engine.holds(&old_anchor));
-    let ringing = ring_two_on(call, prefix, ReplacementOrigin::SiphonInitiated, false);
+    let ringing = ring_two_on(
+        call,
+        prefix,
+        ReplacementOrigin::SiphonInitiated,
+        replace_a_leg,
+    );
     (ringing, old_anchor)
 }
 

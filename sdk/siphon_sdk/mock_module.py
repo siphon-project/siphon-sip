@@ -95,6 +95,21 @@ def _proxy_next_hop(proxy: Optional[str], fallback_transport: Optional[str]) -> 
     return f"sip:{hostport};transport={transport}"
 
 
+def _check_contact_user(field: str, user: Optional[str]) -> Optional[str]:
+    """Validate a registrant ``contact_user`` as siphon does and return it trimmed.
+
+    An RFC 3261 user part (unreserved, ``%HH`` escapes and ``&=+$,;?/``), so a
+    number such as ``"+15550100100"`` passes and ``"a@b"`` does not. ``None``
+    or an empty string is no override. Raises ``ValueError`` otherwise.
+    """
+    if user is None or not user.strip():
+        return None
+    value = user.strip()
+    if re.fullmatch(r"(?:[A-Za-z0-9\-_.!~*'()&=+$,;?/]|%[0-9A-Fa-f]{2})+", value) is None:
+        raise ValueError(f"{field}: {value!r} is not a SIP user part (RFC 3261 25.1)")
+    return value
+
+
 def _check_outbound_proxy(field: str, proxy: Optional[str]) -> Optional[str]:
     """Validate an outbound ``proxy`` as siphon does and return it trimmed.
 
@@ -9968,7 +9983,8 @@ class MockRegistration:
             local_addr: Optional[str] = None,
             require_local_addr: bool = False,
             refresh_window: Optional[tuple[float, float]] = None,
-            proxy: Optional[str] = None) -> None:
+            proxy: Optional[str] = None,
+            contact_user: Optional[str] = None) -> None:
         """Add a new outbound registration (re-adding an AoR replaces it).
 
         Args:
@@ -10073,6 +10089,12 @@ class MockRegistration:
                 be a domain with no DNS record. The URI's transport wins over
                 `transport`; with none in the URI, `transport` applies. None
                 or ``""``: requests go to `registrar`.
+            contact_user: User part of the Contact siphon generates, in place
+                of `user` (e.g. the trunk's number, ``"+15550100100"``), for a
+                provider that routes inbound calls by the Contact user. The
+                address, transport and node token stay generated. Must be an
+                RFC 3261 user part (no ``@``); None or ``""``: `user`. Ignored
+                when `contact` is given (`contact` is used as is).
 
         Raises:
             ValueError: when `ipsec_offer` is empty, names an unknown alg or
@@ -10171,6 +10193,7 @@ class MockRegistration:
         address = None if local_addr is None else self._parse_ip(local_addr, "local_addr")
         window = None if refresh_window is None else self._check_refresh_window(refresh_window)
         proxy = _check_outbound_proxy("registration.add(proxy=)", proxy)
+        contact_user = _check_contact_user("registration.add(contact_user=)", contact_user)
         normalized_transport = (transport or "udp").lower()
         if address is not None and normalized_transport not in ("udp", "tcp"):
             raise ValueError(self._transport_error(aor, normalized_transport))
@@ -10209,6 +10232,7 @@ class MockRegistration:
             "require_local_addr": requires_address,
             "refresh_window": window,
             "proxy": proxy,
+            "contact_user": contact_user,
             "state": "awaiting_address" if awaiting else "registered",
             "expires_in": 0 if awaiting else (interval or 3600),
             "failure_count": 0,
@@ -14423,6 +14447,9 @@ class MockSbi:
         self._bsf_error: bool = False
         #: when True, delete_session fails (returns False, keeps the session).
         self._delete_failure: bool = False
+        #: every ``pcscf_restoration`` call, as a dict of its arguments.
+        self.pcscf_restorations: list[dict] = []
+        self._pcscf_restoration_outcome: Union[str, type, BaseException] = "requested"
         #: stands in for ``sbi.notif_uri`` in siphon.yaml: the callback base a
         #: create sends when the script passes no ``notif_uri``.
         self._notif_uri: Optional[str] = None
@@ -14630,6 +14657,43 @@ class MockSbi:
             }
 
         return _create()
+
+    def set_pcscf_restoration_outcome(self, outcome: Union[str, type, BaseException]) -> None:
+        """Test helper: what ``pcscf_restoration`` answers next and after:
+        ``"requested"`` (the default), ``"no_session"``, or an exception (class
+        or instance) to raise, as siphon raises ``RuntimeError`` for any other
+        answer of the PCF."""
+        self._pcscf_restoration_outcome = outcome
+
+    async def pcscf_restoration(self, ue_ipv4: Optional[str] = None,
+                                ue_ipv6: Optional[str] = None,
+                                dnn: Optional[str] = None,
+                                supi: Optional[str] = None,
+                                ip_domain: Optional[str] = None,
+                                pcf_uri: Optional[str] = None) -> str:
+        """Ask the PCF to restore the PDU session of a UE this P-CSCF can no
+        longer reach (TS 29.514 clause 4.2.2.27, P-CSCF restoration): the PCF
+        has the SMF release it with "reactivation requested", and the UE
+        re-establishes it and registers again.
+
+        Exactly one of ``ue_ipv4`` / ``ue_ipv6`` (``ValueError`` otherwise).
+        Returns ``"requested"`` (204) or ``"no_session"`` (500
+        ``PDU_SESSION_NOT_AVAILABLE``); raises ``RuntimeError`` on any other
+        answer or a transport failure.
+
+        In the mock every call is recorded in ``pcscf_restorations`` as a dict
+        of its arguments; ``set_pcscf_restoration_outcome`` sets the answer.
+        """
+        if (ue_ipv4 is None) == (ue_ipv6 is None):
+            raise ValueError("sbi.pcscf_restoration: exactly one of ue_ipv4 and ue_ipv6 is required")
+        self.pcscf_restorations.append({
+            "ue_ipv4": ue_ipv4, "ue_ipv6": ue_ipv6, "dnn": dnn, "supi": supi,
+            "ip_domain": ip_domain, "pcf_uri": pcf_uri,
+        })
+        outcome = self._pcscf_restoration_outcome
+        if isinstance(outcome, BaseException) or (isinstance(outcome, type) and issubclass(outcome, BaseException)):
+            raise outcome
+        return outcome
 
     async def delete_session(self, session_id: str) -> bool:
         """Delete an N5 app session.
@@ -15390,6 +15454,40 @@ class MockIpsec:
     """Mock :class:`Ipsec` namespace."""
 
     Transform = _TransformEnum
+
+    @staticmethod
+    def on_restored_binding_dropped(fn: Callable) -> Callable:
+        """Register a handler for the bindings a restart dropped.
+
+        siphon calls it once per binding that was restored from the backend but
+        dropped at startup because its IPsec security associations did not
+        survive the restart, as ``handler(aor, contact, owned_elsewhere)``:
+        ``contact`` is the ``Contact`` as restored (``contact.received`` is the
+        UE address it registered from) and ``owned_elsewhere`` is True when
+        another instance accepted that REGISTER. Called once the script is
+        loaded. A P-CSCF starts P-CSCF restoration for each
+        (``sbi.pcscf_restoration``, TS 23.380 clause 5). Keep it short and hand
+        the work to a task::
+
+            @ipsec.on_restored_binding_dropped
+            def dropped(aor, contact, owned_elsewhere):
+                if not owned_elsewhere:
+                    queue.put_nowait(contact.received)
+
+        In the mock, fire it with ``drop_restored_binding``.
+        """
+        is_async = asyncio.iscoroutinefunction(fn)
+        _registry.register("ipsec.on_restored_binding_dropped", None, fn, is_async)
+        return fn
+
+    def drop_restored_binding(self, aor: str, contact: Any, owned_elsewhere: bool = False) -> None:
+        """Test helper: act as a restart that dropped ``contact`` of ``aor``,
+        calling every ``@ipsec.on_restored_binding_dropped`` handler."""
+        for _, fn, is_async, _meta in _registry.handlers.get("ipsec.on_restored_binding_dropped", []):
+            if is_async:
+                _run_async(fn(aor, contact, owned_elsewhere))
+            else:
+                fn(aor, contact, owned_elsewhere)
 
     def __init__(self) -> None:
         #: First configured protected client port (``ipsec.pcscf_port_c``).

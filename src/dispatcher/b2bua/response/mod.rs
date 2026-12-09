@@ -55,6 +55,9 @@ pub struct BLegResponseSnapshot {
     /// On a re-INVITE / UPDATE tracking leg, the SDP offer siphon sent the
     /// responder (`Leg::offered_sdp`), committed to its dialog on a 2xx.
     pub b_leg_offered_sdp: Option<Vec<u8>>,
+    /// On the tracking leg of an in-dialog request siphon originated, what it
+    /// takes to send it again with credentials (`Leg::originated_retry`).
+    pub b_leg_originated_retry: Option<crate::b2bua::actor::OriginatedRetry>,
     /// On a re-INVITE / UPDATE tracking leg, the session interval the request's
     /// `Session-Expires` asked for (`Leg::request_session_expires`).
     pub b_leg_request_session_expires: Option<u32>,
@@ -128,6 +131,7 @@ pub fn b_leg_response_snapshot(
         b_leg_stored_invite: stored_invite,
         b_leg_local_cseq: local_cseq,
         b_leg_offered_sdp: matching_b.and_then(|b| b.offered_sdp.clone()),
+        b_leg_originated_retry: matching_b.and_then(|b| b.originated_retry.as_deref().cloned()),
         b_leg_request_session_expires: matching_b.and_then(|b| b.request_session_expires),
         b_leg_session_refresh_request: matching_b.and_then(|b| b.session_refresh_request.clone()),
         b_leg_request_source: matching_b.and_then(|b| b.request_source.clone()),

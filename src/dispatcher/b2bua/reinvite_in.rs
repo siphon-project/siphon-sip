@@ -622,16 +622,28 @@ pub fn handle_b2bua_reinvite(
             }
         }
 
+        // A hold relayed to a party that is holding the call itself is offered
+        // `inactive` (RFC 3264 §8.4).
+        if let Some(inactive) = state
+            .call_actors
+            .leg_last_sdp(&call_id, !from_a_leg)
+            .and_then(|party| {
+                crate::media::direction::hold_offer_toward_a_holding_party(&forwarded.body, &party)
+            })
+        {
+            forwarded.body = inactive;
+        }
+
         // Own the o= identity toward the leg this re-INVITE is sent to (RFC 3264
         // §8): stable per-leg session-id + monotonic version, applied AFTER any
         // rtpengine rewrite so siphon's o= is final on the wire (address left as
         // rtpengine/sanitize set it — §8 keys on the session-id, not the address).
         if !forwarded.body.is_empty() {
-            if let Some((sess_id, version)) = state
+            if let Some(origin) = state
                 .call_actors
-                .reserve_leg_sdp_version(&call_id, !from_a_leg)
+                .reserve_leg_sdp_origin(&call_id, !from_a_leg)
             {
-                stamp_sdp_origin(&mut forwarded.body, &state.sdp_name, sess_id, version, None);
+                stamp_sdp_origin(&mut forwarded.body, &state.sdp_name, &origin, None);
             }
         }
 
@@ -1021,10 +1033,14 @@ fn one_legged_engine_answer(
 
     match answer_sdp {
         Ok(sdp) => {
-            // The answer is the session description now in force on the leg.
-            record_sdp_sent_to_leg(state, call_id, true, "application/sdp", sdp.as_bytes());
+            // The answer is the session description now in force on the leg, under
+            // the dialog's own `o=` at its next version (RFC 3264 §8): the engine
+            // numbers its answers on its own, and the caller has seen SDP from
+            // siphon in between.
+            let mut answer = sdp.into_bytes();
+            continue_sdp_origin_toward_leg(state, call_id, true, "application/sdp", &mut answer);
             debug!(call_id = %call_id, what, "B2BUA: answered a one-legged re-offer from the media engine");
-            Some(sdp.into_bytes())
+            Some(answer)
         }
         Err(error) => {
             error!(
@@ -1131,6 +1147,27 @@ pub(super) fn build_one_legged_ok(
         }
     }
     response
+}
+
+/// Stamp `flags` with the formats the party on the caller's slot
+/// (`on_a_leg`) or the callee's of the call whose caller's dialog is
+/// `a_leg_sip_call_id` has agreed in its own dialog, for a command whose
+/// result goes to that party (RFC 3264 §8.3.2). A party that is not there, or
+/// has agreed nothing, stamps nothing.
+pub(crate) fn stamp_agreed_formats_of_leg(
+    state: &DispatcherState,
+    a_leg_sip_call_id: &str,
+    on_a_leg: bool,
+    flags: &mut crate::rtpengine::NgFlags,
+) {
+    let Some(leg) = state
+        .call_actors
+        .find_by_sip_call_id(a_leg_sip_call_id)
+        .and_then(|internal_call_id| state.call_actors.clone_leg(&internal_call_id, on_a_leg))
+    else {
+        return;
+    };
+    flags.stamp_receiver_formats(leg.agreed_formats(), &leg.dialog.call_id);
 }
 
 /// What the media engine made of an offer one party of an anchored call re-offers.
@@ -1241,6 +1278,9 @@ fn reoffer_through_engine(
         .party_ingress(from_a_leg)
         .stamp_ingress(&mut offer_flags, profiles, received_from);
     offer_flags.stamp_sip_call_id(offerer_sip_call_id);
+    // The result is relayed to the other party, which keeps the numbers it has
+    // agreed in its own dialog (RFC 3264 §8.3.2).
+    stamp_agreed_formats_of_leg(state, a_leg_call_id, !from_a_leg, &mut offer_flags);
     let reoffered = if in_place {
         crate::script::blocking::block_on_released(rtpengine_set.reoffer_in_place(
             session.rtpengine_id(),
