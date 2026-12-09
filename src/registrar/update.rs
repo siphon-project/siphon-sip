@@ -417,9 +417,6 @@ impl Registrar {
                     // identity, P-Associated-URI list and the implicit-set
                     // aliases, the same teardown `remove_all` performs.
                     self.drop_aor_state(aor);
-                    if let Some(metrics) = crate::metrics::try_metrics() {
-                        metrics.registrations_active.dec();
-                    }
                 }
                 self.announce(hold, |exchange| RegistrationEvent::Deregistered {
                     aor: aor.to_string(),
@@ -458,9 +455,6 @@ impl Registrar {
                         exchange,
                     });
                 } else {
-                    if let Some(metrics) = crate::metrics::try_metrics() {
-                        metrics.registrations_active.inc();
-                    }
                     self.announce(hold, |exchange| RegistrationEvent::Registered {
                         aor: aor.to_string(),
                         exchange,

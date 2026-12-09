@@ -46,35 +46,25 @@ use tokio::net::TcpListener;
 
 use super::MediaBackend;
 
+mod answer_local;
 mod data_channel;
 mod offer_local;
 mod recorded;
+mod renumber;
 mod result;
 mod siprec;
 mod split;
+pub(crate) use answer_local::NATIVE_ENGINE_ANSWER;
 pub(crate) use data_channel::OPENED_STREAM_ID;
 use offer_local::OfferLocalModel;
 pub(crate) use offer_local::{
     NATIVE_ENGINE_ANSWER_REFUSALS, NATIVE_ENGINE_LOCAL_OFFER, NATIVE_ENGINE_OFFER_LOCAL,
 };
 use recorded::Recorded;
+use renumber::native_engine_sdp;
 use result::accepted_result;
 use split::SplitModel;
 pub(crate) use split::NATIVE_ENGINE_WS_SPLIT;
-
-/// The SDP answer the engine returns for every `answer_local`: its own address,
-/// so a test can tell the engine's answer from any SDP a peer sent.
-pub(crate) const NATIVE_ENGINE_ANSWER: &str = concat!(
-    "v=0\r\n",
-    "o=- 7 7 IN IP4 203.0.113.60\r\n",
-    "s=-\r\n",
-    "c=IN IP4 203.0.113.60\r\n",
-    "t=0 0\r\n",
-    "m=audio 51000 RTP/AVP 0 101\r\n",
-    "a=rtpmap:0 PCMU/8000\r\n",
-    "a=rtpmap:101 telephone-event/8000\r\n",
-    "a=sendrecv\r\n",
-);
 
 /// The SDP the engine returns for every `offer` and `reoffer`: the relay side
 /// it presents to the leg the offer is for, on an address of its own.
@@ -89,32 +79,6 @@ pub(crate) const NATIVE_ENGINE_OFFER: &str = concat!(
     "a=rtpmap:101 telephone-event/8000\r\n",
     "a=sendrecv\r\n",
 );
-
-/// `base` as the engine shapes it for a command: on the profile's `transport`
-/// (with an RFC 4568 SDES key when it is a secure one), and carrying the
-/// direction the SDP it was given (`input`) states, the way an engine relays a
-/// party's `sendonly` hold to the other party and the other's `recvonly` back.
-fn native_engine_sdp(base: &str, port: &str, transport: Option<&str>, input: &str) -> String {
-    let mut sdp = base.to_string();
-    if let Some(transport) = transport {
-        sdp = sdp.replace(
-            &format!("m=audio {port} RTP/AVP 0 101"),
-            &format!("m=audio {port} {transport} 0 101"),
-        );
-    }
-    if let Some(direction) = ["sendonly", "recvonly", "inactive"]
-        .into_iter()
-        .find(|direction| input.contains(&format!("a={direction}")))
-    {
-        sdp = sdp.replace("a=sendrecv", &format!("a={direction}"));
-    }
-    if transport.is_some_and(|transport| transport.contains("SAVP")) {
-        sdp.push_str(
-            "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz\r\n",
-        );
-    }
-    sdp
-}
 
 /// The SDP the engine returns for every `offer_far`: the offer for the far
 /// leg it binds behind a call it answered itself, on a port of its own, so a
@@ -185,6 +149,9 @@ pub(crate) struct NativeCommand {
     /// The whole profile a command carried, for a test asserting on a
     /// processing setting (`echo_cancellation`, the VAD knobs).
     pub(crate) profile: Option<siphon_rtp_proto::ProfileFlags>,
+    /// The formats the receiving party had agreed, by its own numbers, on an
+    /// `offer`, `answer` or `reoffer` (empty when the command named none).
+    pub(crate) receiver_formats: Vec<siphon_rtp_proto::AgreedFormat>,
     /// The delivery an `attach_x3` asked for, or the one a `detach_x3` named
     /// with all three selectors. `None` on a detach of the whole call.
     pub(crate) x3_delivery: Option<crate::rtpengine::events::X3Delivery>,
@@ -1073,13 +1040,14 @@ impl NativeTestEngine {
                                 from_tag,
                                 profile,
                                 sdp,
+                                ..
                             } => (
                                 Some(Recorded {
                                     profile: Some(profile.clone()),
                                     detail: Some(sdp.clone()),
                                     ..Recorded::new("answer_local", call_id, from_tag)
                                 }),
-                                Some(NATIVE_ENGINE_ANSWER.to_string()),
+                                Some(answer_local::native_engine_answer_to(sdp)),
                                 true,
                                 false,
                             ),
@@ -1100,6 +1068,7 @@ impl NativeTestEngine {
                                 profile,
                                 sdp,
                                 association,
+                                ..
                             } => (
                                 Some(Recorded {
                                     profile: Some(profile.clone()),
@@ -1109,7 +1078,7 @@ impl NativeTestEngine {
                                 Some(native_engine_sdp(
                                     NATIVE_ENGINE_OFFER,
                                     "52000",
-                                    profile.transport_protocol.as_deref(),
+                                    profile,
                                     sdp,
                                 )),
                                 true,
@@ -1122,6 +1091,7 @@ impl NativeTestEngine {
                                 profile,
                                 sdp,
                                 association,
+                                ..
                             } => (
                                 Some(Recorded {
                                     profile: Some(profile.clone()),
@@ -1132,7 +1102,7 @@ impl NativeTestEngine {
                                 Some(native_engine_sdp(
                                     NATIVE_ENGINE_ANSWER,
                                     "51000",
-                                    profile.transport_protocol.as_deref(),
+                                    profile,
                                     sdp,
                                 )),
                                 false,
@@ -1143,6 +1113,7 @@ impl NativeTestEngine {
                                 from_tag,
                                 profile,
                                 sdp,
+                                ..
                             } => (
                                 Some(Recorded {
                                     profile: Some(profile.clone()),
@@ -1151,7 +1122,7 @@ impl NativeTestEngine {
                                 Some(native_engine_sdp(
                                     NATIVE_ENGINE_OFFER,
                                     "52000",
-                                    profile.transport_protocol.as_deref(),
+                                    profile,
                                     sdp,
                                 )),
                                 false,

@@ -39,6 +39,11 @@ impl Recorded {
             sources: self.sources,
             channels: self.channels,
             scope,
+            receiver_formats: self
+                .profile
+                .as_ref()
+                .map(|profile| profile.receiver_formats.clone())
+                .unwrap_or_default(),
             profile: self.profile,
             x3_delivery: self.x3_delivery,
             sample_rate: self.sample_rate,

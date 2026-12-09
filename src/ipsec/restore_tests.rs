@@ -221,6 +221,51 @@ async fn a_protected_binding_restored_without_its_sas_is_dropped() {
     assert_eq!(manager.orphaned_flow_count(), 2);
 }
 
+/// What the drop took out of service is handed over once, for the script's
+/// `@ipsec.on_restored_binding_dropped` (a P-CSCF starts P-CSCF restoration
+/// for each): the AoR, the binding as restored, and whose row it was.
+#[tokio::test]
+async fn the_bindings_dropped_at_startup_are_handed_over_once() {
+    crate::metrics::init().expect("the metrics registry builds");
+    let ue_addr = ue(11);
+    let store = previous_process_backend(ue_addr, PORT_PS).await;
+    let (registrar, _writes) = restored(&store).await;
+    let manager = manager();
+
+    assert_eq!(
+        manager.drop_restored_bindings_without_sa(&registrar, &[PORT_PC], PORT_PS),
+        1
+    );
+
+    let dropped = manager.take_dropped_at_startup();
+    assert_eq!(dropped.len(), 1);
+    assert_eq!(dropped[0].aor, IMPU);
+    assert_eq!(
+        dropped[0].contact.source_addr.map(|source| source.ip()),
+        Some(ue_addr)
+    );
+    assert_eq!(&*dropped[0].contact.call_id, "call-1");
+    assert!(!dropped[0].owned_elsewhere);
+    assert!(
+        manager.take_dropped_at_startup().is_empty(),
+        "handed over once"
+    );
+}
+
+/// A binding that is kept is not handed over.
+#[tokio::test]
+async fn a_kept_binding_is_not_handed_over() {
+    let store = previous_process_backend(ue(13), 5060).await;
+    let (registrar, _writes) = restored(&store).await;
+    let manager = manager();
+
+    assert_eq!(
+        manager.drop_restored_bindings_without_sa(&registrar, &[PORT_PC], PORT_PS),
+        0
+    );
+    assert!(manager.take_dropped_at_startup().is_empty());
+}
+
 /// A protected binding whose SA pair the manager does hold is restored as
 /// before.
 #[tokio::test]

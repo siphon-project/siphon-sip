@@ -11,6 +11,7 @@ mod python_thread;
 pub(crate) mod shutdown_sequence;
 use shutdown_sequence::run_shutdown_sequence;
 mod event_clock;
+mod prometheus;
 mod registrar_backend;
 mod restored_stream_eviction;
 mod sbi_callbacks;
@@ -2238,38 +2239,12 @@ impl SiphonServer {
         };
 
         // --- Prometheus metrics endpoint ---
-        if let Some(ref metrics_config) = config.metrics {
-            if let Some(ref prom_config) = metrics_config.prometheus {
-                let listen_addr: std::net::SocketAddr =
-                    prom_config.listen.parse().unwrap_or_else(|error| {
-                        eprintln!(
-                            "Invalid metrics listen address '{}': {error}",
-                            prom_config.listen
-                        );
-                        std::process::exit(1);
-                    });
-                let path = prom_config.path.clone();
-                let cors = prom_config.cors.clone();
-                tokio::spawn(async move {
-                    use axum::{routing::get, Router};
-                    let mut app = Router::new()
-                        .route(&path, get(|| async { crate::metrics::encode_metrics() }));
-                    if let Some(layer) = cors.as_ref().and_then(crate::cors::build_cors_layer) {
-                        app = app.layer(layer);
-                    }
-                    info!(addr = %listen_addr, path = %path, "Prometheus metrics endpoint started");
-                    match tokio::net::TcpListener::bind(listen_addr).await {
-                        Ok(listener) => {
-                            if let Err(error) = axum::serve(listener, app).await {
-                                error!("metrics HTTP server failed: {error}");
-                            }
-                        }
-                        Err(error) => {
-                            error!(addr = %listen_addr, "failed to bind metrics listener: {error}");
-                        }
-                    }
-                });
-            }
+        if let Some(prom_config) = config
+            .metrics
+            .as_ref()
+            .and_then(|metrics| metrics.prometheus.as_ref())
+        {
+            prometheus::spawn(prom_config);
         }
 
         // Every listener and what it advertises, shared by the dispatcher and

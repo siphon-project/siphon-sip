@@ -23,6 +23,17 @@ pub fn forward_update_response(
         .and_then(|t| t.strip_prefix("update:"));
 
     if let Some(direction) = update_direction {
+        // A challenge to an UPDATE siphon originated is answered.
+        if retry_if_originated(
+            call_id,
+            &snapshot.branch,
+            message,
+            status_code,
+            snapshot,
+            state,
+        ) {
+            return true;
+        }
         let is_a2b = direction == "a2b";
         // As for a re-INVITE: the offer `@b2bua.on_reoffer_answered` is shown.
         let reoffer = take_reoffer_for_final(call_id, &snapshot.branch, status_code, state);
@@ -243,16 +254,12 @@ pub fn forward_update_response(
         // (RFC 3264 §8), after any rtpengine rewrite. Offerer = A-leg when is_a2b.
         if (200..300).contains(&status_code) && !message.body.is_empty() {
             let identity = if is_a2b {
-                state.call_actors.reserve_leg_sdp_version(call_id, true)
+                state.call_actors.reserve_leg_sdp_origin(call_id, true)
             } else {
-                update_bridged_callee(state, call_id, |leg| {
-                    let identity = (leg.dialog.sdp_session_id, leg.dialog.sdp_version);
-                    leg.dialog.sdp_version += 1;
-                    identity
-                })
+                update_bridged_callee(state, call_id, |leg| leg.dialog.reserve_sdp_origin())
             };
-            if let Some((sess_id, version)) = identity {
-                stamp_sdp_origin(&mut message.body, &state.sdp_name, sess_id, version, None);
+            if let Some(origin) = identity {
+                stamp_sdp_origin(&mut message.body, &state.sdp_name, &origin, None);
                 message
                     .headers
                     .set("Content-Length", message.body.len().to_string());

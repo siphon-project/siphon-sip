@@ -449,13 +449,18 @@ pub fn send_uas_response(
             &mut response.headers,
             state,
         );
-        adopt_sdp_sent_to_leg(
+        let content_type = message_content_type(&response).to_string();
+        if continue_sdp_origin_toward_leg(
             state,
             internal_call_id,
             true,
-            message_content_type(&response),
-            &response.body,
-        );
+            &content_type,
+            &mut response.body,
+        ) {
+            response
+                .headers
+                .set("Content-Length", response.body.len().to_string());
+        }
         // A locally-generated 2xx needs the same retransmission cover as a
         // relayed one: the B2BUA intercepts the A-leg INVITE before a server
         // transaction exists, so nothing under this recovers a lost 200 and the

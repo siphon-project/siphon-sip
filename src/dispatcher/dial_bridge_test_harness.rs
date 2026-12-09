@@ -72,6 +72,12 @@ pub(super) struct Caller {
 /// The caller's INVITE from `address`, carrying an offer and a presented
 /// identity.
 pub(super) fn caller_invite(call_id: &str, address: &str) -> SipMessage {
+    caller_invite_with_event(call_id, address, 101)
+}
+
+/// [`caller_invite`] whose offer carries `telephone-event` on `event` rather
+/// than 101.
+pub(super) fn caller_invite_with_event(call_id: &str, address: &str, event: u8) -> SipMessage {
     let host = address.split(':').next().unwrap_or(address);
     let sdp = format!(
         concat!(
@@ -80,11 +86,12 @@ pub(super) fn caller_invite(call_id: &str, address: &str) -> SipMessage {
             "s=-\r\n",
             "c=IN IP4 {host}\r\n",
             "t=0 0\r\n",
-            "m=audio 40000 RTP/AVP 0 101\r\n",
+            "m=audio 40000 RTP/AVP 0 {event}\r\n",
             "a=rtpmap:0 PCMU/8000\r\n",
-            "a=rtpmap:101 telephone-event/8000\r\n",
+            "a=rtpmap:{event} telephone-event/8000\r\n",
         ),
         host = host,
+        event = event,
     );
     let raw = format!(
         concat!(
@@ -122,8 +129,20 @@ pub(super) fn answered_caller_from(
     address: &str,
     profile: &str,
 ) -> Caller {
+    answered_caller_on_event(dispatcher, call_id, address, profile, 101)
+}
+
+/// [`answered_caller_from`] whose offer, and so the engine's answer, carries
+/// `telephone-event` on `event`.
+pub(super) fn answered_caller_on_event(
+    dispatcher: &TestDispatcher,
+    call_id: &str,
+    address: &str,
+    profile: &str,
+    event: u8,
+) -> Caller {
     let state = &dispatcher.state;
-    let invite = caller_invite(call_id, address);
+    let invite = caller_invite_with_event(call_id, address, event);
     let mut leg = Leg::new_a_leg(
         call_id.to_string(),
         "caller-tag".to_string(),

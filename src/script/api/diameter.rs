@@ -657,6 +657,9 @@ fn build_sms_data(
     originating_ioi: Option<&str>,
     terminating_ioi: Option<&str>,
     user_session_id: Option<&str>,
+    message_id: Option<&str>,
+    message_size: Option<u32>,
+    delivery_report_requested: Option<bool>,
 ) -> PyResult<Option<SmsChargingData>> {
     // Trigger condition: at least one SMS-specific kwarg.  Shared
     // kwargs (IOIs, user-session-id) do not count — they're propagated
@@ -680,7 +683,10 @@ fn build_sms_data(
         || application_port_identifier.is_some()
         || external_identifier.is_some()
         || sm_device_trigger_indicator.is_some()
-        || mtc_iwf_address.is_some();
+        || mtc_iwf_address.is_some()
+        || message_id.is_some()
+        || message_size.is_some()
+        || delivery_report_requested.is_some();
     if !sms_specific_set {
         return Ok(None);
     }
@@ -718,6 +724,9 @@ fn build_sms_data(
         originating_ioi: originating_ioi.map(str::to_owned),
         terminating_ioi: terminating_ioi.map(str::to_owned),
         user_session_id: user_session_id.map(str::to_owned),
+        message_id: message_id.map(str::to_owned),
+        message_size,
+        delivery_report_requested,
     }))
 }
 
@@ -2919,6 +2928,7 @@ impl PyDiameter {
         sm_protocol_id=None, sm_status=None,
         application_port_identifier=None, external_identifier=None,
         sm_device_trigger_indicator=None, mtc_iwf_address=None,
+        message_id=None, message_size=None, delivery_report_requested=None,
         user_name=None, subscription_id=None, subscription_id_type=None,
         cause_code=None,
         service_context_id=None, peer=None,
@@ -2961,6 +2971,9 @@ impl PyDiameter {
         external_identifier: Option<&str>,
         sm_device_trigger_indicator: Option<u32>,
         mtc_iwf_address: Option<&str>,
+        message_id: Option<&str>,
+        message_size: Option<u32>,
+        delivery_report_requested: Option<bool>,
         user_name: Option<&str>,
         subscription_id: Option<StringOrList>,
         subscription_id_type: Option<StringOrList>,
@@ -3017,6 +3030,9 @@ impl PyDiameter {
             originating_ioi,
             terminating_ioi,
             user_session_id,
+            message_id,
+            message_size,
+            delivery_report_requested,
         )?;
 
         // The charging data is owned, so it moves into the future; only
@@ -3074,6 +3090,7 @@ impl PyDiameter {
         sm_protocol_id=None, sm_status=None,
         application_port_identifier=None, external_identifier=None,
         sm_device_trigger_indicator=None, mtc_iwf_address=None,
+        message_id=None, message_size=None, delivery_report_requested=None,
         user_name=None, subscription_id=None, subscription_id_type=None,
         cause_code=None,
         service_context_id=None, peer=None,
@@ -3118,6 +3135,9 @@ impl PyDiameter {
         external_identifier: Option<&str>,
         sm_device_trigger_indicator: Option<u32>,
         mtc_iwf_address: Option<&str>,
+        message_id: Option<&str>,
+        message_size: Option<u32>,
+        delivery_report_requested: Option<bool>,
         user_name: Option<&str>,
         subscription_id: Option<StringOrList>,
         subscription_id_type: Option<StringOrList>,
@@ -3174,6 +3194,9 @@ impl PyDiameter {
             originating_ioi,
             terminating_ioi,
             user_session_id,
+            message_id,
+            message_size,
+            delivery_report_requested,
         )?;
 
         let subscription_ids = build_subscribers(subscription_id, subscription_id_type)?;
@@ -3237,6 +3260,7 @@ impl PyDiameter {
         sm_protocol_id=None, sm_status=None,
         application_port_identifier=None, external_identifier=None,
         sm_device_trigger_indicator=None, mtc_iwf_address=None,
+        message_id=None, message_size=None, delivery_report_requested=None,
         user_name=None, subscription_id=None, subscription_id_type=None,
         cause_code=None,
         service_context_id=None, peer=None,
@@ -3282,6 +3306,9 @@ impl PyDiameter {
         external_identifier: Option<&str>,
         sm_device_trigger_indicator: Option<u32>,
         mtc_iwf_address: Option<&str>,
+        message_id: Option<&str>,
+        message_size: Option<u32>,
+        delivery_report_requested: Option<bool>,
         user_name: Option<&str>,
         subscription_id: Option<StringOrList>,
         subscription_id_type: Option<StringOrList>,
@@ -3338,6 +3365,9 @@ impl PyDiameter {
             originating_ioi,
             terminating_ioi,
             user_session_id,
+            message_id,
+            message_size,
+            delivery_report_requested,
         )?;
 
         let subscription_ids = build_subscribers(subscription_id, subscription_id_type)?;
@@ -3397,6 +3427,7 @@ impl PyDiameter {
         sm_protocol_id=None, sm_status=None,
         application_port_identifier=None, external_identifier=None,
         sm_device_trigger_indicator=None, mtc_iwf_address=None,
+        message_id=None, message_size=None, delivery_report_requested=None,
         user_name=None, subscription_id=None, subscription_id_type=None,
         cause_code=None,
         service_context_id=None, peer=None,
@@ -3439,6 +3470,9 @@ impl PyDiameter {
         external_identifier: Option<&str>,
         sm_device_trigger_indicator: Option<u32>,
         mtc_iwf_address: Option<&str>,
+        message_id: Option<&str>,
+        message_size: Option<u32>,
+        delivery_report_requested: Option<bool>,
         user_name: Option<&str>,
         subscription_id: Option<StringOrList>,
         subscription_id_type: Option<StringOrList>,
@@ -3495,6 +3529,9 @@ impl PyDiameter {
             originating_ioi,
             terminating_ioi,
             user_session_id,
+            message_id,
+            message_size,
+            delivery_report_requested,
         )?;
 
         let subscription_ids = build_subscribers(subscription_id, subscription_id_type)?;
@@ -3940,6 +3977,9 @@ impl PyDiameter {
             None,
             None,
             user_session_id,
+            None,
+            None,
+            None,
         )?;
         let service_context_id = service_context_id
             .unwrap_or(SERVICE_CONTEXT_ID_IMS)

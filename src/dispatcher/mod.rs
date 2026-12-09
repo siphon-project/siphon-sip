@@ -91,6 +91,9 @@ mod request;
 mod request_script;
 mod response;
 mod response_builder;
+mod restored_binding_drops;
+#[cfg(test)]
+mod restored_binding_drops_tests;
 mod rtpengine_events;
 mod sanitize;
 mod send;
@@ -263,6 +266,8 @@ mod held_bye_tests;
 #[cfg(test)]
 mod hunt_path_tests;
 #[cfg(test)]
+mod in_dialog_auth_tests;
+#[cfg(test)]
 mod inbound_drop_tests;
 #[cfg(test)]
 mod inflight_invite_tests;
@@ -316,6 +321,8 @@ mod originate_auth_tests;
 mod originate_group_tests;
 #[cfg(test)]
 mod originate_media_source_tests;
+#[cfg(test)]
+mod originate_only_in_dialog_tests;
 #[cfg(test)]
 mod originate_progress_tests;
 #[cfg(test)]
@@ -379,6 +386,10 @@ mod proxy_timer_c_tests;
 #[cfg(test)]
 mod public_api_surface;
 #[cfg(test)]
+mod receiver_formats_bridge_tests;
+#[cfg(test)]
+mod receiver_formats_site_tests;
+#[cfg(test)]
 mod recording_finished_event_tests;
 #[cfg(test)]
 mod refer_answer_tests;
@@ -430,6 +441,8 @@ mod script_info_tests;
 mod script_refer_tests;
 #[cfg(test)]
 mod script_reoffer_body_tests;
+#[cfg(test)]
+mod sdp_origin_continuity_tests;
 #[cfg(test)]
 mod sdp_strip_tests;
 #[cfg(test)]
@@ -995,6 +1008,7 @@ pub async fn run(
     spawn_dialog_state_sweep(&state);
 
     spawn_registrar_events(&state, registrar_event_rx);
+    restored_binding_drops::spawn(&state);
 
     spawn_registrant_events(&state);
 

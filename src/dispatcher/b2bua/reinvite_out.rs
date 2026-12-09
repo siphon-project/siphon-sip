@@ -128,8 +128,8 @@ pub fn b2bua_send_script_reinvite(
     extras.body_with(Some(&sdp))?;
     let mut sdp = sdp;
     if session_in_force {
-        if let Some((_, version)) = state.call_actors.reserve_leg_sdp_version(call_id, on_a_leg) {
-            advance_sdp_version(&mut sdp, version);
+        if let Some(origin) = state.call_actors.reserve_leg_sdp_origin(call_id, on_a_leg) {
+            advance_sdp_version(&mut sdp, origin.version);
         }
         if !state.sdp_strip_attributes.is_empty() {
             crate::media::sdp::strip_attributes(&mut sdp, &state.sdp_strip_attributes);
@@ -263,6 +263,21 @@ pub fn send_in_dialog_request_framed(
     before_send: impl FnOnce(&str),
     state: &DispatcherState,
 ) -> bool {
+    send_in_dialog_request_attempt(call_id, on_a_leg, request, framed, 0, before_send, state)
+}
+
+/// [`send_in_dialog_request_framed`] as its `auth_retries`-th credentialed
+/// retry (0 for the first send), which the tracking leg keeps so the retry cap
+/// holds across repeated challenges.
+pub fn send_in_dialog_request_attempt(
+    call_id: &str,
+    on_a_leg: bool,
+    request: InDialogRequest<'_>,
+    framed: Option<(String, Vec<u8>)>,
+    auth_retries: u32,
+    before_send: impl FnOnce(&str),
+    state: &DispatcherState,
+) -> bool {
     let InDialogRequest {
         method,
         body,
@@ -282,7 +297,7 @@ pub fn send_in_dialog_request_framed(
         None => body.clone().map(|body| ("application/sdp", body)),
     };
     let Some(message) =
-        build_b2bua_in_dialog_request(&leg, state, method, cseq, extra_headers, wire_body)
+        build_b2bua_in_dialog_request(&leg, state, method.clone(), cseq, extra_headers, wire_body)
     else {
         return false;
     };
@@ -322,6 +337,17 @@ pub fn send_in_dialog_request_framed(
     // only when the leg accepts it.
     tracking.offered_sdp = body;
     tracking.request_session_expires = requested_session_expires;
+    // What a 401 / 407 to this request needs to send it again with credentials.
+    tracking.originated_retry = Some(Box::new(crate::b2bua::actor::OriginatedRetry {
+        on_a_leg,
+        method,
+        extra_headers: extra_headers
+            .iter()
+            .map(|(name, value)| ((*name).to_string(), value.clone()))
+            .collect(),
+        framed: framed.clone(),
+        auth_retries,
+    }));
     // The call can end between reading the leg above and registering this
     // entry: the other party hangs up, the call is removed and the leg is sent
     // its BYE. A request sent now lands in the dialog that BYE ends, so report

@@ -204,6 +204,46 @@ async fn the_rail_names_the_party_on_each_channel() {
     assert_eq!(caller[2].1["isolated"], false);
 }
 
+/// A session no B2BUA call hosts (a script anchored one dialog itself) has no
+/// second dialog to name: channel 1 stays `null`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lone_dialog_names_nobody_on_channel_one() {
+    let store = Arc::new(MediaSessionStore::new());
+    store.insert(MediaSession {
+        call_id: "lone@example.com".to_string(),
+        rtpengine_call_id: "lone@example.com".to_string(),
+        from_tag: "tag-a".to_string(),
+        to_tag: Some("tag-b".to_string()),
+        profile: "rtp_passthrough".to_string(),
+        ws_uri: None,
+        ws_tee: None,
+        ws_bridge_attached: false,
+        ws_split_attached: false,
+        bridge_sides: None,
+        created_at: std::time::Instant::now(),
+    });
+    let mut dispatcher = super::test_dispatcher::test_dispatcher_with_script(SCRIPT);
+    dispatcher.state.rtpengine_sessions = Some(store);
+    crate::control::channel_event_capture::watch("lone@example.com");
+
+    publish_ws_split_started(
+        &dispatcher.state,
+        &WsSplitStarted {
+            call_id: "lone@example.com".to_string(),
+            ..started()
+        },
+    );
+
+    let seen = crate::control::channel_event_capture::take("lone@example.com");
+    assert_eq!(
+        seen[0].1["channels"],
+        serde_json::json!([
+            {"channel": 0, "party": "offerer", "sip_call_id": "lone@example.com"},
+            {"channel": 1, "party": "answerer", "sip_call_id": null},
+        ])
+    );
+}
+
 /// A script that detaches from inside the end hook, while another thread
 /// forces the collector's stop-the-world, still completes: the hook awaits the
 /// engine with no interpreter state held across the wait.
@@ -370,6 +410,7 @@ async fn a_split_is_detached_before_a_leg_is_bridged_again() {
             pair_profile: None,
             source: None,
             sip_call_id: &caller.call_id,
+            receiver_formats: &[],
         },
         "fresh-call",
     );

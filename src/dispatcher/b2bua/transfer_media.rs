@@ -191,6 +191,11 @@ fn stamp_party_ingress(
 /// re-INVITE path. `offerer_sip_call_id` is the Call-ID of the dialog the
 /// offered SDP belongs to, and `ingress` the party it belongs to: the offer is
 /// pinned to that party's signalling source where its own policy asks for it.
+///
+/// `receiver_formats` is what the party the result goes to has already agreed
+/// in its own dialog (RFC 3264 §8.3.2), empty for a fresh INVITE, which has
+/// agreed nothing.
+#[allow(clippy::too_many_arguments)]
 pub fn b2bua_transfer_rtpengine_offer(
     state: &DispatcherState,
     cid_new: &str,
@@ -199,6 +204,7 @@ pub fn b2bua_transfer_rtpengine_offer(
     offerer_sip_call_id: &str,
     profile_name: &str,
     ingress: Option<&PartyIngress>,
+    receiver_formats: Vec<siphon_rtp_proto::AgreedFormat>,
 ) -> Option<Vec<u8>> {
     let backend = state.rtpengine_set.as_ref()?;
     let profiles = state.rtpengine_profiles.as_ref()?;
@@ -206,6 +212,7 @@ pub fn b2bua_transfer_rtpengine_offer(
     let mut offer_flags = profile.offer.clone();
     stamp_party_ingress(&mut offer_flags, profiles, ingress);
     offer_flags.stamp_sip_call_id(offerer_sip_call_id);
+    offer_flags.stamp_receiver_formats(receiver_formats, cid_new);
     match crate::script::blocking::block_on_released(backend.offer(
         cid_new,
         survivor_tag,
@@ -218,6 +225,21 @@ pub fn b2bua_transfer_rtpengine_offer(
             None
         }
     }
+}
+
+/// What the surviving party of a transfer has agreed in its own dialog, for the
+/// engine command whose result re-INVITEs it (RFC 3264 §8.3.2). Empty when it
+/// has agreed nothing or is gone.
+pub fn survivor_agreed_formats(
+    state: &DispatcherState,
+    call_id: &str,
+    survivor_on_a_leg: bool,
+) -> Vec<siphon_rtp_proto::AgreedFormat> {
+    state
+        .call_actors
+        .clone_leg(call_id, survivor_on_a_leg)
+        .map(|leg| leg.agreed_formats())
+        .unwrap_or_default()
 }
 
 /// rtpengine `answer` for a siphon-terminated transfer (Phase 2): complete the
@@ -236,6 +258,11 @@ pub fn b2bua_transfer_rtpengine_offer(
 /// half of the pair's profile when the offerer is the party a dial's `answer`
 /// half describes, and for a delayed offer, whose offerer is the callee, the
 /// `offer` half.
+///
+/// `receiver_formats` is what the party the result goes to has already agreed
+/// in its own dialog (RFC 3264 §8.3.2): the survivor's, for a result sent as a
+/// re-INVITE. Empty where the result is an answer to an offer the party made
+/// itself, which already carries its numbers.
 #[allow(clippy::too_many_arguments)]
 pub fn b2bua_transfer_rtpengine_answer(
     state: &DispatcherState,
@@ -246,12 +273,14 @@ pub fn b2bua_transfer_rtpengine_answer(
     answerer_sip_call_id: &str,
     shape: &SideFlags,
     ingress: Option<&PartyIngress>,
+    receiver_formats: Vec<siphon_rtp_proto::AgreedFormat>,
 ) -> Option<Vec<u8>> {
     let backend = state.rtpengine_set.as_ref()?;
     let profiles = state.rtpengine_profiles.as_ref()?;
     let mut answer_flags = shape.resolve(profiles)?;
     stamp_party_ingress(&mut answer_flags, profiles, ingress);
     answer_flags.stamp_sip_call_id(answerer_sip_call_id);
+    answer_flags.stamp_receiver_formats(receiver_formats, cid_new);
     match crate::script::blocking::block_on_released(backend.answer(
         cid_new,
         survivor_tag,

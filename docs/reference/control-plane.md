@@ -463,10 +463,16 @@ same way every other verb does — never a hang:
   that is bridged again has its split taken off first, so the new pairing is not
   left isolated. A split a script attached is detached by the same step.
   `WsSplitStarted {from_tag, stream_id, ws_uri, sample_rate, channels}` goes to
-  the channel of the offerer; `channels` is
+  the channel of the offerer's call (on a bridged pair, the offerer's own);
+  `channels` is
   `[{"channel": 0, "party": "offerer", "sip_call_id": …}, {"channel": 1,
-  "party": "answerer", "sip_call_id": …}]`, naming the SIP party on each channel
-  (`sip_call_id` is `null` for an answerer siphon holds no dialog for).
+  "party": "answerer", "sip_call_id": …}]`, naming the SIP party on each channel.
+  Both are named on a bridged pair and on a dialled call once a branch answered
+  (the answering B-leg's Call-ID, as `DialAnswered` gave it), also after a
+  transfer, `replace_peer` or `adopt_peer` put a new party in a slot.
+  The offerer is the party the engine call was offered from, which after a
+  transfer that replaced the caller is the surviving callee. `sip_call_id` is
+  `null` only for an answerer siphon holds no dialog for.
   `WsSplitEnded {from_tag, stream_id, reason, isolated}` carries the engine's
   reason verbatim (`detached`, `ws_closed`, `ws_stopped`, `ws_error`,
   `call_deleted`, `renegotiated` or `restored`; an end with any other reason is not delivered by the engine protocol of siphon-rtp 0.29).

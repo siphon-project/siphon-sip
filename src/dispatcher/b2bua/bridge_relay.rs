@@ -68,6 +68,12 @@ struct RelayMedia {
     sender_sip_call_id: String,
     /// The receiver's SIP Call-ID: the dialog the answer belongs to.
     receiver_sip_call_id: String,
+    /// What the receiver has already agreed in its own dialog, by its own
+    /// payload-type numbers (RFC 3264 §8.3.2): the offer relayed to it keeps them.
+    receiver_formats: Vec<siphon_rtp_proto::AgreedFormat>,
+    /// What the sender has already agreed in its own dialog: the answer that
+    /// completes its offer goes back to it on those numbers.
+    sender_formats: Vec<siphon_rtp_proto::AgreedFormat>,
 }
 
 /// A relay in flight: the sender's request waits for the receiver's answer.
@@ -247,6 +253,12 @@ pub fn relay_bridged_offer(
         },
         None => message.body.clone(),
     };
+    // A hold relayed to a party that is holding the call itself is offered
+    // `inactive` (RFC 3264 §8.4).
+    let offer = receiver_current_sdp
+        .as_deref()
+        .and_then(|party| crate::media::direction::hold_offer_toward_a_holding_party(&offer, party))
+        .unwrap_or(offer);
     // The sender's own new description, as the ordinary relay records it.
     state
         .call_actors
@@ -359,6 +371,16 @@ fn relay_media(
         peer_ingress: session.party_ingress(false),
     });
     let anchor_tag = session.from_tag.clone();
+    let receiver_formats = state
+        .call_actors
+        .get_call(&context.peer_call_id)
+        .map(|call| call.a_leg.agreed_formats())
+        .unwrap_or_default();
+    let sender_formats = state
+        .call_actors
+        .get_call(call_id)
+        .map(|call| call.a_leg.agreed_formats())
+        .unwrap_or_default();
     Ok(Some(if from_anchor {
         RelayMedia {
             media_call_id,
@@ -370,6 +392,8 @@ fn relay_media(
             receiver_ingress: sides.peer_ingress,
             sender_sip_call_id,
             receiver_sip_call_id,
+            receiver_formats,
+            sender_formats,
         }
     } else {
         RelayMedia {
@@ -382,6 +406,8 @@ fn relay_media(
             receiver_ingress: sides.anchor_ingress,
             sender_sip_call_id,
             receiver_sip_call_id,
+            receiver_formats,
+            sender_formats,
         }
     }))
 }
@@ -426,13 +452,15 @@ fn reoffer(
         .rtpengine_set
         .as_ref()
         .ok_or("no media backend is configured")?;
-    let flags = side_flags(
+    let mut flags = side_flags(
         state,
         toward,
         &media.sender_ingress,
         sender_source,
         &media.sender_sip_call_id,
     )?;
+    // The SDP this yields goes to the receiver, which keeps its own numbers.
+    flags.stamp_receiver_formats(media.receiver_formats.clone(), &media.receiver_sip_call_id);
     crate::script::blocking::block_on_released(backend.reoffer(
         &media.media_call_id,
         &media.sender_tag,
@@ -453,13 +481,15 @@ fn answer(
         .rtpengine_set
         .as_ref()
         .ok_or("no media backend is configured")?;
-    let flags = side_flags(
+    let mut flags = side_flags(
         state,
         &media.sender_side,
         &media.receiver_ingress,
         receiver_source,
         &media.receiver_sip_call_id,
     )?;
+    // The 200 to the sender's hold or resume must carry the sender's own numbers, not the receiver's.
+    flags.stamp_receiver_formats(media.sender_formats.clone(), &media.sender_sip_call_id);
     crate::script::blocking::block_on_released(backend.answer(
         &media.media_call_id,
         &media.sender_tag,
@@ -553,6 +583,11 @@ pub fn handle_bridge_relay_response(
     state: &DispatcherState,
 ) {
     if status_code < 200 {
+        return;
+    }
+    // A trunk that challenges every INVITE challenges this one too: answer it
+    // and keep the step pending on the retry.
+    if retry_challenged_in_dialog_request(call_id, branch, message, status_code, snapshot, state) {
         return;
     }
     let is_invite = method == "invite";

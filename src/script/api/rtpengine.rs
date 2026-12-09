@@ -4158,24 +4158,24 @@ mod tests {
                                     Command::Offer { .. }
                                     | Command::Reoffer { .. }
                                     | Command::Answer { .. } => CmdResult::Ok {
+                                        stream_id: None,
                                         sdp: Some(ENGINE_SDP.to_string()),
                                         duration_ms: None,
                                         to_tag: None,
                                         stats: None,
                                         streams: Vec::new(),
                                         video_declined: None,
-                                        stream_id: None,
                                         play_id: None,
                                         recording_id: None,
                                     },
                                     _ => CmdResult::Ok {
+                                        stream_id: None,
                                         sdp: None,
                                         duration_ms: None,
                                         to_tag: None,
                                         stats: None,
                                         streams: Vec::new(),
                                         video_declined: None,
-                                        stream_id: None,
                                         play_id: None,
                                         recording_id: None,
                                     },

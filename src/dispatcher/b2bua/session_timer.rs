@@ -376,13 +376,13 @@ fn session_refresh_offer(
     let mut sdp = leg.dialog.last_sent_sdp.clone()?;
     let last_version_sent = leg.dialog.sdp_version.checked_sub(1);
     let unchanged = last_version_sent.is_some_and(|version| {
-        sdp_origin_identity(&sdp) == Some((leg.dialog.sdp_session_id, version))
+        sdp_origin_identity(&sdp).is_some_and(|origin| {
+            origin.session_id == leg.dialog.sdp_session_id && origin.version == version
+        })
     });
     if !unchanged {
-        if let Some((session_id, version)) =
-            state.call_actors.reserve_leg_sdp_version(call_id, on_a_leg)
-        {
-            stamp_sdp_origin(&mut sdp, &state.sdp_name, session_id, version, None);
+        if let Some(origin) = state.call_actors.reserve_leg_sdp_origin(call_id, on_a_leg) {
+            stamp_sdp_origin(&mut sdp, &state.sdp_name, &origin, None);
         }
     }
     Some(sdp)

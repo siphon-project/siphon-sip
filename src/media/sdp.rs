@@ -639,6 +639,120 @@ fn codec_name<'a>(rtpmap: &'a [(u16, String)], format: &str) -> Option<&'a str> 
     }
 }
 
+/// The RFC 3551 §6 `encoding/clock/channels` of a static audio payload type,
+/// for a format whose section gives no `a=rtpmap:` of its own.
+fn static_audio_format(payload_type: u8) -> Option<(&'static str, u32, u8)> {
+    let (encoding, clock_rate, channels) = match payload_type {
+        0 => ("PCMU", 8000, 1),
+        3 => ("GSM", 8000, 1),
+        4 => ("G723", 8000, 1),
+        5 => ("DVI4", 8000, 1),
+        6 => ("DVI4", 16000, 1),
+        7 => ("LPC", 8000, 1),
+        8 => ("PCMA", 8000, 1),
+        // RFC 3551 §4.5.2: G.722 is clocked at 8000 though it samples at 16000.
+        9 => ("G722", 8000, 1),
+        10 => ("L16", 44100, 2),
+        11 => ("L16", 44100, 1),
+        12 => ("QCELP", 8000, 1),
+        13 => ("CN", 8000, 1),
+        14 => ("MPA", 90000, 1),
+        15 => ("G728", 8000, 1),
+        18 => ("G729", 8000, 1),
+        _ => return None,
+    };
+    Some((encoding, clock_rate, channels))
+}
+
+/// One audio format of an RTP section as `(payload type, encoding, clock rate,
+/// channels)`: its `a=rtpmap:` (channels absent means 1, RFC 4566 §6), else the
+/// static table's. `None` for a format that is no payload type number, or
+/// whose rtpmap or static name cannot be read.
+fn audio_format_of(section: &MediaLine, format: &str) -> Option<(u8, String, u32, u8)> {
+    let payload_type: u8 = format.parse().ok().filter(|number| *number <= 127)?;
+    match crate::media::answer::encoding(section, format) {
+        Some(rtpmap) => {
+            let mut parts = rtpmap.split('/');
+            let encoding = parts.next().filter(|name| !name.is_empty())?;
+            let clock_rate: u32 = parts.next()?.trim().parse().ok().filter(|rate| *rate > 0)?;
+            let channels: u8 = match parts.next() {
+                Some(count) => count.trim().parse().ok().filter(|count| *count > 0)?,
+                None => 1,
+            };
+            Some((payload_type, encoding.to_string(), clock_rate, channels))
+        }
+        None => {
+            let (encoding, clock_rate, channels) = static_audio_format(payload_type)?;
+            Some((payload_type, encoding.to_string(), clock_rate, channels))
+        }
+    }
+}
+
+/// The audio formats a dialog's party has agreed, by that party's own payload
+/// type numbers (RFC 3264 §8.3.2: a number agreed for a format stays for the
+/// session).
+///
+/// `sent_to_leg` is the session description siphon has in force toward the
+/// party, `received_from_leg` the party's own. On the first audio stream of
+/// each, a format is agreed when both list the same number for the same
+/// encoding, clock rate and channel count, so an offer's extra formats and an
+/// answer's refusals both drop out. The numbers come from the party's
+/// description. A `telephone-event` is matched per clock rate (RFC 4733 §2.1)
+/// because the clock rate is part of the comparison. Empty when either side has
+/// no audio stream, no format is shared, or a description cannot be read.
+///
+/// The rule is conservative: the number and the format must both match on both
+/// sides. A format one side carries under a different number than the other is
+/// not listed, and the engine is left to present it as it would have.
+pub fn agreed_formats(
+    sent_to_leg: &[u8],
+    received_from_leg: &[u8],
+) -> Vec<siphon_rtp_proto::AgreedFormat> {
+    fn first_audio(body: &SdpBody) -> Option<&MediaLine> {
+        body.media_sections.iter().find(|section| {
+            section.media_type.eq_ignore_ascii_case("audio")
+                && section.is_rtp()
+                && section.port != 0
+        })
+    }
+    let sent = SdpBody::parse(&String::from_utf8_lossy(sent_to_leg));
+    let received = SdpBody::parse(&String::from_utf8_lossy(received_from_leg));
+    let (Some(ours), Some(theirs)) = (first_audio(&sent), first_audio(&received)) else {
+        return Vec::new();
+    };
+    let sent_formats: Vec<(u8, String, u32, u8)> = ours
+        .formats
+        .iter()
+        .filter_map(|format| audio_format_of(ours, format))
+        .collect();
+    let mut agreed: Vec<siphon_rtp_proto::AgreedFormat> = Vec::new();
+    for format in &theirs.formats {
+        let Some((payload_type, encoding, clock_rate, channels)) = audio_format_of(theirs, format)
+        else {
+            continue;
+        };
+        let listed = sent_formats.iter().any(|(number, name, rate, count)| {
+            *number == payload_type
+                && name.eq_ignore_ascii_case(&encoding)
+                && *rate == clock_rate
+                && *count == channels
+        });
+        if listed
+            && !agreed
+                .iter()
+                .any(|entry| entry.payload_type == payload_type)
+        {
+            agreed.push(siphon_rtp_proto::AgreedFormat {
+                payload_type,
+                encoding,
+                clock_rate,
+                channels,
+            });
+        }
+    }
+    agreed
+}
+
 /// Well-known static codec names for payload types 0-34.
 fn static_codec_name(pt: u16) -> Option<&'static str> {
     match pt {
@@ -1818,5 +1932,135 @@ mod tests {
         ] {
             assert!(!is_attribute_name(name), "{name:?} was accepted");
         }
+    }
+}
+
+#[cfg(test)]
+mod agreed_formats_tests {
+    use super::*;
+
+    fn audio(formats: &str, rtpmaps: &[&str]) -> Vec<u8> {
+        let mut sdp = format!(
+            "v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=-\r\nc=IN IP4 192.0.2.1\r\nt=0 0\r\nm=audio 4000 RTP/AVP {formats}\r\n"
+        );
+        for rtpmap in rtpmaps {
+            sdp.push_str(&format!("a=rtpmap:{rtpmap}\r\n"));
+        }
+        sdp.into_bytes()
+    }
+
+    fn numbers(formats: &[siphon_rtp_proto::AgreedFormat]) -> Vec<(u8, &str, u32, u8)> {
+        formats
+            .iter()
+            .map(|format| {
+                (
+                    format.payload_type,
+                    format.encoding.as_str(),
+                    format.clock_rate,
+                    format.channels,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn static_payload_types_without_rtpmap_are_agreed_by_the_static_table() {
+        let sent = audio("0 8 18", &[]);
+        let received = audio("8 0 18", &[]);
+        assert_eq!(
+            numbers(&agreed_formats(&sent, &received)),
+            vec![
+                (8, "PCMA", 8000, 1),
+                (0, "PCMU", 8000, 1),
+                (18, "G729", 8000, 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn telephone_event_keeps_the_legs_number_not_siphons() {
+        let sent = audio("0 96", &["96 telephone-event/8000"]);
+        let received = audio("0 101", &["101 telephone-event/8000"]);
+        // Same event, different numbers: no format is agreed on 101, and the
+        // number the leg uses is never swapped for siphon's.
+        assert_eq!(
+            numbers(&agreed_formats(&sent, &received)),
+            vec![(0, "PCMU", 8000, 1)]
+        );
+        let sent = audio("0 101", &["101 telephone-event/8000"]);
+        assert_eq!(
+            numbers(&agreed_formats(&sent, &received)),
+            vec![(0, "PCMU", 8000, 1), (101, "telephone-event", 8000, 1)]
+        );
+    }
+
+    #[test]
+    fn telephone_event_is_matched_per_clock_rate() {
+        let sent = audio(
+            "0 101 102",
+            &["101 telephone-event/8000", "102 telephone-event/16000"],
+        );
+        let received = audio("0 101", &["101 telephone-event/16000"]);
+        assert_eq!(
+            numbers(&agreed_formats(&sent, &received)),
+            vec![(0, "PCMU", 8000, 1)]
+        );
+        let received = audio("0 102", &["102 telephone-event/16000"]);
+        assert_eq!(
+            numbers(&agreed_formats(&sent, &received)),
+            vec![(0, "PCMU", 8000, 1), (102, "telephone-event", 16000, 1)]
+        );
+    }
+
+    #[test]
+    fn an_offer_wider_than_the_answer_agrees_only_what_the_answer_kept() {
+        let offer = audio("96 97 0", &["96 opus/48000/2", "97 AMR-WB/16000"]);
+        let answer = audio("97 0", &["97 AMR-WB/16000"]);
+        assert_eq!(
+            numbers(&agreed_formats(&answer, &offer)),
+            vec![(97, "AMR-WB", 16000, 1), (0, "PCMU", 8000, 1)]
+        );
+        // The other way round: the leg answered, siphon offered.
+        assert_eq!(
+            numbers(&agreed_formats(&offer, &answer)),
+            vec![(97, "AMR-WB", 16000, 1), (0, "PCMU", 8000, 1)]
+        );
+    }
+
+    #[test]
+    fn a_dynamic_number_bound_to_another_codec_is_not_agreed() {
+        let sent = audio("96", &["96 AMR-WB/16000"]);
+        let received = audio("96", &["96 opus/48000/2"]);
+        assert!(agreed_formats(&sent, &received).is_empty());
+    }
+
+    #[test]
+    fn encoding_names_compare_without_regard_to_case() {
+        let sent = audio("96", &["96 AMR-WB/16000"]);
+        let received = audio("96", &["96 amr-wb/16000"]);
+        assert_eq!(agreed_formats(&sent, &received).len(), 1);
+    }
+
+    #[test]
+    fn no_audio_stream_or_a_disabled_one_agrees_nothing() {
+        let video = b"v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=-\r\nt=0 0\r\nm=video 4000 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n".to_vec();
+        let disabled =
+            String::from_utf8_lossy(&audio("0", &[])).replace("m=audio 4000", "m=audio 0");
+        assert!(agreed_formats(&video, &audio("0", &[])).is_empty());
+        assert!(agreed_formats(&audio("0", &[]), &video).is_empty());
+        assert!(agreed_formats(disabled.as_bytes(), &audio("0", &[])).is_empty());
+        // Positive control: the same pair with a live stream agrees PCMU.
+        assert_eq!(agreed_formats(&audio("0", &[]), &audio("0", &[])).len(), 1);
+    }
+
+    #[test]
+    fn malformed_or_empty_descriptions_agree_nothing() {
+        assert!(agreed_formats(b"", b"").is_empty());
+        assert!(agreed_formats(b"\xff\xfe not sdp", &audio("0", &[])).is_empty());
+        let broken = audio("96 0", &["96 opus", "x"]);
+        assert_eq!(
+            numbers(&agreed_formats(&audio("96 0", &[]), &broken)),
+            vec![(0, "PCMU", 8000, 1)]
+        );
     }
 }

@@ -42,6 +42,7 @@ async fn spawn_fake_siphon_rtp() -> std::net::SocketAddr {
                         buffer.drain(..consumed);
                         let result = match request.command {
                             Command::Offer { .. } | Command::Answer { .. } => CmdResult::Ok {
+                                stream_id: None,
                                 sdp: Some(
                                     "v=0\r\no=- 0 0 IN IP4 203.0.113.1\r\ns=-\r\nc=IN IP4 203.0.113.1\r\nt=0 0\r\nm=audio 30000 RTP/AVP 0\r\n"
                                         .to_string(),
@@ -51,18 +52,17 @@ async fn spawn_fake_siphon_rtp() -> std::net::SocketAddr {
                                 stats: None,
                                 streams: Vec::new(),
                                 video_declined: None,
-                                stream_id: None,
                                 play_id: None,
                                 recording_id: None,
                             },
                             Command::Delete { .. } => CmdResult::Ok {
+                                stream_id: None,
                                 sdp: None,
                                 duration_ms: None,
                                 to_tag: None,
                                 stats: None,
                                 streams: Vec::new(),
                                 video_declined: None,
-                                stream_id: None,
                                 play_id: None,
                                 recording_id: None,
                             },
@@ -183,6 +183,7 @@ async fn spawn_recording_siphon_rtp() -> (std::net::SocketAddr, mpsc::UnboundedR
 
                         let result = match request.command {
                             Command::Offer { .. } | Command::Answer { .. } => CmdResult::Ok {
+                                stream_id: None,
                                 sdp: Some(
                                     "v=0\r\no=- 0 0 IN IP4 203.0.113.1\r\ns=-\r\nc=IN IP4 203.0.113.1\r\nt=0 0\r\nm=audio 30000 RTP/AVP 0\r\n"
                                         .to_string(),
@@ -192,19 +193,18 @@ async fn spawn_recording_siphon_rtp() -> (std::net::SocketAddr, mpsc::UnboundedR
                                 stats: None,
                                 streams: Vec::new(),
                                 video_declined: None,
-                                stream_id: None,
                                 play_id: None,
                                 recording_id: None,
                             },
                             Command::Ping => CmdResult::Pong,
                             _ => CmdResult::Ok {
+                                stream_id: None,
                                 sdp: None,
                                 duration_ms: None,
                                 to_tag: None,
                                 stats: None,
                                 streams: Vec::new(),
                                 video_declined: None,
-                                stream_id: None,
                                 play_id: None,
                                 recording_id: None,
                             },

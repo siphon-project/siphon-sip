@@ -34,7 +34,7 @@ pub(crate) use crate::script::inline_dispatch::{run_coroutine, run_coroutine_val
 /// other's handler registrations leak through the shared registry list.
 /// Compilation only happens at startup and on hot-reload, so a single mutex
 /// is fine — the request hot path never touches it.
-static REGISTRY_COMPILE_LOCK: Mutex<()> = Mutex::new(());
+pub(crate) static REGISTRY_COMPILE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Sentinel `script_path` for scripts loaded from an in-memory source string or
 /// pre-compiled bytecode rather than a file on disk. Such scripts have no
@@ -113,6 +113,9 @@ pub enum HandlerKind {
     B2buaCancel,
     /// `@registrar.on_change` — registration state change callback.
     RegistrarOnChange,
+    /// `@ipsec.on_restored_binding_dropped` — once per binding a restart
+    /// restored but dropped because its security associations did not survive.
+    IpsecOnRestoredBindingDropped,
     /// `@registration.on_change` — outbound registration state change callback.
     RegistrantOnChange,
     /// `@srs.on_invite` — inbound SIPREC INVITE to SRS.
@@ -1161,6 +1164,7 @@ fn extract_handlers(python: Python<'_>, registry: &Bound<'_, PyAny>) -> Result<V
             "b2bua.on_route_failure" => HandlerKind::B2buaRouteFailure,
             "b2bua.on_cancel" => HandlerKind::B2buaCancel,
             "registrar.on_change" => HandlerKind::RegistrarOnChange,
+            "ipsec.on_restored_binding_dropped" => HandlerKind::IpsecOnRestoredBindingDropped,
             "registration.on_change" => HandlerKind::RegistrantOnChange,
             "srs.on_invite" => HandlerKind::SrsOnInvite,
             "srs.on_session_end" => HandlerKind::SrsOnSessionEnd,

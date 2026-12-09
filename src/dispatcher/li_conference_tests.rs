@@ -739,6 +739,7 @@ async fn a_transfer_re_anchoring_the_media_is_followed_by_its_interception() {
                 &call,
                 "rtp_passthrough",
                 None,
+                Vec::new(),
             )
             .is_some());
             assert!(super::b2bua::b2bua_transfer_rtpengine_answer(
@@ -753,6 +754,7 @@ async fn a_transfer_re_anchoring_the_media_is_followed_by_its_interception() {
                     half: crate::rtpengine::session::ProfileHalf::Answer,
                 },
                 None,
+                Vec::new(),
             )
             .is_some());
         });
@@ -867,6 +869,7 @@ fn mint_engine_call(verb: &str, state: &Arc<DispatcherState>, call: &str) {
                 received_from: Some(source),
                 ingress: caller_side(),
                 sip_call_id: call.to_string(),
+                receiver_formats: Vec::new(),
             };
             let backend = backend_of(state);
             let offered =
@@ -900,6 +903,7 @@ fn mint_engine_call(verb: &str, state: &Arc<DispatcherState>, call: &str) {
                 call,
                 "rtp_passthrough",
                 None,
+                Vec::new(),
             )
             .is_some());
         }

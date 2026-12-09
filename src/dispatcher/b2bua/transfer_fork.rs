@@ -415,6 +415,8 @@ impl ReplacementPlan<'_> {
                     &self.survivor_sip_call_id,
                     profile,
                     self.survivor_ingress.as_ref(),
+                    // A fresh INVITE to the transfer target: nothing agreed yet.
+                    Vec::new(),
                 ) {
                     Some(anchored) => (
                         Some(anchored),
