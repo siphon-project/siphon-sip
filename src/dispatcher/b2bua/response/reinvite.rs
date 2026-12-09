@@ -622,6 +622,14 @@ pub fn rewrite_reinvite_answer_sdp(
                         if let Some(responder_call_id) = responder_dialog_call_id {
                             answer_flags.stamp_sip_call_id(responder_call_id);
                         }
+                        // The answer goes to the party that offered, which keeps
+                        // the numbers it has agreed (RFC 3264 §8.3.2).
+                        super::super::reinvite_in::stamp_agreed_formats_of_leg(
+                            state,
+                            a_sip_call_id,
+                            is_a2b,
+                            &mut answer_flags,
+                        );
                         match crate::script::blocking::block_on_released(rtpengine_set.answer(
                             session.rtpengine_id(),
                             answer_from,

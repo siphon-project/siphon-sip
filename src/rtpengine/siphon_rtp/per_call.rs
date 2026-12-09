@@ -174,6 +174,9 @@ impl SiphonRtpClient {
                     from_tag: from_tag.to_string(),
                     sdp: String::from_utf8_lossy(sdp).into_owned(),
                     profile: profile_flags_from_ng(flags),
+                    // siphon-sip anchors no WebRTC data-only call, so no side of
+                    // the call rides one.
+                    association: None,
                 },
             )
             .await?;
@@ -229,6 +232,9 @@ impl SiphonRtpClient {
                     to_tag: to_tag.to_string(),
                     sdp: String::from_utf8_lossy(sdp).into_owned(),
                     profile: profile_flags_from_ng(flags),
+                    // siphon-sip anchors no WebRTC data-only call, so no side of
+                    // the call rides one.
+                    association: None,
                 },
             )
             .await?;

@@ -1149,6 +1149,27 @@ pub(super) fn build_one_legged_ok(
     response
 }
 
+/// Stamp `flags` with the formats the party on the caller's slot
+/// (`on_a_leg`) or the callee's of the call whose caller's dialog is
+/// `a_leg_sip_call_id` has agreed in its own dialog, for a command whose
+/// result goes to that party (RFC 3264 §8.3.2). A party that is not there, or
+/// has agreed nothing, stamps nothing.
+pub(crate) fn stamp_agreed_formats_of_leg(
+    state: &DispatcherState,
+    a_leg_sip_call_id: &str,
+    on_a_leg: bool,
+    flags: &mut crate::rtpengine::NgFlags,
+) {
+    let Some(leg) = state
+        .call_actors
+        .find_by_sip_call_id(a_leg_sip_call_id)
+        .and_then(|internal_call_id| state.call_actors.clone_leg(&internal_call_id, on_a_leg))
+    else {
+        return;
+    };
+    flags.stamp_receiver_formats(leg.agreed_formats(), &leg.dialog.call_id);
+}
+
 /// What the media engine made of an offer one party of an anchored call re-offers.
 pub enum ReofferOutcome {
     /// The call's media is not anchored: the offer goes on as it is.
@@ -1257,6 +1278,9 @@ fn reoffer_through_engine(
         .party_ingress(from_a_leg)
         .stamp_ingress(&mut offer_flags, profiles, received_from);
     offer_flags.stamp_sip_call_id(offerer_sip_call_id);
+    // The result is relayed to the other party, which keeps the numbers it has
+    // agreed in its own dialog (RFC 3264 §8.3.2).
+    stamp_agreed_formats_of_leg(state, a_leg_call_id, !from_a_leg, &mut offer_flags);
     let reoffered = if in_place {
         crate::script::blocking::block_on_released(rtpengine_set.reoffer_in_place(
             session.rtpengine_id(),

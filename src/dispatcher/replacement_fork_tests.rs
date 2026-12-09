@@ -1631,6 +1631,7 @@ async fn ring_two_anchored_replacing(
             &old_anchor,
             "rtp_passthrough",
             None,
+            Vec::new(),
         )
         .is_some());
         assert!(b2bua_transfer_rtpengine_answer(
@@ -1645,6 +1646,7 @@ async fn ring_two_anchored_replacing(
                 half: crate::rtpengine::session::ProfileHalf::Answer,
             },
             None,
+            Vec::new(),
         )
         .is_some());
     });

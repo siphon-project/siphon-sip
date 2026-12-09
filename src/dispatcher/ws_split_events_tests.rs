@@ -410,6 +410,7 @@ async fn a_split_is_detached_before_a_leg_is_bridged_again() {
             pair_profile: None,
             source: None,
             sip_call_id: &caller.call_id,
+            receiver_formats: &[],
         },
         "fresh-call",
     );

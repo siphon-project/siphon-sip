@@ -673,6 +673,17 @@ impl Leg {
         }
     }
 
+    /// The audio formats this leg's party has agreed, by its own payload-type
+    /// numbers: its own session description ([`Leg::last_sdp`]) against the one
+    /// siphon has in force toward it ([`Dialog::last_sent_sdp`]). Empty until
+    /// both exist, so a leg with no agreement yet asks the engine for nothing.
+    pub fn agreed_formats(&self) -> Vec<siphon_rtp_proto::AgreedFormat> {
+        match (&self.dialog.last_sent_sdp, &self.last_sdp) {
+            (Some(sent), Some(received)) => crate::media::sdp::agreed_formats(sent, received),
+            _ => Vec::new(),
+        }
+    }
+
     /// True for the re-INVITE/UPDATE/REFER/NOTIFY/INFO response-tracking
     /// pseudo-legs the dispatcher inserts as B-legs. Their `target_uri` is a
     /// direction marker (`reinvite:`/`update:`/`refer_out:`, a

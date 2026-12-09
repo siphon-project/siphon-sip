@@ -40,6 +40,7 @@ fn offer_request() -> Request {
                 replace: vec!["origin".to_string()],
                 ..Default::default()
             },
+            association: None,
         },
     }
 }
@@ -57,6 +58,7 @@ fn offer_response() -> Response {
             video_declined: None,
             play_id: None,
             recording_id: None,
+            stream_id: None,
         },
     }
 }
