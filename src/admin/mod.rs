@@ -824,21 +824,18 @@ async fn metrics_json_handler(State(state): State<AdminState>) -> impl IntoRespo
     let version = env!("CARGO_PKG_VERSION");
 
     refresh_live_gauges(&state).await;
-    // The figure the gauge reports, so the JSON and `/metrics` agree.
-    let registrations = match crate::metrics::try_metrics() {
-        Some(metrics) => metrics.registrations_active.get().max(0) as usize,
-        None => state.registrar.aor_count(),
-    };
 
     let Some(metrics) = crate::metrics::try_metrics() else {
         return Json(serde_json::json!({
             "version": version,
             "instance_id": state.instance_id,
             "uptime_seconds": uptime,
-            "registrations_active": registrations,
+            "registrations_active": state.registrar.aor_count(),
             "metrics": "uninitialized",
         }));
     };
+    // The figure the gauge reports, so the JSON and `/metrics` agree.
+    let registrations = metrics.registrations_active.get().max(0) as usize;
 
     let connections = crate::metrics::gauge_vec_by_label(&metrics.connections_active, "transport");
 
