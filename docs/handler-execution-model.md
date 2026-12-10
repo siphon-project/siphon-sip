@@ -312,6 +312,57 @@ handlers, `@diameter.on_inbound_cer`, built-in timers, SBI callbacks, RTPEngine
 events) still hold their worker until the coroutine settles, so for them the
 `max_rate` formula above applies to the await as well.
 
+### Handlers whose awaits are answered at once
+
+Handing a coroutine to an async driver is not free: an asyncio task, a thread
+handover each way, about twice the CPU of running the same code on the worker.
+So siphon runs an `async def` handler on the worker that called it, without a
+task, for as long as nothing it awaits actually has to wait:
+
+- A handler with no `await` at all runs inline to its end.
+- A handler whose every `await` is a direct call of a siphon API
+  (`await auth.require_digest(request, realm=DOMAIN)`,
+  `await cache.fetch(...)`) is stepped inline. Each awaited API's Rust
+  future is polled once; if it is done (digest auth against the static
+  backend, a `password=` or `ha1=` you passed, the 401 challenge on a REGISTER
+  without credentials), the `await` returns its value there and the handler
+  carries on. The first one that is not done stops the step, and the rest of
+  the handler continues as an ordinary task on a driver, from that same
+  pending call. Nothing is sent or looked up twice.
+  This needs everything else the handler reads from its module to be
+  something a step can run without an event loop: siphon namespaces and
+  types (`proxy.sanity_check(...)` included), constants (numbers, strings,
+  and tuples or frozensets of them), exception classes, context variables,
+  plain builtins (`len`, `str`, `isinstance`, ...) and plain functions of your
+  script that keep to the same rules. No `import` inside the handler or those
+  functions, no `global` written, no closure over another function's
+  variables, and no default argument that is a function or an object of your
+  own. A list or dict at module level is not a constant (what it holds can
+  change after the check), so use a tuple or frozenset for a fixed table.
+- Anything else goes to a driver from the start: an `await` on something that
+  is not a siphon API call (`asyncio.sleep`, your own coroutine, an awaitable
+  kept in a variable first), `async with`, `async for`, any use of the event
+  loop (`asyncio.create_task`, `get_running_loop`), or a global the rules
+  above do not cover (a module, a list or dict, an object of your own, a
+  bound method, a `functools.partial`). That is the same path every awaiting handler took
+  before, so the cost is only that of a task.
+
+Which group a handler is in is read from its bytecode once, when it first runs.
+Each call then checks that every module-level name the verdict read still
+names the same object; a name rebound since (a hot reload, a test patching
+`auth`) sends that call to a driver. Write the awaits as
+`await namespace.method(...)` on a name imported from `siphon` to stay in the
+second group. The debug log names each `async def` handler's group the first time it runs
+(`stepping it inline until one waits` or `running it as an asyncio task`).
+A handler whose first await has to wait
+call after call (a Diameter MAR on every REGISTER) is noticed: after 64
+hand-offs in a row it goes straight to a driver, and is stepped again once
+every 1024 calls in case that changed.
+
+Behaviour is the same in every group, only the cost differs: values,
+exceptions raised at the `await`, the coroutine timeout and its cancellation
+all work as they do on a driver.
+
 ### Where an awaitable API finishes
 
 An awaitable siphon API (`await diameter.cx_uar(...)`, `await cache.fetch(...)`,

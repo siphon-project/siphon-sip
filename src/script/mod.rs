@@ -19,6 +19,7 @@ pub mod handle;
 pub mod handler_keyword;
 pub mod handler_select;
 pub mod inline_dispatch;
+pub(crate) mod inline_step;
 pub(crate) mod liveness;
 pub mod py_executor;
 #[doc(hidden)]

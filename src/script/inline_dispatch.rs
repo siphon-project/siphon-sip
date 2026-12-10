@@ -13,13 +13,18 @@
 //! The safety argument is narrow on purpose. `await`, `async for` and `async
 //! with` all compile to a `YIELD_VALUE` in the enclosing coroutine, so a code
 //! object without one cannot suspend, and its first `send(None)` must run to
-//! completion. That is the only case taken here, because a coroutine that *does*
-//! suspend cannot be recovered: probing it consumes the future the event loop
-//! needed, and handing it on afterwards fails with `RuntimeError: await wasn't
-//! used with future`. There is no general fast path, only this one.
+//! completion. A coroutine that *does* suspend on an asyncio future cannot be
+//! recovered: probing it consumes the future the event loop needed, and handing
+//! it on afterwards fails with `RuntimeError: await wasn't used with future`.
+//!
+//! The one suspension that can be handed on is siphon's own. A handler whose
+//! every `await` is a direct call of a Rust-native siphon method is stepped
+//! inline in step mode ([`crate::script::inline_step`]): an awaitable whose
+//! future is ready answers without suspending, and one that is not stops the
+//! step with a hand-off the rest of the handler resumes from, as a task.
 
 use std::cell::RefCell;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use dashmap::DashMap;
 use pyo3::exceptions::PyRuntimeError;
@@ -27,6 +32,19 @@ use pyo3::prelude::*;
 use tracing::{debug, error};
 
 use crate::script::async_pool::PendingCoroutine;
+use crate::script::inline_step::{self, InlineHandoff, StepRecord};
+
+/// How a handler's coroutine is run, decided once per code object.
+#[derive(Clone)]
+enum Verdict {
+    /// It cannot suspend: its first `send(None)` runs it to the end.
+    Inline,
+    /// It suspends only on siphon awaitables: stepped inline until one of them
+    /// is pending.
+    Step(Arc<StepRecord>),
+    /// Anything else: an asyncio task from the start.
+    Driver,
+}
 
 /// Verdicts for [`run_coroutine_inline`], keyed by code-object address.
 ///
@@ -36,9 +54,9 @@ use crate::script::async_pool::PendingCoroutine;
 /// function. Keeping it alive makes the address unique for as long as the entry
 /// exists. Bounded by the number of distinct handlers, and cleared on reload so
 /// it cannot grow across them.
-static INLINE_VERDICTS: OnceLock<DashMap<usize, (Py<PyAny>, bool)>> = OnceLock::new();
+static INLINE_VERDICTS: OnceLock<DashMap<usize, (Py<PyAny>, Verdict)>> = OnceLock::new();
 
-fn inline_verdicts() -> &'static DashMap<usize, (Py<PyAny>, bool)> {
+fn inline_verdicts() -> &'static DashMap<usize, (Py<PyAny>, Verdict)> {
     INLINE_VERDICTS.get_or_init(DashMap::new)
 }
 
@@ -65,31 +83,63 @@ pub(crate) fn clear_inline_verdicts() {
 /// path; a false positive would be a correctness bug, so the inline path guards
 /// against one at runtime as well.
 fn coroutine_cannot_suspend(python: Python<'_>, coroutine: &Bound<'_, PyAny>) -> bool {
+    matches!(verdict_for(python, coroutine), Verdict::Inline)
+}
+
+/// How `coroutine` is to be run: the cached verdict for its code object, or a
+/// new one. Anything that cannot be analysed goes to the driver.
+fn verdict_for(python: Python<'_>, coroutine: &Bound<'_, PyAny>) -> Verdict {
     let Ok(code) = coroutine.getattr("cr_code") else {
-        return false;
+        return Verdict::Driver;
     };
     let key = code.as_ptr() as usize;
     if let Some(entry) = inline_verdicts().get(&key) {
-        return entry.1;
+        return entry.1.clone();
     }
 
     // The names a handler uses are resolved against the globals it runs with.
     let verdict = coroutine
         .getattr("cr_frame")
         .and_then(|frame| frame.getattr("f_globals"))
-        .and_then(|globals| analyse_code_for_suspension(python, &code, &globals))
-        .unwrap_or(false);
-    inline_verdicts().insert(key, (code.clone().unbind(), verdict));
-    if verdict {
-        debug!(
-            handler = %code
-                .getattr("co_qualname")
-                .and_then(|value| value.extract::<String>())
-                .unwrap_or_else(|_| "<unknown>".to_string()),
+        .map(|globals| classify(python, &code, &globals))
+        .unwrap_or(Verdict::Driver);
+    inline_verdicts().insert(key, (code.clone().unbind(), verdict.clone()));
+    let handler = || {
+        code.getattr("co_qualname")
+            .and_then(|value| value.extract::<String>())
+            .unwrap_or_else(|_| "<unknown>".to_string())
+    };
+    match &verdict {
+        Verdict::Inline => debug!(
+            handler = %handler(),
             "async handler cannot suspend; dispatching inline without an asyncio task"
-        );
+        ),
+        Verdict::Step(_) => debug!(
+            handler = %handler(),
+            "async handler awaits only siphon APIs; stepping it inline until one waits"
+        ),
+        Verdict::Driver => debug!(
+            handler = %handler(),
+            "async handler awaits or uses more than siphon APIs; running it as an asyncio task"
+        ),
     }
     verdict
+}
+
+/// The verdict for `code` read against `globals`.
+fn classify(python: Python<'_>, code: &Bound<'_, PyAny>, globals: &Bound<'_, PyAny>) -> Verdict {
+    match analyse_code_for_suspension(python, code, globals) {
+        Ok(true) => Verdict::Inline,
+        // The step analysis reads its own uses of asyncio, helpers included.
+        Ok(false) => match inline_step::siphon_awaits_only(python, code, globals) {
+            Some(bindings) => Verdict::Step(Arc::new(StepRecord::new(
+                globals.clone().unbind(),
+                bindings,
+            ))),
+            None => Verdict::Driver,
+        },
+        Err(_) => Verdict::Driver,
+    }
 }
 
 /// The `asyncio` functions that need a running event loop to be called.
@@ -206,28 +256,33 @@ pub fn run_coroutine_inline<'py>(
     if !coroutine_cannot_suspend(python, coroutine) {
         return Ok(None);
     }
+    match send_none(python, coroutine, None)? {
+        FirstSend::Returned(value) => Ok(Some(value)),
+        FirstSend::Yielded(_) => Err(suspended_anyway(coroutine)),
+    }
+}
 
-    match coroutine.call_method1("send", (python.None(),)) {
-        // A coroutine analysed as non-suspending yielded anyway. Only a bug in
-        // the analysis reaches here. The coroutine is mid-flight and cannot be
-        // handed to asyncio (that is the `await wasn't used with future` case),
-        // so close it and fail this call loudly rather than continue on a
-        // half-run handler or silently drop the outcome.
-        Ok(_) => {
-            let _ = coroutine.call_method0("close");
-            let name = coroutine
-                .getattr("__qualname__")
-                .and_then(|value| value.extract::<String>())
-                .unwrap_or_else(|_| "<unknown>".to_string());
-            error!(
-                handler = %name,
-                "handler analysed as non-suspending suspended anyway; failing this call. \
-                 This is a bug in the inline dispatch analysis, not in the script."
-            );
-            Err(PyRuntimeError::new_err(
-                "async handler suspended despite static analysis saying it could not",
-            ))
-        }
+/// What a coroutine's first `send(None)` came to.
+enum FirstSend<'py> {
+    /// It ran to the end; its return value.
+    Returned(Py<PyAny>),
+    /// It suspended, yielding this.
+    Yielded(Bound<'py, PyAny>),
+}
+
+/// Send `None` into `coroutine`, inside `context` when one is given. Its own
+/// exception is the error.
+fn send_none<'py>(
+    python: Python<'py>,
+    coroutine: &Bound<'py, PyAny>,
+    context: Option<&Bound<'py, PyAny>>,
+) -> PyResult<FirstSend<'py>> {
+    let sent = match context {
+        Some(context) => context.call_method1("run", (coroutine.getattr("send")?, python.None())),
+        None => coroutine.call_method1("send", (python.None(),)),
+    };
+    match sent {
+        Ok(yielded) => Ok(FirstSend::Yielded(yielded)),
         Err(error) if error.is_instance_of::<pyo3::exceptions::PyStopIteration>(python) => {
             // Normal completion: a coroutine returns by raising StopIteration
             // with the return value attached.
@@ -236,9 +291,99 @@ pub fn run_coroutine_inline<'py>(
                 .getattr("value")
                 .map(|value| value.unbind())
                 .unwrap_or_else(|_| python.None());
-            Ok(Some(value))
+            Ok(FirstSend::Returned(value))
         }
         Err(error) => Err(error),
+    }
+}
+
+/// A coroutine run inline suspended where the analysis said it could not.
+/// Only a bug in the analysis reaches here. The coroutine is mid-flight and
+/// cannot be handed to asyncio (that is the `await wasn't used with future`
+/// case), so it is closed and the call fails loudly rather than continue on a
+/// half-run handler or silently drop the outcome.
+fn suspended_anyway(coroutine: &Bound<'_, PyAny>) -> PyErr {
+    let _ = coroutine.call_method0("close");
+    let name = coroutine
+        .getattr("__qualname__")
+        .and_then(|value| value.extract::<String>())
+        .unwrap_or_else(|_| "<unknown>".to_string());
+    error!(
+        handler = %name,
+        "handler analysed as non-suspending suspended anyway; failing this call. \
+         This is a bug in the inline dispatch analysis, not in the script."
+    );
+    PyRuntimeError::new_err("async handler suspended despite static analysis saying it could not")
+}
+
+/// The verdict for `coroutine`, by name, for tests elsewhere in the crate.
+#[cfg(test)]
+pub(crate) fn verdict_name(python: Python<'_>, coroutine: &Bound<'_, PyAny>) -> &'static str {
+    match verdict_for(python, coroutine) {
+        Verdict::Inline => "inline",
+        Verdict::Step(_) => "step",
+        Verdict::Driver => "driver",
+    }
+}
+
+/// What [`step_coroutine`] did with a coroutine.
+pub(crate) enum Stepped<'py> {
+    /// It ran to the end here; this is its value.
+    Finished(Py<PyAny>),
+    /// Run this on an asyncio driver, as the handler: the coroutine itself,
+    /// untouched, or the continuation of a step that stopped at a pending
+    /// siphon awaitable.
+    Continue(Bound<'py, PyAny>),
+}
+
+/// Run as much of `coroutine` here as can be run without an asyncio task:
+/// all of it when it cannot suspend, up to its first pending siphon awaitable
+/// when it awaits only those, none of it otherwise.
+///
+/// Stepping needs the tokio runtime the awaitables' futures run on; without
+/// one the coroutine goes on whole, as before.
+pub(crate) fn step_coroutine<'py>(
+    python: Python<'py>,
+    coroutine: &Bound<'py, PyAny>,
+) -> PyResult<Stepped<'py>> {
+    let record = match verdict_for(python, coroutine) {
+        Verdict::Inline => {
+            return match send_none(python, coroutine, None)? {
+                FirstSend::Returned(value) => Ok(Stepped::Finished(value)),
+                FirstSend::Yielded(_) => Err(suspended_anyway(coroutine)),
+            };
+        }
+        Verdict::Driver => return Ok(Stepped::Continue(coroutine.clone())),
+        Verdict::Step(record) => record,
+    };
+    if tokio::runtime::Handle::try_current().is_err() || !record.should_step() {
+        return Ok(Stepped::Continue(coroutine.clone()));
+    }
+    let frame = coroutine.getattr("cr_frame")?;
+    let globals = frame.getattr("f_globals")?;
+    if !record.bindings_hold(python, &globals) {
+        return Ok(Stepped::Continue(coroutine.clone()));
+    }
+    let Some(context) = inline_step::prepare(python, &frame)? else {
+        return Ok(Stepped::Continue(coroutine.clone()));
+    };
+    let sent = {
+        let _step = inline_step::enter();
+        send_none(python, coroutine, Some(&context))?
+    };
+    match sent {
+        FirstSend::Returned(value) => {
+            record.finished();
+            Ok(Stepped::Finished(value))
+        }
+        FirstSend::Yielded(yielded) => match yielded.cast_into::<InlineHandoff>() {
+            Ok(handoff) => {
+                record.handed_off();
+                inline_step::continuation(python, coroutine, &handoff, &context)
+                    .map(Stepped::Continue)
+            }
+            Err(_) => Err(suspended_anyway(coroutine)),
+        },
     }
 }
 
@@ -323,10 +468,10 @@ pub(crate) fn run_coroutine_value(
     python: Python<'_>,
     coroutine: &Bound<'_, pyo3::PyAny>,
 ) -> PyResult<Py<PyAny>> {
-    if let Some(value) = run_coroutine_inline(python, coroutine)? {
-        return Ok(value);
+    match step_coroutine(python, coroutine)? {
+        Stepped::Finished(value) => Ok(value),
+        Stepped::Continue(coroutine) => drive_suspending_coroutine(python, &coroutine),
     }
-    drive_suspending_coroutine(python, coroutine)
 }
 
 /// What [`start_coroutine`] did with a coroutine.
@@ -350,18 +495,19 @@ pub(crate) fn start_coroutine(
     python: Python<'_>,
     coroutine: &Bound<'_, pyo3::PyAny>,
 ) -> PyResult<CoroutineStart> {
-    if let Some(value) = run_coroutine_inline(python, coroutine)? {
-        return Ok(CoroutineStart::Finished(value));
-    }
+    let coroutine = match step_coroutine(python, coroutine)? {
+        Stepped::Finished(value) => return Ok(CoroutineStart::Finished(value)),
+        Stepped::Continue(coroutine) => coroutine,
+    };
     if crate::script::py_executor::on_worker_thread()
         && tokio::runtime::Handle::try_current().is_ok()
     {
         if let Some(pool) = crate::script::async_pool::AsyncPool::global() {
-            return PendingCoroutine::submit(&pool, python, coroutine)
+            return PendingCoroutine::submit(&pool, python, &coroutine)
                 .map(CoroutineStart::Suspended);
         }
     }
-    drive_suspending_coroutine(python, coroutine).map(CoroutineStart::Finished)
+    drive_suspending_coroutine(python, &coroutine).map(CoroutineStart::Finished)
 }
 
 /// What [`start_handle_coroutine`] did with a coroutine.
