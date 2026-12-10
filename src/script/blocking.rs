@@ -74,6 +74,11 @@ where
     F: Future<Output = PyResult<T>> + Send + 'static,
     T: for<'a> IntoPyObject<'a> + Send + 'static,
 {
+    if super::inline_step::active() {
+        // A handler's first step, inline on its worker: answer now if the
+        // future is ready, else hand it to the driver that runs the rest.
+        return super::inline_step::step_awaitable(python, super::inline_step::erase(future));
+    }
     if super::runner::in_direct_step() {
         // A handler stepped by its driver's runner: the future's completion
         // wakes the runner instead of an asyncio future. Boxed here, once, so
