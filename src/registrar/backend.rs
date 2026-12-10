@@ -973,11 +973,11 @@ async fn restore_into<B: RegistrarBackend>(
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::registrar::Registrar;
 
-    pub(super) fn sample_stored_contact() -> StoredContact {
+    pub(crate) fn sample_stored_contact() -> StoredContact {
         let now_epoch = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -1908,6 +1908,33 @@ mod tests {
             3,
             "distributed count must reflect the backend, not the local map"
         );
+    }
+
+    /// Nodes behind one store each hold the AoRs they served plus a copy of
+    /// every AoR a lookup read through, so the local map's size is neither
+    /// this node's registrations nor the deployment's. The gauge is the
+    /// store's count, the same on every node.
+    #[tokio::test]
+    async fn registration_count_is_the_store_count_with_a_backend() {
+        let backend = MemoryBackend::new();
+        let stored = sample_stored_contact();
+        for aor in ["sip:a@x.com", "sip:b@x.com", "sip:c@x.com"] {
+            backend
+                .save(aor, std::slice::from_ref(&stored))
+                .await
+                .unwrap();
+        }
+        let registrar = Registrar::default();
+        registrar.set_backend_writer(spawn_backend_writer(backend));
+
+        assert_eq!(registrar.aor_count(), 0, "in-memory map is empty");
+        assert_eq!(registrar.registration_count().await, Some(3));
+    }
+
+    #[tokio::test]
+    async fn registration_count_is_the_local_count_without_a_backend() {
+        let registrar = Registrar::default();
+        assert_eq!(registrar.registration_count().await, Some(0));
     }
 
     #[tokio::test]

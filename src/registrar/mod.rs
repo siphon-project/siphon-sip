@@ -1238,15 +1238,36 @@ impl Registrar {
             .count()
     }
 
-    /// Set `siphon_registrations_active` to [`aor_count`](Self::aor_count).
-    /// The gauge is this count, taken when it is read (the admin `/metrics`
-    /// and `/admin/metrics.json`), never a running sum: the paths that add and
-    /// remove bindings (REGISTER, expiry, de-REGISTER, a shared-store merge,
-    /// restore eviction, force-unregister) each nudged it, and on a live node
-    /// their sum walked below zero.
-    pub fn publish_registration_count(&self) {
+    /// Set `siphon_registrations_active` to
+    /// [`registration_count`](Self::registration_count). The gauge is this
+    /// count, taken when it is read (the admin `/metrics`,
+    /// `/admin/metrics.json` and the standalone Prometheus endpoint), never a
+    /// running sum: the paths that add and remove bindings (REGISTER, expiry,
+    /// de-REGISTER, a shared-store merge, restore eviction, force-unregister)
+    /// each nudged it, and on a live node their sum walked below zero. When
+    /// the store does not answer, the gauge keeps its last value.
+    pub async fn publish_registration_count(&self) {
+        let Some(count) = self.registration_count().await else {
+            return;
+        };
         if let Some(metrics) = crate::metrics::try_metrics() {
-            metrics.registrations_active.set(self.aor_count() as i64);
+            metrics.registrations_active.set(count as i64);
+        }
+    }
+
+    /// The registrations the gauge reports: with a backend, the store's count
+    /// ([`aor_count_distributed`](Self::aor_count_distributed)), the same on
+    /// every node that shares it. The local map is not that figure: it holds
+    /// a copy of every AoR a lookup read through from the store, so it counts
+    /// registrations served by other nodes too. Without a backend, the local
+    /// map is the registrar. `None` when the store does not answer.
+    pub async fn registration_count(&self) -> Option<usize> {
+        match self.aor_count_distributed().await {
+            Ok(count) => Some(count),
+            Err(error) => {
+                tracing::warn!(%error, "registrations gauge: the registrar store did not answer the count; the gauge keeps its last value");
+                None
+            }
         }
     }
 

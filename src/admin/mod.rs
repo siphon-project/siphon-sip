@@ -357,7 +357,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 /// `GET /metrics` — Prometheus text format scrape endpoint.
 async fn metrics_handler(State(state): State<AdminState>) -> impl IntoResponse {
-    refresh_live_gauges(&state);
+    refresh_live_gauges(&state).await;
     let body = crate::metrics::encode_metrics();
     (
         StatusCode::OK,
@@ -791,12 +791,12 @@ async fn stats_handler(State(state): State<AdminState>) -> impl IntoResponse {
 /// their sum walked below zero. The store gauges are otherwise only published
 /// by the 30 s dispatcher sweep, far too coarse for a dashboard polling every
 /// 2 s; their inputs are O(1) `len()` reads.
-fn refresh_live_gauges(state: &AdminState) {
+async fn refresh_live_gauges(state: &AdminState) {
     crate::metrics::update_uptime();
     let Some(metrics) = crate::metrics::try_metrics() else {
         return;
     };
-    state.registrar.publish_registration_count();
+    state.registrar.publish_registration_count().await;
     crate::dispatcher::publish_store_gauges(
         metrics,
         state
@@ -821,10 +821,14 @@ async fn metrics_json_handler(State(state): State<AdminState>) -> impl IntoRespo
     crate::metrics::update_memory_stats();
 
     let uptime = state.start_time.elapsed().as_secs();
-    let registrations = state.registrar.aor_count();
     let version = env!("CARGO_PKG_VERSION");
 
-    refresh_live_gauges(&state);
+    refresh_live_gauges(&state).await;
+    // The figure the gauge reports, so the JSON and `/metrics` agree.
+    let registrations = match crate::metrics::try_metrics() {
+        Some(metrics) => metrics.registrations_active.get().max(0) as usize,
+        None => state.registrar.aor_count(),
+    };
 
     let Some(metrics) = crate::metrics::try_metrics() else {
         return Json(serde_json::json!({
