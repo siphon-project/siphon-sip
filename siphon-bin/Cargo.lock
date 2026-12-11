@@ -3313,7 +3313,7 @@ dependencies = [
 [[package]]
 name = "siphon-sip"
 version = "1.22.4"
-source = "git+https://github.com/siphon-project/siphon-sip?branch=main#ecd1e94b8501001be186b2d45a3c76ef8a9d858e"
+source = "git+https://github.com/siphon-project/siphon-sip?branch=main#ac761c40b9e683241ef111b9af04fbf16daf4e57"
 dependencies = [
  "aes",
  "arc-swap",
@@ -3650,7 +3650,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.4",
  "windows-sys 0.61.2",
