@@ -774,6 +774,27 @@ pub(super) async fn send_liveness_network_dereg(
     private_identity: Option<&str>,
 ) {
     let routes = context.registrar.service_routes(aor);
+    send_network_dereg(
+        &context.uac_sender,
+        &context.dns_resolver,
+        aor,
+        contact_uri,
+        private_identity,
+        &routes,
+    )
+    .await;
+}
+
+/// [`send_liveness_network_dereg`] over `routes` given by the caller, for a
+/// binding whose AoR no longer holds them (a binding a restart dropped).
+pub(super) async fn send_network_dereg(
+    uac_sender: &UacSender,
+    dns_resolver: &SipResolver,
+    aor: &str,
+    contact_uri: &str,
+    private_identity: Option<&str>,
+    routes: &[String],
+) {
     let top_route = match routes.first() {
         Some(route) => route.clone(),
         None => {
@@ -795,8 +816,7 @@ pub(super) async fn send_liveness_network_dereg(
     } else {
         "sip"
     };
-    let targets = context
-        .dns_resolver
+    let targets = dns_resolver
         .resolve(&route_uri.host, route_uri.port, scheme, Some("udp"))
         .await;
     let destination = match targets.first() {
@@ -808,7 +828,7 @@ pub(super) async fn send_liveness_network_dereg(
     };
 
     let register =
-        match build_dereg_register(aor, contact_uri, private_identity, &routes, destination) {
+        match build_dereg_register(aor, contact_uri, private_identity, routes, destination) {
             Ok(message) => message,
             Err(error) => {
                 warn!(aor = %aor, %error, "registrar liveness: failed to build de-REGISTER");
@@ -816,9 +836,7 @@ pub(super) async fn send_liveness_network_dereg(
             }
         };
     info!(aor = %aor, %destination, "registrar liveness: sending network de-REGISTER (Expires: 0) to S-CSCF");
-    context
-        .uac_sender
-        .send_request(register, destination, Transport::Udp);
+    uac_sender.send_request(register, destination, Transport::Udp);
 }
 
 /// Parse a Route/Service-Route header value (`<sip:host:port;lr>`) into a
