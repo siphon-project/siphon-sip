@@ -12,7 +12,7 @@ use siphon_control_client::sip::{
     AorRing, DialOffer, DialOnAnswer, DialStrategy, DialTarget, OriginateMedia, OriginatePrivacy,
     PlaySource, RecordChannels, RecordDirection, RecordFormat, Ringback, RouteTarget,
     SessionRefresher, SessionTimer, SourceInput, SourceOptions, StreamChannels, StreamDirection,
-    StreamMode, TargetIdentity,
+    StreamMode, TargetIdentity, TransferTarget,
 };
 
 /// Extract one `route` target: a bare URI `str`, or a dict
@@ -693,4 +693,33 @@ pub(crate) fn extract_session_timer(object: &Bound<'_, PyAny>) -> PyResult<Sessi
         }
     }
     Ok(timer)
+}
+
+/// The target of a transfer verb: a URI, or a registered AoR — never both.
+/// `route` is the route set of a URI target's INVITE: an AoR follows its own
+/// binding's Path, and with no target the Refer-To is dialled as the referrer
+/// wrote it, so a route set beside either is refused rather than dropped.
+pub(crate) fn transfer_target(
+    verb: &str,
+    target: Option<String>,
+    aor: Option<String>,
+    route: Option<Vec<String>>,
+) -> PyResult<Option<TransferTarget>> {
+    let route = route.unwrap_or_default();
+    match (target, aor) {
+        (Some(_), Some(_)) => Err(PyValueError::new_err(format!(
+            "{verb} takes a target URI or aor=, not both"
+        ))),
+        (Some(uri), None) if route.is_empty() => Ok(Some(TransferTarget::Uri(uri))),
+        (Some(uri), None) => Ok(Some(TransferTarget::uri_routed(uri, route))),
+        (None, Some(_)) if !route.is_empty() => Err(PyValueError::new_err(format!(
+            "{verb} route= applies to a target URI: an aor= routes each contact over its \
+                 own binding's Path"
+        ))),
+        (None, Some(aor)) => Ok(Some(TransferTarget::Aor(aor))),
+        (None, None) if !route.is_empty() => Err(PyValueError::new_err(format!(
+            "{verb} route= needs the target URI it is the route set of"
+        ))),
+        (None, None) => Ok(None),
+    }
 }
