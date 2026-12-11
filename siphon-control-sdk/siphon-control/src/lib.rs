@@ -85,6 +85,7 @@ use siphon_control_client::{ClientConfig, ControlError as ClientError, ServerCon
 
 mod args;
 mod call;
+mod replies;
 
 use args::{
     extract_aor_ring, extract_headers, extract_privacy, extract_session_timer,

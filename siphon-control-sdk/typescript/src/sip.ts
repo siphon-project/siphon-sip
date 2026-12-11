@@ -1102,6 +1102,26 @@ export interface Recording {
   recordingId?: string;
 }
 
+/**
+ * Which channel of a running recording one direction of an added source is
+ * summed into. A mono recording has one channel, and `left` and `right` both
+ * mean it.
+ */
+export type SourceInput = "left" | "right" | "none";
+
+/** Where {@link Call.recordAddSource} sums the source in; at least one direction. */
+export interface SourceOptions {
+  /** Where what the source's party says goes. */
+  ingress?: SourceInput;
+  /** Where what the source's party is sent goes (a bot's side of a consult). */
+  egress?: SourceInput;
+  /**
+   * Record silence in place of what this call is sent while the source is on:
+   * the consult replaces the hold music in the file.
+   */
+  muteOwnerEgress?: boolean;
+}
+
 function dialTargetToWire(target: DialTarget): unknown {
   const uri = (target as { uri?: unknown }).uri;
   const aor = (target as { aor?: unknown }).aor;
@@ -1283,6 +1303,23 @@ export function recordStopArgs(recordingId?: string): Record<string, unknown> {
   // Absent, not null — which is what makes the server stop every recording on
   // the call rather than one named `null`.
   return recordingId === undefined ? {} : { recording_id: recordingId };
+}
+
+export function recordAddSourceArgs(
+  recordingId: string,
+  sourceChannel: string,
+  options: SourceOptions,
+): Record<string, unknown> {
+  const args: Record<string, unknown> = {
+    recording_id: recordingId,
+    source_channel: sourceChannel,
+  };
+  // An unrecorded direction and the default owner egress stay absent: the
+  // server's defaults, not this SDK's copy of them.
+  if (options.ingress !== undefined && options.ingress !== "none") args.ingress = options.ingress;
+  if (options.egress !== undefined && options.egress !== "none") args.egress = options.egress;
+  if (options.muteOwnerEgress) args.owner_egress = "mute";
+  return args;
 }
 
 /**
@@ -2244,6 +2281,39 @@ export class Call {
    */
   async recordStop(recordingId?: string): Promise<void> {
     await this.sip(SipVerb.RecordStop, recordStopArgs(recordingId));
+  }
+
+  /**
+   * Sum another channel this app owns into `recordingId`, a recording running
+   * on this call: a warm transfer's consult, on the caller's timeline, inside
+   * the hold.
+   *
+   * The recording never ends because of the source. `RecordingSourceRemoved`
+   * fires on this channel when it comes off, with reason `requested`,
+   * `source_ended` or `source_released` (its media moved where the recording
+   * cannot follow, as a bridge does). A channel of another app is `forbidden`;
+   * a backend that is not siphon-rtp 1.4.0+ is `unsupported_verb`.
+   */
+  async recordAddSource(
+    recordingId: string,
+    sourceChannel: string,
+    options: SourceOptions,
+  ): Promise<void> {
+    await this.sip(
+      SipVerb.RecordAddSource,
+      recordAddSourceArgs(recordingId, sourceChannel, options),
+    );
+  }
+
+  /**
+   * Take `sourceChannel` off `recordingId`; the recording goes on. Resolves on
+   * the accept, and `RecordingSourceRemoved` with reason `requested` follows.
+   */
+  async recordRemoveSource(recordingId: string, sourceChannel: string): Promise<void> {
+    await this.sip(SipVerb.RecordRemoveSource, {
+      recording_id: recordingId,
+      source_channel: sourceChannel,
+    });
   }
 
   // --- escape hatch + events --------------------------------------------

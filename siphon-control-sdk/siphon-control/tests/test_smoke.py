@@ -235,6 +235,8 @@ def test_module_surface():
         "dial",
         "record_start",
         "record_stop",
+        "record_add_source",
+        "record_remove_source",
         "drop",
         "cancel_dial",
     ):
@@ -1788,6 +1790,81 @@ def test_record_verbs_roundtrip():
             assert frames[3]["args"] == {}
             assert len(refused) == 3, refused
             assert "ogg_opus" in refused[2], refused
+
+            client.shutdown()
+            with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
+                await asyncio.wait_for(run_task, timeout=5)
+
+    asyncio.run(scenario())
+
+
+def test_record_source_verbs_roundtrip():
+    """`call.record_add_source(...)` / `call.record_remove_source(...)` emit the
+    exact args the server parses, and an unknown direction is refused locally."""
+
+    async def scenario():
+        frames = []
+        refused = []
+
+        def reply(frame):
+            state = "added" if frame["verb"] == "record_add_source" else "removing"
+            return {"channel": "ch1", "state": state, **frame["args"]}
+
+        stub = _verb_stub({"record_add_source", "record_remove_source"}, reply, frames)
+        async with websockets.serve(
+            stub, "127.0.0.1", 0, subprotocols=[SUBPROTOCOL]
+        ) as server:
+            port = server.sockets[0].getsockname()[1]
+            url = f"ws://127.0.0.1:{port}/control/ws"
+            client = ControlClient(app=APP, token=TOKEN, url=url)
+            done = asyncio.get_event_loop().create_future()
+
+            @client.on_call
+            async def handle(call):
+                await call.record_add_source(
+                    "rec-1", "consult", ingress="right", egress="left", owner_egress="mute"
+                )
+                await call.record_add_source("rec-1", "consult", ingress="left")
+                await call.record_remove_source("rec-1", "consult")
+                for kwargs in (
+                    {"ingress": "both"},
+                    {"egress": "centre"},
+                    {"ingress": "left", "owner_egress": "drop"},
+                ):
+                    try:
+                        call.record_add_source("rec-1", "consult", **kwargs)
+                    except ValueError as error:
+                        refused.append(str(error))
+                if not done.done():
+                    done.set_result(True)
+
+            await client.connect()
+            run_task = asyncio.ensure_future(client.run())
+            await asyncio.sleep(0.3)
+            await client.command("test_push_stasis")
+            await asyncio.wait_for(done, timeout=5)
+
+            assert frames[0]["module"] == "sip"
+            assert frames[0]["verb"] == "record_add_source"
+            assert frames[0]["target"]["channel"] == "ch1"
+            assert frames[0]["args"] == {
+                "recording_id": "rec-1",
+                "source_channel": "consult",
+                "ingress": "right",
+                "egress": "left",
+                "owner_egress": "mute",
+            }
+            # An unrecorded direction and the default owner egress stay absent.
+            assert frames[1]["args"] == {
+                "recording_id": "rec-1",
+                "source_channel": "consult",
+                "ingress": "left",
+            }
+            assert frames[2]["verb"] == "record_remove_source"
+            assert frames[2]["args"] == {"recording_id": "rec-1", "source_channel": "consult"}
+            assert len(frames) == 3, frames
+            assert len(refused) == 3, refused
+            assert "owner_egress" in refused[2], refused
 
             client.shutdown()
             with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):

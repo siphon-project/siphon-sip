@@ -11,7 +11,8 @@ use siphon_control_client::proto::sip::{PeerHangupPolicy, PlayRepeat};
 use siphon_control_client::sip::{
     AorRing, DialOffer, DialOnAnswer, DialStrategy, DialTarget, OriginateMedia, OriginatePrivacy,
     PlaySource, RecordChannels, RecordDirection, RecordFormat, Ringback, RouteTarget,
-    SessionRefresher, SessionTimer, StreamChannels, StreamDirection, StreamMode, TargetIdentity,
+    SessionRefresher, SessionTimer, SourceInput, SourceOptions, StreamChannels, StreamDirection,
+    StreamMode, TargetIdentity, TransferTarget,
 };
 
 /// Extract one `route` target: a bare URI `str`, or a dict
@@ -399,6 +400,37 @@ pub(crate) fn extract_record_format(format: Option<String>) -> PyResult<Option<R
     }
 }
 
+/// Parse `record_add_source(ingress=..., egress=..., owner_egress=...)`.
+pub(crate) fn extract_source_options(
+    ingress: Option<String>,
+    egress: Option<String>,
+    owner_egress: Option<String>,
+) -> PyResult<SourceOptions> {
+    let input = |key: &str, name: Option<String>| -> PyResult<SourceInput> {
+        match name {
+            None => Ok(SourceInput::None),
+            Some(name) => SourceInput::from_name(&name).ok_or_else(|| {
+                PyValueError::new_err(format!(
+                    "record_add_source {key} must be \"left\", \"right\" or \"none\", not {name:?}"
+                ))
+            }),
+        }
+    };
+    let mut options = SourceOptions::default()
+        .ingress(input("ingress", ingress)?)
+        .egress(input("egress", egress)?);
+    match owner_egress.as_deref() {
+        None | Some("record") => {}
+        Some("mute") => options = options.mute_owner_egress(),
+        Some(other) => {
+            return Err(PyValueError::new_err(format!(
+                "record_add_source owner_egress must be \"record\" or \"mute\", not {other:?}"
+            )))
+        }
+    }
+    Ok(options)
+}
+
 /// Parse `stream_start(mode=...)` / `stream_stop(mode=...)`.
 pub(crate) fn extract_stream_mode(mode: &str) -> PyResult<StreamMode> {
     StreamMode::from_name(mode).ok_or_else(|| {
@@ -661,4 +693,33 @@ pub(crate) fn extract_session_timer(object: &Bound<'_, PyAny>) -> PyResult<Sessi
         }
     }
     Ok(timer)
+}
+
+/// The target of a transfer verb: a URI, or a registered AoR — never both.
+/// `route` is the route set of a URI target's INVITE: an AoR follows its own
+/// binding's Path, and with no target the Refer-To is dialled as the referrer
+/// wrote it, so a route set beside either is refused rather than dropped.
+pub(crate) fn transfer_target(
+    verb: &str,
+    target: Option<String>,
+    aor: Option<String>,
+    route: Option<Vec<String>>,
+) -> PyResult<Option<TransferTarget>> {
+    let route = route.unwrap_or_default();
+    match (target, aor) {
+        (Some(_), Some(_)) => Err(PyValueError::new_err(format!(
+            "{verb} takes a target URI or aor=, not both"
+        ))),
+        (Some(uri), None) if route.is_empty() => Ok(Some(TransferTarget::Uri(uri))),
+        (Some(uri), None) => Ok(Some(TransferTarget::uri_routed(uri, route))),
+        (None, Some(_)) if !route.is_empty() => Err(PyValueError::new_err(format!(
+            "{verb} route= applies to a target URI: an aor= routes each contact over its \
+                 own binding's Path"
+        ))),
+        (None, Some(aor)) => Ok(Some(TransferTarget::Aor(aor))),
+        (None, None) if !route.is_empty() => Err(PyValueError::new_err(format!(
+            "{verb} route= needs the target URI it is the route set of"
+        ))),
+        (None, None) => Ok(None),
+    }
 }

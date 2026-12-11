@@ -1689,6 +1689,8 @@ fn is_media_verb_splits_media_from_sip() {
         "stream_stop",
         "record_start",
         "record_stop",
+        "record_add_source",
+        "record_remove_source",
     ] {
         assert!(
             is_media_verb(verb),

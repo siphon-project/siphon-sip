@@ -54,6 +54,7 @@ mod data_channel;
 mod events;
 mod far_leg;
 mod identity;
+mod live_source;
 mod node_features;
 mod offer_local;
 mod per_call;
@@ -74,6 +75,7 @@ use events::{
     convert_event, convert_leg_summary, play_end_reason_from_proto, ws_bridge_end_reason_from_proto,
 };
 pub use identity::set_controller_id;
+pub use live_source::{AddSourceRequest, SourceChannel};
 pub(crate) use per_call::{frame_scope, in_frame_scope};
 pub use scope::CallScope;
 use scope::CallScopes;

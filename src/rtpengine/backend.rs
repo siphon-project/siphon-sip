@@ -89,6 +89,10 @@ struct RecordingTrack {
     retired_for_bridge: bool,
     /// When the session was deleted, from which the finish report is awaited.
     session_ended: Option<std::time::Instant>,
+    /// Calls added to the recording (`record_add_source`) and still on it:
+    /// each source's engine call-id, and whether siphon retired that call's
+    /// session itself to form a bridge. Dropped with the recording.
+    sources: Vec<(String, bool)>,
 }
 
 impl MediaBackend {
@@ -131,7 +135,34 @@ impl MediaBackend {
             if recording.call_id == call_id {
                 recording.retired_for_bridge = true;
             }
+            for (source, retired) in &mut recording.sources {
+                if source == call_id {
+                    *retired = true;
+                }
+            }
         }
+    }
+
+    /// The engine took source `source_call_id` off recording `recording_id`.
+    /// Returns whether siphon had retired that source's session itself to form
+    /// a bridge, which the engine can only report as the source ending.
+    pub fn recording_source_removed(recording_id: &str, source_call_id: &str) -> bool {
+        let Some(mut recording) = ACTIVE_RECORDINGS.get_mut(recording_id) else {
+            return false;
+        };
+        let position = recording
+            .sources
+            .iter()
+            .position(|(source, _)| source == source_call_id);
+        position.is_some_and(|position| recording.sources.remove(position).1)
+    }
+
+    /// Sources siphon added to `recording_id` and has not seen come off.
+    #[cfg(test)]
+    pub(crate) fn recording_sources_awaited(recording_id: &str) -> usize {
+        ACTIVE_RECORDINGS
+            .get(recording_id)
+            .map_or(0, |recording| recording.sources.len())
     }
 
     /// The engine reported recording `recording_id` finished. Returns whether
@@ -165,6 +196,7 @@ impl MediaBackend {
                 call_id: call_id.to_string(),
                 retired_for_bridge: false,
                 session_ended: None,
+                sources: Vec::new(),
             },
         );
     }
@@ -410,6 +442,74 @@ impl MediaBackend {
             }),
             Self::RtpProxy(_) => Err(RtpEngineError::Unsupported {
                 operation: "record_start",
+                backend: "rtpproxy",
+            }),
+        }
+    }
+
+    /// Sum another call into a running recording (`record_add_source`).
+    /// siphon-rtp only: the other engines have no running recording to add to.
+    pub async fn add_recording_source(
+        &self,
+        call_id: &str,
+        from_tag: &str,
+        request: &super::siphon_rtp::AddSourceRequest,
+    ) -> Result<(), RtpEngineError> {
+        match self {
+            Self::SiphonRtp(set) => {
+                // Tracked before the command goes out: the engine's events are
+                // dispatched apart from its replies, so a bridge retiring the
+                // source, or the source's removal, can be seen while the add is
+                // still awaited, and must find the source to act on.
+                if let Some(mut recording) = ACTIVE_RECORDINGS.get_mut(&request.recording_id) {
+                    recording
+                        .sources
+                        .push((request.source_call_id.clone(), false));
+                }
+                let result = set.add_recording_source(call_id, from_tag, request).await;
+                if result.is_err() {
+                    Self::recording_source_removed(&request.recording_id, &request.source_call_id);
+                }
+                result
+            }
+            Self::RtpEngine(_) => Err(RtpEngineError::Unsupported {
+                operation: "record_add_source",
+                backend: "rtpengine",
+            }),
+            Self::RtpProxy(_) => Err(RtpEngineError::Unsupported {
+                operation: "record_add_source",
+                backend: "rtpproxy",
+            }),
+        }
+    }
+
+    /// Take a source off a running recording (`record_remove_source`); the
+    /// recording goes on.
+    pub async fn remove_recording_source(
+        &self,
+        call_id: &str,
+        from_tag: &str,
+        recording_id: &str,
+        source_call_id: &str,
+        source_from_tag: &str,
+    ) -> Result<(), RtpEngineError> {
+        match self {
+            Self::SiphonRtp(set) => {
+                set.remove_recording_source(
+                    call_id,
+                    from_tag,
+                    recording_id,
+                    source_call_id,
+                    source_from_tag,
+                )
+                .await
+            }
+            Self::RtpEngine(_) => Err(RtpEngineError::Unsupported {
+                operation: "record_remove_source",
+                backend: "rtpengine",
+            }),
+            Self::RtpProxy(_) => Err(RtpEngineError::Unsupported {
+                operation: "record_remove_source",
                 backend: "rtpproxy",
             }),
         }

@@ -111,6 +111,7 @@ export type {
   RegistrantChangedPayload,
   OutboundRegistrationsReply,
   PlayFinishedPayload,
+  RecordingSourceRemovedPayload,
   WsTeeStartedPayload,
   WsTeeEndedPayload,
   WsBridgeStartedPayload,
@@ -141,6 +142,7 @@ export {
   dialArgs,
   recordStartArgs,
   recordStopArgs,
+  recordAddSourceArgs,
 } from "./sip";
 export type {
   AppEvent,
@@ -158,6 +160,8 @@ export type {
   RecordingAcceptOptions,
   RecordOptions,
   Recording,
+  SourceInput,
+  SourceOptions,
   OriginateMedia,
   OriginateOptions,
   OriginatedGroup,

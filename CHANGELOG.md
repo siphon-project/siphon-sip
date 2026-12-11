@@ -13,6 +13,10 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Added
+
+- **Control: add a call to a running recording.** `record_add_source {recording_id, source_channel, ingress, egress, owner_egress}` sums another channel of the same app into a recording running on this one, on its timeline (a warm transfer's consult inside the caller's recording), and `record_remove_source` takes it off. `RecordingSourceRemoved {recording_id, source_channel, reason}` reaches the recording's channel when a source comes off: `requested`, `source_ended`, or `source_released` when its media moved where the recording cannot follow, a bridge siphon formed included. The recording never ends because of a source. Needs siphon-rtp 1.4.0 (`record_live_sources`); both calls on the same engine instance. Typed in the Rust, Python and TypeScript control SDKs.
+
 ## [1.23.0] — 2026-12-11
 
 ### Added
