@@ -9,9 +9,9 @@ use crate::config::PrometheusConfig;
 /// count when it is read, as on the admin `/metrics`: the gauge is no longer a
 /// running sum, so without this a node serving Prometheus without the admin API
 /// read 0 however many were registered.
-pub(super) fn prometheus_scrape(registrar: Option<&crate::registrar::Registrar>) -> String {
+pub(super) async fn prometheus_scrape(registrar: Option<&crate::registrar::Registrar>) -> String {
     if let Some(registrar) = registrar {
-        registrar.publish_registration_count();
+        registrar.publish_registration_count().await;
     }
     crate::metrics::encode_metrics()
 }
@@ -35,6 +35,7 @@ pub(super) fn spawn(prom_config: &PrometheusConfig) {
                 prometheus_scrape(
                     crate::script::api::registrar_arc().map(|registrar| registrar.as_ref()),
                 )
+                .await
             }),
         );
         if let Some(layer) = cors.as_ref().and_then(crate::cors::build_cors_layer) {

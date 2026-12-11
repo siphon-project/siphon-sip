@@ -20,6 +20,7 @@ entry, but a working config keeps working.
 
 ### Fixed
 
+- `siphon_registrations_active` with a registrar backend (Redis, Postgres) is the store's count, the same on every node that shares it. It was the size of the node's own map, which behind a shared store also holds a copy of every AoR a lookup read through from it, so each node of a cluster reported the registrations it served plus those of its peers it had looked up, and a dashboard that summed the nodes counted each registration once per node. When the store does not answer, the gauge keeps its last value and a warning is logged. `/admin/metrics.json` reports the same figure. Without a backend nothing changes.
 - A send by address over the app transport to a listener's front door (the ACK for an originated call's 2xx) reaches it over the door's connection instead of being refused.
 - IPsec: `@ipsec.on_restored_binding_dropped`, called once per binding a restart restored but dropped because its security associations did not survive, as `handler(aor, contact, owned_elsewhere)`. The drop runs before the script exists, so until now a script never heard of it and those UEs stayed unreachable for terminating requests until their next refresh.
 - SBI: `sbi.pcscf_restoration(ue_ipv4|ue_ipv6, dnn=, supi=, ip_domain=, pcf_uri=)`, the P-CSCF restoration custom operation of Npcf_PolicyAuthorization (TS 29.514 clause 4.2.2.27). Returns `"requested"` or `"no_session"` (500 `PDU_SESSION_NOT_AVAILABLE`), raises `RuntimeError` otherwise.
