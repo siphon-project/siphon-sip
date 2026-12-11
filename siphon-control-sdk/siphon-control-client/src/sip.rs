@@ -43,7 +43,8 @@ pub use crate::dial::{
     TargetIdentity,
 };
 pub use crate::recording::{
-    RecordChannels, RecordDirection, RecordFormat, RecordOptions, Recording,
+    RecordChannels, RecordDirection, RecordFormat, RecordOptions, Recording, SourceInput,
+    SourceOptions,
 };
 pub use crate::route_target::RouteTarget;
 use crate::server::{ControlServer, ServerConfig};
@@ -2718,6 +2719,58 @@ mod tests {
         // Absent, not null — which is what makes the server stop every
         // recording on the call rather than one named `null`.
         assert_eq!(calls[1].args, json!({}));
+    }
+
+    #[tokio::test]
+    async fn record_add_source_names_the_source_and_only_the_directions_asked_for() {
+        let recorder = recorder(json!({ "channel": "ch1", "state": "added" }));
+        let transport: Arc<dyn CommandTransport> = recorder.clone();
+        let call = make_call(transport);
+        call.record_add_source(
+            "rec-1",
+            "consult",
+            SourceOptions::default()
+                .ingress(SourceInput::Right)
+                .egress(SourceInput::Left)
+                .mute_owner_egress(),
+        )
+        .await
+        .expect("record_add_source");
+        call.record_add_source(
+            "rec-1",
+            "consult",
+            SourceOptions::default().ingress(SourceInput::Left),
+        )
+        .await
+        .expect("record_add_source");
+        call.record_remove_source("rec-1", "consult")
+            .await
+            .expect("record_remove_source");
+
+        let calls = lock(&recorder.calls).clone();
+        assert_eq!(calls[0].verb, "record_add_source");
+        assert_eq!(calls[0].target, json!({ "channel": "ch1" }));
+        assert_eq!(
+            calls[0].args,
+            json!({
+                "recording_id": "rec-1",
+                "source_channel": "consult",
+                "ingress": "right",
+                "egress": "left",
+                "owner_egress": "mute",
+            })
+        );
+        // An unrecorded direction and the default owner egress stay absent:
+        // the server's defaults, not this SDK's copy of them.
+        assert_eq!(
+            calls[1].args,
+            json!({ "recording_id": "rec-1", "source_channel": "consult", "ingress": "left" })
+        );
+        assert_eq!(calls[2].verb, "record_remove_source");
+        assert_eq!(
+            calls[2].args,
+            json!({ "recording_id": "rec-1", "source_channel": "consult" })
+        );
     }
 
     fn streaming_result() -> serde_json::Value {

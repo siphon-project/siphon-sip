@@ -774,6 +774,151 @@ async def case_record(app: App, session: Session, event: dict, verdict: Verdict)
     verdict.check("stasis_end_delivered", True, json.dumps(end.get("payload")))
 
 
+RECORD_CONSULT_TARGET = os.environ.get(
+    "CONTROL_RECORD_CONSULT_TARGET", "sip:consult@172.20.1.11:5060"
+)
+
+
+async def case_record_source(
+    app: App, session: Session, event: dict, verdict: Verdict
+) -> None:
+    """A consult summed into the caller's running recording, and taken off it.
+
+    The warm-transfer shape: the caller is recorded, the app places a consult
+    from the same connection, and the consult belongs in the caller's file. The
+    add and the remove are each an accept; `RecordingSourceRemoved` is what says
+    the source came off, and the recording carrying on past the consult hanging
+    up is what the `RecordingFinished` at the end proves (reason `stopped`, not
+    an end the consult caused).
+    """
+    channel = event.get("channel") or ""
+    # Both directions on their own channels: muting what the caller is sent
+    # (the hold music) needs it apart from the caller's voice.
+    started = await session.command(
+        "record_start",
+        {"direction": "both", "channels": "stereo"},
+        target={"channel": channel},
+    )
+    recording_id = (started.get("result") or {}).get("recording_id")
+    verdict.check(
+        "record_start_accepted",
+        started.get("status") == "ok" and bool(recording_id),
+        json.dumps(started),
+    )
+
+    consult = f"{channel}-consult"
+    placed = await session.command(
+        "originate",
+        {
+            "channel": consult,
+            "to": RECORD_CONSULT_TARGET,
+            "media": True,
+            "profile": "voice_ai",
+            "timeout": 20,
+        },
+    )
+    verdict.check(
+        "consult_originated",
+        placed.get("status") == "ok",
+        json.dumps(placed),
+    )
+    await session.wait_event(
+        lambda frame: frame.get("event") == "ChannelStateChange"
+        and frame.get("channel") == consult
+        and (frame.get("payload") or {}).get("state") == "answered",
+    )
+
+    def add(extra: dict) -> dict:
+        return {"recording_id": recording_id, "source_channel": consult, **extra}
+
+    async def removed(reason: str) -> None:
+        frame = await session.wait_event(
+            lambda frame: frame.get("event") == "RecordingSourceRemoved"
+            and frame.get("channel") == channel,
+            timeout=10,
+        )
+        payload = frame.get("payload") or {}
+        verdict.check(
+            f"source_removed_{reason}",
+            payload.get("recording_id") == recording_id
+            and payload.get("source_channel") == consult
+            and payload.get("reason") == reason,
+            json.dumps(payload),
+        )
+
+    # Refused before the engine: the recording as its own source, and an add
+    # that records neither direction.
+    for name, args in (
+        ("own_channel_refused", {"recording_id": recording_id, "source_channel": channel, "ingress": "left"}),
+        ("silent_source_refused", add({})),
+    ):
+        refused = await session.command("record_add_source", args, target={"channel": channel})
+        verdict.check(
+            name,
+            refused.get("status") == "error"
+            and (refused.get("error") or {}).get("code") == "bad_request",
+            json.dumps(refused),
+        )
+
+    added = await session.command(
+        "record_add_source",
+        add({"ingress": "right", "egress": "right", "owner_egress": "mute"}),
+        target={"channel": channel},
+    )
+    verdict.check(
+        "record_add_source_accepted",
+        added.get("status") == "ok" and (added.get("result") or {}).get("state") == "added",
+        json.dumps(added),
+    )
+    # The engine refuses the same source twice, and siphon passes it on.
+    again = await session.command(
+        "record_add_source", add({"ingress": "right"}), target={"channel": channel}
+    )
+    verdict.check("duplicate_source_refused", again.get("status") == "error", json.dumps(again))
+
+    taken_off = await session.command(
+        "record_remove_source",
+        {"recording_id": recording_id, "source_channel": consult},
+        target={"channel": channel},
+    )
+    verdict.check(
+        "record_remove_source_accepted",
+        taken_off.get("status") == "ok"
+        and (taken_off.get("result") or {}).get("state") == "removing",
+        json.dumps(taken_off),
+    )
+    await removed("requested")
+
+    readded = await session.command(
+        "record_add_source", add({"ingress": "right"}), target={"channel": channel}
+    )
+    verdict.check("record_add_source_again", readded.get("status") == "ok", json.dumps(readded))
+
+    # The consult hangs up; the recording must not.
+    await session.command("hangup", {}, target={"channel": consult})
+    await removed("source_ended")
+
+    stop = await session.command(
+        "record_stop", {"recording_id": recording_id}, target={"channel": channel}
+    )
+    verdict.check("record_stop_accepted", stop.get("status") == "ok", json.dumps(stop))
+    finished = await session.wait_event(
+        lambda frame: frame.get("event") == "RecordingFinished"
+        and frame.get("channel") == channel,
+        timeout=10,
+    )
+    payload = finished.get("payload") or {}
+    verdict.check(
+        "recording_outlived_its_source",
+        payload.get("recording_id") == recording_id and payload.get("reason") == "stopped",
+        json.dumps(payload),
+    )
+
+    await session.command("hangup", {}, target={"channel": channel})
+    end = await session.wait_event(is_end(channel))
+    verdict.check("stasis_end_delivered", True, json.dumps(end.get("payload")))
+
+
 async def case_early(app: App, session: Session, event: dict, verdict: Verdict) -> None:
     """Early media anchored on the engine, played into, then answered.
 
@@ -1006,6 +1151,7 @@ CASES = {
     "info": case_info,
     "inbound": case_inbound,
     "record": case_record,
+    "record-source": case_record_source,
     "early": case_early,
     "owner": case_owner,
     "resync": case_resync,

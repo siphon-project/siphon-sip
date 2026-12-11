@@ -2257,6 +2257,15 @@ jobs:
       - name: Recording verbs on a leg anchored with no WebSocket bridge
         run: docker compose -f sipp/docker-compose.yaml --profile control up --abort-on-container-exit --exit-code-from sipp-control-record-uac sipp-control-record-uac
 
+      # The consult UAS is started first and left to exit on its own: the app
+      # originates the consult as soon as the caller is handed over.
+      - name: A consult summed into the caller's running recording, taken off, and ended
+        run: |
+          docker compose -f sipp/docker-compose.yaml --profile control up -d sipp-control-record-consult-uas
+          docker compose -f sipp/docker-compose.yaml --profile control up --abort-on-container-exit --exit-code-from sipp-control-record-source-uac sipp-control-record-source-uac
+          docker compose -f sipp/docker-compose.yaml --profile control logs sipp-control-record-consult-uas
+          test "$(docker wait "$(docker compose -f sipp/docker-compose.yaml --profile control ps -aq sipp-control-record-consult-uas)")" = "0"
+
       - name: Early media anchored on the engine, played into, then answered
         run: docker compose -f sipp/docker-compose.yaml --profile control up --abort-on-container-exit --exit-code-from sipp-control-early-uac sipp-control-early-uac
 
@@ -2308,6 +2317,7 @@ jobs:
           assert_verdict media    control-app-edge.log
           assert_verdict info     control-app-edge.log
           assert_verdict record   control-app-edge.log
+          assert_verdict record-source control-app-edge.log
           assert_verdict early    control-app-edge.log
           assert_verdict owner    control-app-ivr.log
           assert_verdict resync   control-app-ivr.log
@@ -2317,6 +2327,14 @@ jobs:
           assert_performed stop_media
           assert_performed start_recording
           assert_performed stop_recording
+          assert_performed add_recording_source
+          assert_performed remove_recording_source
+          # The source came off when the consult's call ended, pushed by the
+          # engine and not merely asked for.
+          if ! grep '"pushed": "recording_source_removed"' mock-control-rtp.log | grep -q '"reason": "source_ended"'; then
+            echo "the engine never reported the consult's source as ended"
+            fail=1
+          fi
           # The handle on the stop itself, not just the verb: the engine
           # refuses an id it never issued, so a siphon that dropped it would
           # have stopped every recording on the call and still looked correct

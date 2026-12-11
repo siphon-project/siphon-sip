@@ -16,8 +16,8 @@ use crate::args::{
     build_play_source, extract_dial_offer, extract_dial_on_answer, extract_dial_strategy,
     extract_dial_targets, extract_headers, extract_play_repeat, extract_privacy,
     extract_record_channels, extract_record_direction, extract_record_format, extract_route_target,
-    extract_stream_channels, extract_stream_direction, extract_stream_mode, optional_media_flags,
-    parse_peer_hangup,
+    extract_source_options, extract_stream_channels, extract_stream_direction, extract_stream_mode,
+    optional_media_flags, parse_peer_hangup,
 };
 use crate::{attach_if_running, interpreter_gone, json_to_py, optional_json, to_pyerr};
 
@@ -1469,6 +1469,58 @@ impl Call {
         let call = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
             call.record_stop(recording_id.as_deref())
+                .await
+                .map_err(to_pyerr)
+        })
+    }
+
+    /// Sum another channel this app owns into ``recording_id``, a recording
+    /// running on this call: a warm transfer's consult, on the caller's
+    /// timeline, inside the hold.
+    ///
+    /// ``ingress`` is where what the source's party says goes, ``egress`` where
+    /// what it is sent goes: ``"left"``, ``"right"`` or ``"none"`` (the
+    /// default). At least one must be recorded. ``owner_egress="mute"`` records
+    /// silence in place of what this call is sent while the source is on, so
+    /// the consult replaces the hold music in the file.
+    ///
+    /// The recording never ends because of the source.
+    /// ``RecordingSourceRemoved`` fires on this channel when it comes off, with
+    /// ``reason`` ``requested``, ``source_ended`` or ``source_released`` (its
+    /// media moved where the recording cannot follow, as a bridge does).
+    /// A channel of another app raises ``"forbidden"``; a backend that is not
+    /// siphon-rtp 1.4.0+ raises ``"unsupported_verb"``.
+    #[pyo3(signature = (recording_id, source_channel, ingress=None, egress=None, owner_egress=None))]
+    fn record_add_source<'py>(
+        &self,
+        py: Python<'py>,
+        recording_id: String,
+        source_channel: String,
+        ingress: Option<String>,
+        egress: Option<String>,
+        owner_egress: Option<String>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let options = extract_source_options(ingress, egress, owner_egress)?;
+        let call = self.inner.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            call.record_add_source(&recording_id, &source_channel, options)
+                .await
+                .map_err(to_pyerr)
+        })
+    }
+
+    /// Take ``source_channel`` off ``recording_id``; the recording goes on.
+    /// Resolves on the accept, and ``RecordingSourceRemoved`` with reason
+    /// ``requested`` follows.
+    fn record_remove_source<'py>(
+        &self,
+        py: Python<'py>,
+        recording_id: String,
+        source_channel: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let call = self.inner.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            call.record_remove_source(&recording_id, &source_channel)
                 .await
                 .map_err(to_pyerr)
         })

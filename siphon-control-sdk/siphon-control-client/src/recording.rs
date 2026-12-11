@@ -1,4 +1,5 @@
-//! The typed `record_start` / `record_stop` surface.
+//! The typed `record_start` / `record_stop` / `record_add_source` /
+//! `record_remove_source` surface.
 //!
 //! Split from [`sip`](crate::sip) for the reason [`originate`](crate::originate)
 //! is: that file is at its size budget.
@@ -269,5 +270,150 @@ impl Call {
         self.sip(SipVerb::RecordStop, serde_json::Value::Object(args))
             .await
             .map(drop)
+    }
+}
+
+/// Which channel of a running recording one direction of an added source is
+/// summed into. A mono recording has one channel, and `Left` and `Right` both
+/// mean it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SourceInput {
+    /// Not recorded.
+    #[default]
+    None,
+    /// The left channel.
+    Left,
+    /// The right channel.
+    Right,
+}
+
+impl SourceInput {
+    /// The wire token the server parses.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            SourceInput::None => "none",
+            SourceInput::Left => "left",
+            SourceInput::Right => "right",
+        }
+    }
+
+    /// The input called `name`, in any case: `none`, `left` or `right`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "none" => Some(SourceInput::None),
+            "left" => Some(SourceInput::Left),
+            "right" => Some(SourceInput::Right),
+            _ => None,
+        }
+    }
+}
+
+/// Where [`Call::record_add_source`] sums the source in. At least one of
+/// `ingress` and `egress` must be recorded; the server refuses an add that
+/// records nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SourceOptions {
+    ingress: SourceInput,
+    egress: SourceInput,
+    mute_owner_egress: bool,
+}
+
+impl SourceOptions {
+    /// Where what the source's party says goes.
+    pub fn ingress(mut self, input: SourceInput) -> Self {
+        self.ingress = input;
+        self
+    }
+
+    /// Where what the source's party is sent goes (a bot's side of a consult).
+    pub fn egress(mut self, input: SourceInput) -> Self {
+        self.egress = input;
+        self
+    }
+
+    /// Record silence in place of what this call is sent while the source is
+    /// on: the consult replaces the hold music in the file, and the caller
+    /// still hears it.
+    pub fn mute_owner_egress(mut self) -> Self {
+        self.mute_owner_egress = true;
+        self
+    }
+
+    fn to_json(self, recording_id: &str, source_channel: &str) -> serde_json::Value {
+        let mut args = serde_json::Map::new();
+        args.insert("recording_id".to_string(), json!(recording_id));
+        args.insert("source_channel".to_string(), json!(source_channel));
+        for (key, input) in [("ingress", self.ingress), ("egress", self.egress)] {
+            if input != SourceInput::None {
+                args.insert(key.to_string(), json!(input.as_str()));
+            }
+        }
+        if self.mute_owner_egress {
+            args.insert("owner_egress".to_string(), json!("mute"));
+        }
+        serde_json::Value::Object(args)
+    }
+}
+
+impl Call {
+    /// Sum another channel this app owns into `recording_id`, a recording
+    /// running on this call: a warm transfer's consult, on the caller's
+    /// timeline, inside the hold.
+    ///
+    /// The recording never ends because of the source. `RecordingSourceRemoved`
+    /// fires on this channel when the source comes off, with reason
+    /// `requested`, `source_ended` (its call hung up) or `source_released` (its
+    /// media moved where the recording cannot follow, as a bridge does).
+    ///
+    /// ```no_run
+    /// # use siphon_control_client::sip::{Call, SourceInput, SourceOptions};
+    /// # async fn example(caller: &Call, consult: &Call) -> Result<(), siphon_control_client::ControlError> {
+    /// caller
+    ///     .record_add_source(
+    ///         "rec-1",
+    ///         consult.channel_id(),
+    ///         SourceOptions::default()
+    ///             .ingress(SourceInput::Right)
+    ///             .egress(SourceInput::Right)
+    ///             .mute_owner_egress(),
+    ///     )
+    ///     .await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// A channel of another app is `forbidden`; a recording that is not a
+    /// running single-call wav or Ogg Opus recording, a duplicate source or a
+    /// source on another engine instance is refused with the reason. A backend
+    /// that is not siphon-rtp 1.4.0+ resolves to
+    /// [`ControlError::is_unsupported_verb`].
+    pub async fn record_add_source(
+        &self,
+        recording_id: &str,
+        source_channel: &str,
+        options: SourceOptions,
+    ) -> Result<(), ControlError> {
+        self.sip(
+            SipVerb::RecordAddSource,
+            options.to_json(recording_id, source_channel),
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Take `source_channel` off `recording_id`; the recording goes on.
+    /// Resolves on the accept, and `RecordingSourceRemoved` with reason
+    /// `requested` follows.
+    pub async fn record_remove_source(
+        &self,
+        recording_id: &str,
+        source_channel: &str,
+    ) -> Result<(), ControlError> {
+        self.sip(
+            SipVerb::RecordRemoveSource,
+            json!({ "recording_id": recording_id, "source_channel": source_channel }),
+        )
+        .await
+        .map(drop)
     }
 }

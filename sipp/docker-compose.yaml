@@ -8215,6 +8215,63 @@ services:
     profiles:
       - control
 
+  # A consult summed into the caller's running recording. The consult is placed
+  # by the control application and answered here; it must be up before the
+  # caller dials, since the app originates it as soon as the caller is handed
+  # over. Not a dependency of the caller: it exits mid-case, when the consult
+  # hangs up, and that must not abort the caller's run.
+  sipp-control-record-consult-uas:
+    image: ctaloi/sipp:latest
+    volumes:
+      - .:/sipp/scenarios:ro
+    networks:
+      sipnet:
+        ipv4_address: 172.20.1.11
+    entrypoint:
+      - sipp
+      - -sf
+      - /sipp/scenarios/control_record_consult_uas.xml
+      - -p
+      - "5060"
+      - -m
+      - "1"
+      - -timeout
+      - "40"
+      - -timeout_error
+      - -trace_err
+    profiles:
+      - control
+
+  sipp-control-record-source-uac:
+    image: ctaloi/sipp:latest
+    depends_on:
+      siphon-control:
+        condition: service_healthy
+      control-app-edge:
+        condition: service_healthy
+      mock-control-rtp:
+        condition: service_healthy
+    volumes:
+      - .:/sipp/scenarios:ro
+    networks:
+      sipnet:
+        ipv4_address: 172.20.1.10
+    entrypoint:
+      - sipp
+      - "172.20.0.160:5060"
+      - -sf
+      - /sipp/scenarios/control_record_source_uac.xml
+      - -m
+      - "1"
+      - -l
+      - "1"
+      - -timeout
+      - "40"
+      - -timeout_error
+      - -trace_err
+    profiles:
+      - control
+
   # Early media anchored on the engine before answering (a 183 with its SDP).
   sipp-control-early-uac:
     image: ctaloi/sipp:latest
@@ -10672,4 +10729,6 @@ networks:
     driver: bridge
     ipam:
       config:
-        - subnet: 172.20.0.0/24
+        # A /23: 172.20.0.x is fully assigned; services added since sit in
+        # 172.20.1.x.
+        - subnet: 172.20.0.0/23

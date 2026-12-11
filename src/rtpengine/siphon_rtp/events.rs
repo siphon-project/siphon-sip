@@ -65,6 +65,10 @@ pub(super) fn convert_event(event: Event) -> RtpEngineEvent {
         ControlFlow::Break(converted) => return converted,
         ControlFlow::Continue(other) => other,
     };
+    let event = match super::live_source::convert(event) {
+        ControlFlow::Break(converted) => return converted,
+        ControlFlow::Continue(other) => other,
+    };
     match event {
         Event::Dtmf {
             call_id,

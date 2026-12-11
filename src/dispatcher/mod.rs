@@ -394,6 +394,8 @@ mod receiver_formats_site_tests;
 #[cfg(test)]
 mod recording_finished_event_tests;
 #[cfg(test)]
+mod recording_source_removed_tests;
+#[cfg(test)]
 mod refer_answer_tests;
 #[cfg(test)]
 mod refresh_codec_change_tests;

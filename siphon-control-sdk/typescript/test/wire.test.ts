@@ -24,6 +24,7 @@ import {
   dialArgs,
   recordStartArgs,
   recordStopArgs,
+  recordAddSourceArgs,
 } from "../src/index";
 import type {
   BridgeFailedPayload,
@@ -92,6 +93,8 @@ describe("SipVerb wire tokens + event names", () => {
     expect(SipVerb.Dial).toBe("dial");
     expect(SipVerb.RecordStart).toBe("record_start");
     expect(SipVerb.RecordStop).toBe("record_stop");
+    expect(SipVerb.RecordAddSource).toBe("record_add_source");
+    expect(SipVerb.RecordRemoveSource).toBe("record_remove_source");
     expect(SipVerb.Reject).toBe("reject");
     expect(SipVerb.Drop).toBe("drop");
     expect(SipVerb.CancelDial).toBe("cancel_dial");
@@ -994,6 +997,37 @@ describe("Call verbs map to the in-process-mirrored wire verbs", () => {
     ]);
   });
 
+  it("recordAddSource / recordRemoveSource address the recorded channel", async () => {
+    const transport = new RecordingTransport({ channel: "ch1", state: "added" });
+    const call = makeCall(transport);
+    await call.recordAddSource("rec-1", "consult", {
+      ingress: "right",
+      egress: "left",
+      muteOwnerEgress: true,
+    });
+    await call.recordRemoveSource("rec-1", "consult");
+    expect(transport.calls).toEqual([
+      {
+        module: MODULE_SIP,
+        verb: "record_add_source",
+        target: { channel: "ch1" },
+        args: {
+          recording_id: "rec-1",
+          source_channel: "consult",
+          ingress: "right",
+          egress: "left",
+          owner_egress: "mute",
+        },
+      },
+      {
+        module: MODULE_SIP,
+        verb: "record_remove_source",
+        target: { channel: "ch1" },
+        args: { recording_id: "rec-1", source_channel: "consult" },
+      },
+    ]);
+  });
+
   it("dial reads a bridge dial's reply", async () => {
     // Byte-identical to the server's reply to `dial {on_answer: "bridge"}`.
     const transport = new RecordingTransport({
@@ -1648,6 +1682,14 @@ describe("recording args map to the names the server parses", () => {
     // `ingress` + `mono` are the server's defaults; pinning them here would stop
     // a caller that asked for nothing from tracking the server it talks to.
     expect(recordStartArgs()).toEqual({});
+  });
+
+  it("adds a source with only the directions asked for", () => {
+    expect(recordAddSourceArgs("rec-1", "consult", { ingress: "left", egress: "none" })).toEqual({
+      recording_id: "rec-1",
+      source_channel: "consult",
+      ingress: "left",
+    });
   });
 
   it("stops one recording by id, or every recording when none is named", () => {
