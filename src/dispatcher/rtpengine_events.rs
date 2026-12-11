@@ -28,6 +28,9 @@ pub fn spawn_rtpengine_events(
                     crate::rtpengine::events::RtpEngineEvent::RecordingFinished(recording) => {
                         on_recording_finished(&state_for_events, recording, scope).await;
                     }
+                    crate::rtpengine::events::RtpEngineEvent::RecordingSourceRemoved(removed) => {
+                        publish_recording_source_removed(&state_for_events, removed);
+                    }
                     crate::rtpengine::events::RtpEngineEvent::MediaTimeout {
                         call_id,
                         from_tag,

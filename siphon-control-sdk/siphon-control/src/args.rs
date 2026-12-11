@@ -11,7 +11,8 @@ use siphon_control_client::proto::sip::{PeerHangupPolicy, PlayRepeat};
 use siphon_control_client::sip::{
     AorRing, DialOffer, DialOnAnswer, DialStrategy, DialTarget, OriginateMedia, OriginatePrivacy,
     PlaySource, RecordChannels, RecordDirection, RecordFormat, Ringback, RouteTarget,
-    SessionRefresher, SessionTimer, StreamChannels, StreamDirection, StreamMode, TargetIdentity,
+    SessionRefresher, SessionTimer, SourceInput, SourceOptions, StreamChannels, StreamDirection,
+    StreamMode, TargetIdentity,
 };
 
 /// Extract one `route` target: a bare URI `str`, or a dict
@@ -397,6 +398,37 @@ pub(crate) fn extract_record_format(format: Option<String>) -> PyResult<Option<R
             ))
         }),
     }
+}
+
+/// Parse `record_add_source(ingress=..., egress=..., owner_egress=...)`.
+pub(crate) fn extract_source_options(
+    ingress: Option<String>,
+    egress: Option<String>,
+    owner_egress: Option<String>,
+) -> PyResult<SourceOptions> {
+    let input = |key: &str, name: Option<String>| -> PyResult<SourceInput> {
+        match name {
+            None => Ok(SourceInput::None),
+            Some(name) => SourceInput::from_name(&name).ok_or_else(|| {
+                PyValueError::new_err(format!(
+                    "record_add_source {key} must be \"left\", \"right\" or \"none\", not {name:?}"
+                ))
+            }),
+        }
+    };
+    let mut options = SourceOptions::default()
+        .ingress(input("ingress", ingress)?)
+        .egress(input("egress", egress)?);
+    match owner_egress.as_deref() {
+        None | Some("record") => {}
+        Some("mute") => options = options.mute_owner_egress(),
+        Some(other) => {
+            return Err(PyValueError::new_err(format!(
+                "record_add_source owner_egress must be \"record\" or \"mute\", not {other:?}"
+            )))
+        }
+    }
+    Ok(options)
 }
 
 /// Parse `stream_start(mode=...)` / `stream_stop(mode=...)`.

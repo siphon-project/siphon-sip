@@ -20,6 +20,8 @@ entry, but a working config keeps working.
 
 ## [1.23.3] — 2026-12-14
 
+- **Control: add a call to a running recording.** `record_add_source {recording_id, source_channel, ingress, egress, owner_egress}` sums another channel of the same app into a recording running on this one, on its timeline (a warm transfer's consult inside the caller's recording), and `record_remove_source` takes it off. `RecordingSourceRemoved {recording_id, source_channel, reason}` reaches the recording's channel when a source comes off: `requested`, `source_ended`, or `source_released` when its media moved where the recording cannot follow, a bridge siphon formed included. The recording never ends because of a source. Needs siphon-rtp 1.4.0 (`record_live_sources`); both calls on the same engine instance. Typed in the Rust, Python and TypeScript control SDKs.
+
 ### Fixed
 
 - Registrant: a source row's `hold_secs` now holds when it is shorter than the poll. A refresh that fell due once the hold had passed since the last good read went out on the strength of that read, because nothing had failed yet, so a node whose controller died could still refresh a trunk another node had taken over until the next poll failed. Such a refresh now waits and the source is read at once, one read for every trunk waiting: a good read lets it go, a failed read or timeout stands the trunk down without a REGISTER, and a read still out holds it back.

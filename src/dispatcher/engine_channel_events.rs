@@ -112,6 +112,59 @@ pub(super) fn publish_recording_finished(
     );
 }
 
+/// The reason a source is reported off its recording with, given the engine's
+/// and whether siphon retired the source's session itself.
+///
+/// The engine says `source_ended` whenever the source's session goes. A bridge
+/// retires sessions on calls that stay up, and the consult a transfer bridges
+/// is exactly such a call: reporting it as ended tells the app the consult hung
+/// up when it is being connected. `source_released` says the media moved where
+/// the recording cannot follow, which is what happened.
+pub(super) fn source_removed_reason(
+    engine: &'static str,
+    retired_for_bridge: bool,
+) -> &'static str {
+    if retired_for_bridge && engine == "source_ended" {
+        "source_released"
+    } else {
+        engine
+    }
+}
+
+/// A source added with `record_add_source` came off its recording, which goes
+/// on: `RecordingSourceRemoved` to the recording's channel, naming the source
+/// by the channel id siphon labelled it with.
+pub(super) fn publish_recording_source_removed(
+    state: &DispatcherState,
+    mut removed: crate::rtpengine::events::RecordingSourceRemoved,
+) {
+    removed.reason = source_removed_reason(
+        removed.reason,
+        crate::rtpengine::MediaBackend::recording_source_removed(
+            &removed.recording_id,
+            &removed.source_call_id,
+        ),
+    );
+    tracing::info!(
+        call_id = %removed.call_id,
+        recording_id = %removed.recording_id,
+        source = %removed.source_call_id,
+        reason = removed.reason,
+        "media engine took a source off a running recording"
+    );
+    publish_engine_event(
+        state,
+        &removed.call_id,
+        &removed.from_tag,
+        "RecordingSourceRemoved",
+        serde_json::json!({
+            "recording_id": removed.recording_id,
+            "source_channel": removed.label,
+            "reason": removed.reason,
+        }),
+    );
+}
+
 /// A WebSocket tee started. Same rail as the takeover bridge's lifecycle: a
 /// controller that started this stream has no other way to learn its shape.
 pub(super) fn publish_ws_tee_started(

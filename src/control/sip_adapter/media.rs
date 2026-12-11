@@ -1,5 +1,6 @@
 //! Media verbs — `play`, `stop`, `dtmf`, `hold` / `unhold`, `stream_start` /
-//! `stream_stop` and `record_start` / `record_stop` — dispatched asynchronously
+//! `stream_stop`, `record_start` / `record_stop` and `record_add_source` /
+//! `record_remove_source` (in `record_source.rs`) — dispatched asynchronously
 //! against the configured media backend.
 
 use crate::control::protocol::{ControlErrorCode, ControlResult};
@@ -43,6 +44,10 @@ pub(super) async fn apply_media_verb(command: AdapterCommand) -> ControlResult {
         "stop" => stop(&channel).await,
         "record_start" => record_start(&channel, &command.args).await,
         "record_stop" => record_stop(&channel, &command.args).await,
+        "record_add_source" => super::record_source::record_add_source(&channel, &command).await,
+        "record_remove_source" => {
+            super::record_source::record_remove_source(&channel, &command).await
+        }
         "dtmf" => dtmf(&channel, &command.args).await,
         "hold" => hold(&channel, true).await,
         "unhold" => hold(&channel, false).await,
@@ -57,7 +62,7 @@ pub(super) async fn apply_media_verb(command: AdapterCommand) -> ControlResult {
 
 /// Resolve the MediaBackend + media `(call_id, from_tag)` for a controlled call,
 /// or the typed `not_found` result to return when no media session is anchored.
-fn media_target(
+pub(super) fn media_target(
     channel: &ChannelRef,
 ) -> Result<
     (

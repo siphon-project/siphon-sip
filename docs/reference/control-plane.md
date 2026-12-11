@@ -71,6 +71,8 @@ rather than crashing on them, but closing means there is nothing to drop.
 `play(…)` / `play_file(file)` / `stop()` / `dtmf(digits, …)` / `hold()` /
 `unhold()`, `stream_start(ws_uri, …)` / `stream_stop()`,
 `record_start(…)` / `record_stop(recording_id=None)`,
+`record_add_source(recording_id, source_channel, …)` /
+`record_remove_source(recording_id, source_channel)`,
 `set_header(name, value)` / `get_header(name)` / `remove_header(name)`,
 `set_var(key, value)` / `get_var(key)`, plus the generic
 `command(verb, args=None)` escape hatch and
@@ -684,6 +686,48 @@ engine session; forming a bridge moves its media onto the pair's own session
 and retires the old one, with the recording on it. The same happens to a
 recording on the leg being bridged in. To record the conversation, issue
 `record_start` again once `ChannelBridged` arrives.
+
+#### Adding a call to a running recording
+
+```json
+{ "verb": "record_add_source", "target": {"channel": "caller"},
+  "args": { "recording_id": "rec-1", "source_channel": "consult",
+            "ingress": "right", "egress": "right", "owner_egress": "mute" } }
+```
+
+Sums another channel into a recording already running on this one: the warm
+transfer's consult, on the caller's timeline, inside the hold. `ingress` is
+where what the source's party says goes, `egress` where what it is sent goes,
+each `left`, `right` or `none` (the default); a mono recording has one channel
+and both names mean it. At least one must be recorded. `owner_egress: "mute"`
+records silence in place of what this call is sent while the source is on (the
+hold music), and the caller still hears it; it needs a recording that keeps
+what the call is sent on a channel of its own (`direction: "egress"`, or
+`"both"` with `channels: "stereo"`). The reply is `{channel,
+recording_id, source_channel, state: "added"}`.
+
+`record_remove_source {recording_id, source_channel}` takes it off and replies
+`state: "removing"`. `RecordingSourceRemoved {recording_id, source_channel,
+reason}` follows on the recording's channel each time a source comes off:
+`requested`, `source_ended` (its call ended) or `source_released` (its media
+moved where the recording cannot follow: a bridge, a WebSocket takeover, a
+conference seat). A bridge siphon forms retires the consult's engine session,
+which the engine can only see as an end; siphon reports that as
+`source_released` too, since the consult is being connected, not hung up. The
+recording never ends because of a source, and when it ends `RecordingFinished`
+covers its sources.
+
+The source must be a channel of the same app on the same connection, the rule
+`bridge` uses (`forbidden` otherwise, `not_found` for no such channel), and not
+the recording's own channel. Both calls must sit on the same media engine
+instance, which only sums calls it holds; across instances the verb is
+`unavailable` and says so. The engine refuses, with the reason, a recording that
+is not a running single-call wav or Ogg Opus recording, a source already on it
+or one past its source limit, and a source seated in a conference, relayed
+through a crypto bridge, or a two-party call a bot took over. A single-leg call
+bridged to a bot is a valid source: what the bot says is its egress. It needs a
+siphon-rtp that lists `record_live_sources` (1.4.0); siphon asks first and
+answers `unsupported_verb` otherwise.
 
 It works on a single-leg, engine-terminated call, which is what a voicemail box
 is. This is **not** `li.record()`: that is SIPREC, where a recording *server*

@@ -25,6 +25,7 @@ mod media_flags;
 #[cfg(test)]
 mod media_flags_tests;
 mod originate;
+mod record_source;
 mod routing;
 mod split;
 #[cfg(test)]
@@ -163,6 +164,8 @@ impl ControlAdapter for SipControlAdapter {
                 verb("stream_start", "Stream the call's audio to a WebSocket server — siphon-rtp backend only (args: ws_uri, mode=tee|bridge|split, and for tee: direction, channels, sample_rate). mode=tee streams a copy while the call keeps relaying; mode=bridge is a takeover that makes the server the leg's far side, and re-points in place if one is already attached; mode=split streams both legs of an answered two-party call to one duplex stereo socket and isolates the parties from each other (args: sample_rate 8000, 16000, 24000 or 48000, offerer_profile, answerer_profile, each the name of a media profile whose noise_suppression runs on that party's uplink). Channel 0 is the offerer, channel 1 the answerer, and WsSplitStarted names the SIP party on each. mode=split needs an engine that lists ws_split (unsupported_verb otherwise) and an engine refusal comes back with its token (ws-split-not-answered, ws-split-answer-local, ws-split-seated, ws-split-already-bridged, ...) in details.token. After a WsSplitEnded that is not detached or call_deleted the call stays isolated and silent until stream_stop mode=split"),
                 verb("record_start", "Record the call's decoded audio to a file, replying with the recording_id a later record_stop and the RecordingFinished event carry (args: format=wav|ogg_opus, bitrate_bps (ogg_opus only), direction=ingress|egress|both, channels=mono|stereo, max_duration_ms, silence_ms, path). max_duration_ms and silence_ms are the two stop conditions a voicemail greeting announces, and RecordingFinished fires only once the file is closed — so an app can attach it to an email without racing a half-written one. siphon-rtp only"),
                 verb("record_stop", "Stop a recording (args: recording_id; absent stops every recording on the call)"),
+                verb("record_add_source", "Sum another channel of this app into a recording running on this channel, from now on, until record_remove_source, the source's call ending, or its media moving where the recording cannot follow; each of those sends RecordingSourceRemoved here and the recording goes on (args: recording_id, source_channel, ingress=left|right|none, egress=left|right|none, owner_egress=record|mute). ingress is what the source's party says, egress what it is sent; at least one goes to a channel. owner_egress mute records silence in place of what this channel is sent while the source is on (a hold prompt under a consult); it needs a direction both, channels stereo recording. Both calls must be on one siphon-rtp instance. siphon-rtp 1.4.0+ only"),
+                verb("record_remove_source", "Take a source added with record_add_source off the recording; the recording goes on and RecordingSourceRemoved (reason requested) follows (args: recording_id, source_channel)"),
                 verb("stream_stop", "Stop streaming the call's audio (args: mode=tee|bridge|split). A tee stop is idempotent; a bridge stop is refused where there is no relay to return the call to; a split stop puts the direct path back between the parties without a re-INVITE and is idempotent"),
             ],
             events: vec![
@@ -191,6 +194,11 @@ impl ControlAdapter for SipControlAdapter {
                 // thing an app can act on — the `record_stop` reply would
                 // race a half-written file.
                 "RecordingFinished".to_string(),
+                // A source added with `record_add_source` came off a recording
+                // that goes on: removed, its call ended, or its media moved
+                // where the recording cannot follow. Not sent when the
+                // recording itself ends; RecordingFinished covers it.
+                "RecordingSourceRemoved".to_string(),
                 // The accept of a `play`, on the event stream rather than only
                 // in the command reply, carrying the `play_id` a later `stop` /
                 // gain change addresses. "Started" is the media contract's
@@ -291,7 +299,7 @@ fn verb(name: &str, summary: &str) -> VerbSchema {
 /// The media-control verbs the SIP adapter dispatches asynchronously against the
 /// configured [`crate::rtpengine::MediaBackend`] (rather than the synchronous
 /// B2BUA rail). Kept in one place so `apply` and the tests agree on the split.
-const MEDIA_VERBS: [&str; 9] = [
+const MEDIA_VERBS: [&str; 11] = [
     "play",
     "stop",
     "dtmf",
@@ -301,6 +309,8 @@ const MEDIA_VERBS: [&str; 9] = [
     "stream_stop",
     "record_start",
     "record_stop",
+    "record_add_source",
+    "record_remove_source",
 ];
 
 fn is_media_verb(verb: &str) -> bool {

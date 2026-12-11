@@ -275,6 +275,12 @@ reported as a failure. That is damage control, not a substitute for closing.
   returns the `recording_id` that `await call.record_stop(recording_id=None)`
   addresses (no id stops every recording on the call). The reply is the accept;
   the `RecordingFinished` event says the file is closed. siphon-rtp backend only.
+- `await call.record_add_source(recording_id, source_channel, ingress=None,
+  egress=None, owner_egress=None)` sums another channel this app owns into a
+  recording running on this call (`"left"` / `"right"` / `"none"` per direction,
+  `owner_egress="mute"` to drop the hold music from the file);
+  `await call.record_remove_source(recording_id, source_channel)` takes it off.
+  `RecordingSourceRemoved` says when a source came off and why. siphon-rtp 1.4.0+.
 - `await call.drop(reason=None, *, ban=False)` abandons an **unanswered** call with nothing on
   the wire — no final response, no CANCEL — and releases it. Use it for traffic
   addressed to nothing your controller serves: a `404` confirms the number to an
