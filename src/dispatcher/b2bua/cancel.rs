@@ -194,6 +194,8 @@ pub fn handle_b2bua_cancel(inbound: InboundMessage, message: SipMessage, state: 
     let cancel_a_leg_transport = format!("{}", call.a_leg.transport.transport).to_lowercase();
     let cancel_a_leg_flow = py_flow_from_leg(&call.a_leg.transport);
     drop(call);
+    // The 487 is decided: a provisional already on its way goes out first.
+    await_caller_provisionals(&call_id, state);
 
     // The caller gave up: every branch of a controller-issued `dial` still
     // ringing is CANCELled below, and the controller is told which.

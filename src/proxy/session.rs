@@ -165,6 +165,13 @@ pub struct ProxySession {
     /// is decremented from the original request each time, exactly as it is for
     /// the branches of one fork.  This counter is that bound.
     pub failure_retargets: u8,
+    /// Held by a relayed response from the moment the server transaction
+    /// decides whether it goes upstream until it is on the outbound queue, so
+    /// two responses of this call handled on two workers at once reach the
+    /// caller in the order the transaction took them. Without it a provisional
+    /// the transaction accepted could be queued after a final handled in the
+    /// meantime: a 180 after the 200 (RFC 3261 §17.2.1).
+    pub upstream_order: Arc<std::sync::Mutex<()>>,
 }
 
 impl ProxySession {
@@ -201,6 +208,7 @@ impl ProxySession {
             on_failure_callback: None,
             final_response_sent: false,
             failure_retargets: 0,
+            upstream_order: Arc::new(std::sync::Mutex::new(())),
         }
     }
 
