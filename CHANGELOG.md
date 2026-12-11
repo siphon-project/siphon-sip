@@ -13,6 +13,10 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Fixed
+
+- IPsec: a binding a restart drops for want of its security associations is now also de-registered at the S-CSCF, on the UE's behalf over the Service-Route its AoR had, under `registrar.liveness.dereg_mode: network_dereg` (the default; TS 24.229 clause 5.2.8). Before, only the local binding went: when the UE's bearer was then lost, the P-CSCF found nothing to de-register, and the S-CSCF kept the registration until it expired, days with long registrations, routing terminating requests to a contact nothing served. Only this node's P-CSCF cache bindings; `local_only` keeps the old behaviour. `EvictedBinding` carries the AoR's `service_routes`.
+
 ## [1.23.1] — 2026-12-11
 
 ### Fixed

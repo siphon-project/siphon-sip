@@ -23,6 +23,10 @@ pub struct EvictedBinding {
     /// its row in a shared backend is that instance's and stays there; only
     /// this node's copy is dropped.
     pub owned_elsewhere: bool,
+    /// The Service-Route of the AoR when the binding was taken, which an AoR
+    /// left without a binding loses: what a de-REGISTER on the UE's behalf
+    /// is routed over to the registrar of record.
+    pub service_routes: Vec<String>,
 }
 
 impl Registrar {
@@ -58,6 +62,8 @@ impl Registrar {
 
         let mut evicted = Vec::new();
         for aor in aors {
+            // Read before the entry is held, and before an emptied AoR loses it.
+            let service_routes = self.service_routes(&aor);
             let Entry::Occupied(mut entry) = self.bindings.entry(aor.clone()) else {
                 continue;
             };
@@ -135,6 +141,7 @@ impl Registrar {
                 aor: aor.clone(),
                 owned_elsewhere: owned_elsewhere(&contact),
                 contact,
+                service_routes: service_routes.clone(),
             }));
         }
         evicted
@@ -215,6 +222,24 @@ mod tests {
             Ok(RegistrationEvent::Deregistered { ref aor, .. }) if aor == IMPU
         ));
         assert!(registrar.contact_index_is_consistent());
+    }
+
+    /// The AoR's Service-Route goes with its last binding, so the eviction
+    /// hands it over: a P-CSCF de-registers the dropped UE at the S-CSCF with
+    /// it once its UAC is up (TS 24.229 clause 5.2.8).
+    #[test]
+    fn an_evicted_binding_carries_the_service_route_of_its_aor() {
+        let registrar = Registrar::default();
+        save(&registrar, IMPU, "198.51.100.10", "tok-a", 5066);
+        registrar.set_service_routes(IMPU, vec!["<sip:orig@scscf.example.com;lr>".into()]);
+
+        let evicted = registrar.evict_restored(on_port(5066));
+
+        assert_eq!(
+            evicted[0].service_routes,
+            vec!["<sip:orig@scscf.example.com;lr>".to_string()]
+        );
+        assert!(registrar.service_routes(IMPU).is_empty());
     }
 
     #[test]
