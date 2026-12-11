@@ -229,33 +229,8 @@ impl Call {
         headers: &[(&str, &str)],
         body: Option<&str>,
     ) {
-        let header = |name: &str| {
-            invite
-                .headers
-                .get(name)
-                .cloned()
-                .unwrap_or_else(|| panic!("the callee INVITE has no {name}"))
-        };
-        let mut raw = format!("SIP/2.0 {status_code} {reason}\r\n");
-        for via in invite.headers.get_all("Via").cloned().unwrap_or_default() {
-            raw.push_str(&format!("Via: {via}\r\n"));
-        }
-        raw.push_str(&format!("From: {}\r\n", header("From")));
-        raw.push_str(&format!("To: {};tag={to_tag}\r\n", header("To")));
-        raw.push_str(&format!("Call-ID: {}\r\n", header("Call-ID")));
-        raw.push_str(&format!("CSeq: {}\r\n", header("CSeq")));
-        raw.push_str(&format!("Contact: <sip:callee@{source}>\r\n"));
-        for (name, value) in headers {
-            raw.push_str(&format!("{name}: {value}\r\n"));
-        }
-        match body {
-            Some(sdp) => raw.push_str(&format!(
-                "Content-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{sdp}",
-                sdp.len()
-            )),
-            None => raw.push_str("Content-Length: 0\r\n\r\n"),
-        }
-        let mut response = parse(&raw);
+        let mut response =
+            callee_response(invite, (source, to_tag), status_code, reason, headers, body);
         let handled = tokio::task::block_in_place(|| {
             handle_b2bua_response(
                 &self.call_id,
@@ -393,6 +368,45 @@ impl Call {
         );
         progress
     }
+}
+
+/// The callee at `source` answering `invite` with `status_code`, on the early
+/// dialog its To tag `to_tag` names, `headers` added and `body` as SDP.
+pub(super) fn callee_response(
+    invite: &SipMessage,
+    (source, to_tag): (&str, &str),
+    status_code: u16,
+    reason: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> SipMessage {
+    let header = |name: &str| {
+        invite
+            .headers
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| panic!("the callee INVITE has no {name}"))
+    };
+    let mut raw = format!("SIP/2.0 {status_code} {reason}\r\n");
+    for via in invite.headers.get_all("Via").cloned().unwrap_or_default() {
+        raw.push_str(&format!("Via: {via}\r\n"));
+    }
+    raw.push_str(&format!("From: {}\r\n", header("From")));
+    raw.push_str(&format!("To: {};tag={to_tag}\r\n", header("To")));
+    raw.push_str(&format!("Call-ID: {}\r\n", header("Call-ID")));
+    raw.push_str(&format!("CSeq: {}\r\n", header("CSeq")));
+    raw.push_str(&format!("Contact: <sip:callee@{source}>\r\n"));
+    for (name, value) in headers {
+        raw.push_str(&format!("{name}: {value}\r\n"));
+    }
+    match body {
+        Some(sdp) => raw.push_str(&format!(
+            "Content-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{sdp}",
+            sdp.len()
+        )),
+        None => raw.push_str("Content-Length: 0\r\n\r\n"),
+    }
+    parse(&raw)
 }
 
 /// Everything siphon put on the wire, in order, the frames of an ordered group

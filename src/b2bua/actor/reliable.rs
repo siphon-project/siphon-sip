@@ -143,9 +143,20 @@ pub struct ALegReliableProvisionals {
     /// The caller has acknowledged a reliable provisional that carried a
     /// session description.
     answer_acknowledged: bool,
+    /// Held from deciding a provisional for the caller to sending it, and taken
+    /// once by a final response between deciding and sending it, so no
+    /// provisional reaches the caller after its final response (RFC 3261
+    /// §17.2.1). Never held across a Python attach or a blocking wait.
+    send_order: Arc<std::sync::Mutex<()>>,
 }
 
 impl ALegReliableProvisionals {
+    /// The lock that orders the caller's provisionals ahead of its final
+    /// response on the wire (see `dispatcher::b2bua::reliable`).
+    pub fn send_order(&self) -> Arc<std::sync::Mutex<()>> {
+        Arc::clone(&self.send_order)
+    }
+
     /// The session description in siphon's reliable provisional `rseq` is siphon's
     /// offer to a caller whose INVITE carried none (RFC 3262 §5), in force on the
     /// caller's dialog only once the PRACK of `rseq` answers it. Only the first

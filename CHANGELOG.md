@@ -13,6 +13,10 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Fixed
+
+- Proxy and B2BUA: no provisional reaches the caller after its final response (RFC 3261 §17.2.1). A callee's `180` and `200` that arrive back to back are handled on two workers, and the `180`'s `@proxy.on_reply` handler could still be running when the `200` was relayed. The proxy then relayed the `180` after the `200`, through the fallback for responses the server transaction does not send, and a UA that had already confirmed the dialog took the late `180` as a protocol error. A B2BUA had the same window between deciding a provisional for the caller and sending it, and for provisionals a caller's PRACK released. A proxy now relays a provisional only through its server transaction, under a per-call ordering lock. A B2BUA sends each provisional under a per-call lock that every final response for the caller waits on, and drops one decided after the final.
+
 ## [1.23.1] — 2026-12-11
 
 ### Fixed
