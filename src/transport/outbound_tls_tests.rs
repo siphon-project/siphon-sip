@@ -553,13 +553,9 @@ async fn an_address_routed_send_reuses_the_connection_verified_for_its_name() {
     assert_eq!(settled_handshakes(&peer).await, 1);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_client_certificate_is_still_presented_with_verification_on() {
-    let ca = test_ca("verify-ca");
-    let server_leaf = leaf(&ca, vec![dns(ROUTED_HOST)]);
-    let peer = spawn_peer(&server_leaf, Some(&ca), false).await;
-
-    // A client identity signed by the same CA, through the production loader.
+/// A client identity signed by `ca`, through the production loader. The
+/// directory holds its files and must outlive the load.
+fn client_identity(ca: &TestCa) -> (tempfile::TempDir, OutboundClientIdentity) {
     let client_key = KeyPair::generate().expect("client keygen");
     let mut client_params =
         CertificateParams::new(vec!["siphon-client".to_string()]).expect("client params");
@@ -577,7 +573,48 @@ async fn a_client_certificate_is_still_presented_with_verification_on() {
         &key_path.to_string_lossy(),
     )
     .expect("identity");
+    (directory, identity)
+}
 
+/// Wait until `peer` has completed a handshake, or fail after five seconds.
+async fn accepted(peer: &Peer, what: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while peer.handshakes.load(Ordering::SeqCst) == 0 {
+        assert!(tokio::time::Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// A gateway probe pinned to a wildcard TLS listener (`probe_listener:
+/// "0.0.0.0:5068"`) connects from that listener, and presents the outbound
+/// client certificate to a peer that requires one, as any outbound TLS does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_pinned_to_a_wildcard_listener_connects_and_presents_the_client_certificate() {
+    let ca = test_ca("verify-ca");
+    let peer = spawn_peer(&leaf(&ca, vec![dns(ROUTED_HOST)]), Some(&ca), false).await;
+    let (_directory, identity) = client_identity(&ca);
+    let (_ca_directory, verification) = trusting(&ca, false);
+    let pool = pool_with(&verification, Some(identity));
+
+    pool.send_tls_from(
+        "0.0.0.0:5068".parse().expect("listener"),
+        peer.address,
+        Some(ROUTED_HOST),
+        None,
+        ping(),
+    )
+    .await
+    .expect("a wildcard pin connects");
+    accepted(&peer, "the peer never accepted the client certificate").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_certificate_is_still_presented_with_verification_on() {
+    let ca = test_ca("verify-ca");
+    let server_leaf = leaf(&ca, vec![dns(ROUTED_HOST)]);
+    let peer = spawn_peer(&server_leaf, Some(&ca), false).await;
+
+    let (_directory, identity) = client_identity(&ca);
     let (_ca_directory, verification) = trusting(&ca, true);
     let pool = pool_with(&verification, Some(identity));
     pool.send_tls(peer.address, Some(ROUTED_HOST), ping())
@@ -585,14 +622,7 @@ async fn a_client_certificate_is_still_presented_with_verification_on() {
         .expect("verified mutual TLS connects");
     // TLS 1.3 reports a refused client certificate after the client's side of
     // the handshake: the peer counting the handshake is the real check.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while peer.handshakes.load(Ordering::SeqCst) == 0 {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the peer never accepted the client certificate"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    accepted(&peer, "the peer never accepted the client certificate").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

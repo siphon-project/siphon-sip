@@ -84,6 +84,7 @@ destination; rows are gathered into groups by `group`.
 | `probe_failure_threshold` | int | `3` | Group-wide: failed probes before a destination is marked down |
 | `probe_from_user` | string | `"siphon"` | Group-wide: user part of the probe's `From` |
 | `probe_from_domain` | string | local address | Group-wide: host part of the probe's `From` |
+| `probe_listener` | string | first listener | Group-wide: `<ip>:<port>` of the listener the probes leave from and advertise ([probe policy](#probe-policy)) |
 | `inbound_max_concurrent_calls` | int | unlimited | Group-wide: calls up at once from this group's sources ([inbound limit](#inbound-limit)) |
 | `inbound_max_calls_per_second` | int | unlimited | Group-wide: new calls per second from this group's sources |
 | `inbound_reject_code` | int | `503` | Group-wide: status a call past either ceiling gets; outside 400-699 is refused |
@@ -114,6 +115,17 @@ hand-written group with `probe.enabled: false` to a source means carrying that
 Set `probe_from_user` / `probe_from_domain` for a carrier that rejects an
 `OPTIONS` whose `From` it does not recognise. A probe rejected that way looks
 exactly like a carrier that is down.
+
+Set `probe_listener` when the peer checks that the probe names a host its
+certificate carries, and the node's first listener of that transport advertises
+something else (a phones' TLS hop on a bare IP, say). The probes then leave
+from that listener and put its identity, its `advertise` when it has one, in
+`Via`, `From` and `Contact`, exactly as `gateway.groups[].probe_listener` does.
+Give the address as it is bound under `listen:`, `"0.0.0.0:5068"` for a
+wildcard listener. A listener of every destination's transport must be bound
+there. If none is, siphon refuses the group for that refresh with an error
+naming the group, the address and the transport: a live group is kept as it
+was, never switched to another identity, and a new one is not added.
 
 - **A change keeps what the prober learned.** Changing any `probe_*` field
   replaces the group, because a prober's period and `From` are fixed when it

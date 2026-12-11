@@ -236,40 +236,14 @@ impl GatewayGroupConfig {
             return Ok(());
         };
         let field = format!("gateway.groups[{}].probe_listener", self.name);
-        let address: std::net::SocketAddr = spec
-            .parse()
-            .map_err(|error| format!("{field}: '{spec}' is not an <ip>:<port> address: {error}"))?;
+        let mut destinations = Vec::with_capacity(self.destinations.len());
         for destination in &self.destinations {
-            let transport = destination.outbound_transport(&field)?;
-            let listeners = match transport {
-                crate::transport::Transport::Udp => &listen.udp,
-                crate::transport::Transport::Tcp => &listen.tcp,
-                crate::transport::Transport::Tls => &listen.tls,
-                crate::transport::Transport::WebSocket => &listen.ws,
-                crate::transport::Transport::WebSocketSecure => &listen.wss,
-                crate::transport::Transport::Sctp => &listen.sctp,
-                // A gateway is a SIP peer; the in-process app transport never
-                // reaches one, and has no `listen` entry to probe from.
-                crate::transport::Transport::App => {
-                    return Err(format!(
-                        "{field}: destination {} names the app transport, which no SIP \
-                         peer can be reached over",
-                        destination.uri
-                    ))
-                }
-            };
-            let bound = listeners
-                .iter()
-                .any(|entry| entry.address().parse::<std::net::SocketAddr>() == Ok(address));
-            if !bound {
-                return Err(format!(
-                    "{field}: no {transport} listener is bound at {address}, and destination \
-                     {} is probed over {transport}",
-                    destination.uri
-                ));
-            }
+            destinations.push((
+                destination.uri.as_str(),
+                destination.outbound_transport(&field)?,
+            ));
         }
-        Ok(())
+        check_probe_listener(&field, spec, destinations, listen).map(|_| ())
     }
 
     /// [`probe_listener`](Self::probe_listener) as an address, once validated.
@@ -579,4 +553,49 @@ fn default_lcr_timeout_ms() -> u64 {
 
 fn default_lcr_cache_ttl_secs() -> u64 {
     300
+}
+
+/// Check a gateway group's `probe_listener` against the configured listeners:
+/// it must be an `<ip>:<port>` address, and a listener of every destination's
+/// transport must be bound there, or a probe would advertise a socket it does
+/// not leave from. `field` names the setting in the error (the YAML key, or a
+/// gateway source group). Shared by `gateway.groups[]` and the gateway source,
+/// so both refuse the same listeners with the same words.
+pub fn check_probe_listener<'a>(
+    field: &str,
+    spec: &str,
+    destinations: impl IntoIterator<Item = (&'a str, crate::transport::Transport)>,
+    listen: &super::ListenConfig,
+) -> Result<std::net::SocketAddr, String> {
+    let address: std::net::SocketAddr = spec
+        .parse()
+        .map_err(|error| format!("{field}: '{spec}' is not an <ip>:<port> address: {error}"))?;
+    for (uri, transport) in destinations {
+        let listeners = match transport {
+            crate::transport::Transport::Udp => &listen.udp,
+            crate::transport::Transport::Tcp => &listen.tcp,
+            crate::transport::Transport::Tls => &listen.tls,
+            crate::transport::Transport::WebSocket => &listen.ws,
+            crate::transport::Transport::WebSocketSecure => &listen.wss,
+            crate::transport::Transport::Sctp => &listen.sctp,
+            // A gateway is a SIP peer; the in-process app transport never
+            // reaches one, and has no `listen` entry to probe from.
+            crate::transport::Transport::App => {
+                return Err(format!(
+                    "{field}: destination {uri} names the app transport, which no SIP peer \
+                     can be reached over"
+                ))
+            }
+        };
+        let bound = listeners
+            .iter()
+            .any(|entry| entry.address().parse::<std::net::SocketAddr>() == Ok(address));
+        if !bound {
+            return Err(format!(
+                "{field}: no {transport} listener is bound at {address}, and destination {uri} \
+                 is probed over {transport}"
+            ));
+        }
+    }
+    Ok(address)
 }
