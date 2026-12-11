@@ -107,6 +107,16 @@ pub struct GatewayRow {
     /// is otherwise indistinguishable from a carrier that is down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe_from_domain: Option<String>,
+    /// The listener the group's probes leave from and advertise in Via, From
+    /// and Contact, as `<ip>:<port>` exactly as it is bound under `listen:`
+    /// (`0.0.0.0:5068` for a wildcard listener). For a peer that checks the
+    /// probe names a host its certificate carries, when the first listener's
+    /// identity is not that host. Group-wide, from the first row that carries
+    /// it, like `gateway.groups[].probe_listener`: a listener of every
+    /// destination's transport must be bound there, or the group is refused
+    /// for that refresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_listener: Option<String>,
     /// Ceiling on the calls up at once from the sources this group admits.
     /// Group-wide, like every `inbound_*` field: each is taken from the first
     /// row that carries it. Absent or `0` is unlimited. Enforced in B2BUA mode,
@@ -335,6 +345,7 @@ pub struct DesiredProbe {
     failure_threshold: Option<u32>,
     from_user: Option<String>,
     from_domain: Option<String>,
+    listener: Option<String>,
 }
 
 impl DesiredProbe {
@@ -345,6 +356,7 @@ impl DesiredProbe {
             failure_threshold: row.probe_failure_threshold,
             from_user: row.probe_from_user.clone(),
             from_domain: row.probe_from_domain.clone(),
+            listener: row.probe_listener.clone(),
         }
     }
 
@@ -359,6 +371,38 @@ impl DesiredProbe {
         if self.from_domain.is_none() {
             self.from_domain = row.probe_from_domain.clone();
         }
+        if self.listener.is_none() {
+            self.listener = row.probe_listener.clone();
+        }
+    }
+
+    /// The group's `probe_listener`, checked against the node's listeners
+    /// with the same check `gateway.groups[].probe_listener` gets. `None` when
+    /// no row names one.
+    fn listener(
+        &self,
+        group: &str,
+        destinations: &[DesiredDestination],
+        listen: Option<&crate::config::ListenConfig>,
+    ) -> Result<Option<std::net::SocketAddr>, String> {
+        let Some(spec) = self.listener.as_deref() else {
+            return Ok(None);
+        };
+        let field = format!("gateway source group {group}: probe_listener");
+        let Some(listen) = listen else {
+            return Err(format!(
+                "{field}: '{spec}' cannot be checked, this node has no listeners"
+            ));
+        };
+        crate::config::check_probe_listener(
+            &field,
+            spec,
+            destinations
+                .iter()
+                .map(|destination| (destination.uri.as_str(), destination.transport)),
+            listen,
+        )
+        .map(Some)
     }
 
     pub fn config(&self) -> ProbeConfig {
@@ -607,8 +651,26 @@ pub async fn reconcile_once(
     Ok(report)
 }
 
+/// The node's `listen:` block, which a row's `probe_listener` is checked
+/// against. Set once at start-up, before the first reconcile.
+static LISTEN: std::sync::OnceLock<crate::config::ListenConfig> = std::sync::OnceLock::new();
+
+/// Record the node's listeners for the gateway source's `probe_listener` check.
+pub fn set_listen_config(listen: crate::config::ListenConfig) {
+    let _ = LISTEN.set(listen);
+}
+
 /// The synchronous half of a reconcile: everything that resolves DNS.
 fn apply_rows(manager: &Arc<DispatcherManager>, rows: &[GatewayRow]) -> ReconcileReport {
+    apply_rows_with(manager, rows, LISTEN.get())
+}
+
+/// [`apply_rows`] against the given listeners.
+fn apply_rows_with(
+    manager: &Arc<DispatcherManager>,
+    rows: &[GatewayRow],
+    listen: Option<&crate::config::ListenConfig>,
+) -> ReconcileReport {
     let (mut desired, rejected) = group_rows(rows);
     let mut report = ReconcileReport {
         rejected,
@@ -632,6 +694,22 @@ fn apply_rows(manager: &Arc<DispatcherManager>, rows: &[GatewayRow]) -> Reconcil
     });
 
     for group in &desired {
+        // A listener the node cannot probe from refuses the group for this
+        // pass. A live group is left exactly as it is, never switched back to
+        // the default identity: a peer that checks the probe's host would
+        // then refuse every probe and the group would go down for a typo.
+        let probe_listener = match group
+            .probe
+            .listener(&group.name, &group.destinations, listen)
+        {
+            Ok(listener) => listener,
+            Err(error) => {
+                report.rejected += group.destinations.len();
+                error!(group = %group.name, %error,
+                       "gateway source: refusing the group for this refresh");
+                continue;
+            }
+        };
         let live = manager.destinations_of(&group.name);
         let live_group = manager.get_group(&group.name);
         let existed = live_group.is_some();
@@ -649,6 +727,7 @@ fn apply_rows(manager: &Arc<DispatcherManager>, rows: &[GatewayRow]) -> Reconcil
             existing.algorithm != group.algorithm
                 || existing.source_networks != source_networks
                 || existing.probe_config != probe
+                || existing.probe_listener != probe_listener
                 || existing.inbound_limits() != inbound_limits
         });
 
@@ -684,6 +763,7 @@ fn apply_rows(manager: &Arc<DispatcherManager>, rows: &[GatewayRow]) -> Reconcil
         manager.add_group(
             DispatcherGroup::from_existing(group.name.clone(), group.algorithm, destinations)
                 .with_probe_config(probe)
+                .with_probe_listener(probe_listener)
                 .with_source_networks(source_networks)
                 // The manager keeps the group's call count by name, so a limit
                 // changed here applies to the calls already up.
@@ -1054,6 +1134,7 @@ mod postgres {
                 .map(|value| value.clamp(0, i64::from(u32::MAX)) as u32),
             probe_from_user: text(row, "probe_from_user"),
             probe_from_domain: text(row, "probe_from_domain"),
+            probe_listener: text(row, "probe_listener"),
             inbound_max_concurrent_calls: integer(row, "inbound_max_concurrent_calls")
                 .map(|value| value.clamp(0, i64::from(u32::MAX)) as u32),
             inbound_max_calls_per_second: integer(row, "inbound_max_calls_per_second")
@@ -1121,6 +1202,10 @@ impl DatabaseSource {
         )
     }
 }
+
+#[cfg(test)]
+#[path = "source_probe_listener_tests.rs"]
+mod probe_listener_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1202,6 +1287,7 @@ mod tests {
             probe_failure_threshold: None,
             probe_from_user: None,
             probe_from_domain: None,
+            probe_listener: None,
             inbound_max_concurrent_calls: None,
             inbound_max_calls_per_second: None,
             inbound_reject_code: None,

@@ -730,6 +730,8 @@ async fn init_gateway_source(
 
     let source = Arc::new(source);
     crate::gateway::source::set_source(Arc::clone(&source));
+    // A row's `probe_listener` is checked against these, as the YAML one is.
+    crate::gateway::source::set_listen_config(config.listen.clone());
 
     // Read it once before the listeners take traffic, carrying the attempt's
     // failure streak into the loop so a node that came up against a dead

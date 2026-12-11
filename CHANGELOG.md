@@ -13,6 +13,10 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Fixed
+
+- Gateway source: a row can name the group's `probe_listener` (`"<ip>:<port>"` as bound under `listen:`, `"0.0.0.0:5068"` for a wildcard listener), as `gateway.groups[].probe_listener` already could. A database or HTTP source group could only set the probe's `From`, so its `OPTIONS` advertised the first listener of the transport in `Via` and `Contact`, and a peer that checks the probe names a host its TLS certificate carries refused every probe when that listener advertised something else. It is group-wide and checked like the YAML key: a listener of every destination's transport must be bound there, or the group is refused for that refresh with an error, a live group kept as it was and a new one not added.
+
 ## [1.23.0] — 2026-12-11
 
 ### Added

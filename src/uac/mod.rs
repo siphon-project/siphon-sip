@@ -1479,6 +1479,11 @@ mod tests {
                 "192.0.2.10:15069".parse().unwrap(),
                 trunk_name(),
             ),
+            (
+                Transport::Tls,
+                "0.0.0.0:5068".parse().unwrap(),
+                Some(crate::transport::AdvertisedAddress::parse("edge.example.test:5068").unwrap()),
+            ),
         ]);
         let connections = crate::transport::StreamConnections::new();
         let sender = UacSender::new(
@@ -1549,6 +1554,45 @@ mod tests {
         );
         let (via, _) = top_via_and_contact(&outbound);
         assert!(via.contains("SIP/2.0/TLS sbc.example.test:5068;"), "{via}");
+    }
+
+    #[test]
+    fn a_tls_probe_from_a_wildcard_listener_advertises_its_name_in_via_from_and_contact() {
+        // A gateway source group naming `probe_listener: "0.0.0.0:5068"`: the
+        // listener is bound to the wildcard, so the probe is matched to it by
+        // its bound address and names what it advertises, never the first TLS
+        // listener's identity.
+        let (sender, _udp_rx, tls_rx, _connections) = two_listener_sender();
+        let wildcard: SocketAddr = "0.0.0.0:5068".parse().unwrap();
+        let _receiver = sender.send_options_with_identity(
+            "203.0.113.30:5061".parse().unwrap(),
+            Transport::Tls,
+            SipUri::new("trunk.example.test".to_string()),
+            None,
+            None,
+            Some("trunk.example.test"),
+            None,
+            None,
+            Some(wildcard),
+        );
+        let outbound = tls_rx.try_recv().unwrap();
+        assert_eq!(outbound.source_local_addr, Some(wildcard));
+        let (via, contact) = top_via_and_contact(&outbound);
+        assert!(via.contains("SIP/2.0/TLS edge.example.test:5068;"), "{via}");
+        assert!(contact.contains("@edge.example.test:5068;"), "{contact}");
+        let raw = String::from_utf8_lossy(&outbound.data).to_string();
+        let from = raw
+            .lines()
+            .find(|line| line.starts_with("From:"))
+            .unwrap_or_default();
+        assert!(from.contains("@edge.example.test"), "{from}");
+        assert!(
+            !raw.contains("192.0.2.10"),
+            "no other listener's identity: {raw}"
+        );
+        if let Ok(path) = std::env::var("SIPHON_DUMP_PROBE") {
+            std::fs::write(path, &outbound.data).unwrap();
+        }
     }
 
     #[test]

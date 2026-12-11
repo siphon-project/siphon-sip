@@ -59,8 +59,9 @@ pub use diameter::{
     EventSinkFileConfig,
 };
 pub use gateway::{
-    GatewayAuthConfig, GatewayBackendType, GatewayConfig, GatewayDatabaseConfig, GatewayDestConfig,
-    GatewayGroupConfig, GatewayHttpConfig, GatewayProbeConfig, LcrConfig,
+    check_probe_listener, GatewayAuthConfig, GatewayBackendType, GatewayConfig,
+    GatewayDatabaseConfig, GatewayDestConfig, GatewayGroupConfig, GatewayHttpConfig,
+    GatewayProbeConfig, LcrConfig,
 };
 pub use ims::{
     IpsecBackend, IpsecConfig, IscConfig, SbiNotifTlsConfig, SbiYamlConfig, SharedIfcSetConfig,

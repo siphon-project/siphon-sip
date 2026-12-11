@@ -122,6 +122,21 @@ class GatewayRow:
     carrier that rejects an ``OPTIONS`` from a domain it does not recognise,
     which otherwise looks exactly like a carrier that is down."""
 
+    probe_listener: Optional[str] = None
+    """The listener the group's probes leave from and advertise in ``Via``,
+    ``From`` and ``Contact``, as ``"<ip>:<port>"`` exactly as it is bound under
+    ``listen:`` (``"0.0.0.0:5068"`` for a wildcard listener). Group-wide, like
+    ``gateway.groups[].probe_listener``. For a peer that checks the probe names
+    a host its certificate carries, when the first listener's identity is not
+    that host. A listener of every destination's transport must be bound
+    there, or siphon refuses the group for that refresh and keeps it as it was.
+
+    Example::
+
+        GatewayRow(group="trunk", uri="sip:trunk.example.com:5061;transport=tls",
+                   probe_listener="0.0.0.0:5068")
+    """
+
     inbound_max_concurrent_calls: Optional[int] = None
     """Ceiling on the calls up at once **from** this group's sources: the
     addresses its destinations resolve to plus :attr:`source_networks`. Absent
@@ -203,6 +218,7 @@ class GatewayRow:
             "probe_failure_threshold",
             "probe_from_user",
             "probe_from_domain",
+            "probe_listener",
             "inbound_max_concurrent_calls",
             "inbound_max_calls_per_second",
             "inbound_reject_code",
@@ -243,6 +259,7 @@ class GatewayRow:
             probe_failure_threshold=data.get("probe_failure_threshold"),
             probe_from_user=data.get("probe_from_user"),
             probe_from_domain=data.get("probe_from_domain"),
+            probe_listener=data.get("probe_listener"),
             inbound_max_concurrent_calls=data.get("inbound_max_concurrent_calls"),
             inbound_max_calls_per_second=data.get("inbound_max_calls_per_second"),
             inbound_reject_code=data.get("inbound_reject_code"),
