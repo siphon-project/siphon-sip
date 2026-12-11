@@ -48,6 +48,7 @@ use super::MediaBackend;
 
 mod answer_local;
 mod data_channel;
+mod live_source;
 mod offer_local;
 mod recorded;
 mod renumber;
@@ -56,6 +57,7 @@ mod siprec;
 mod split;
 pub(crate) use answer_local::NATIVE_ENGINE_ANSWER;
 pub(crate) use data_channel::OPENED_STREAM_ID;
+pub(crate) use live_source::NATIVE_ENGINE_RECORD_LIVE_SOURCES;
 use offer_local::OfferLocalModel;
 pub(crate) use offer_local::{
     NATIVE_ENGINE_ANSWER_REFUSALS, NATIVE_ENGINE_DATA_OFFER, NATIVE_ENGINE_LOCAL_OFFER,
@@ -314,10 +316,6 @@ fn x3_command(command: &Command, on_seat: bool) -> (Option<Recorded>, Option<Str
 
 /// What [`NativeTestEngine::start`] lists in `node_info.features`.
 const NATIVE_ENGINE_FEATURES: [&str; 3] = ["relay", "scope", "conference_seat"];
-
-/// What a siphon-rtp 1.4.0 lists: it adds and removes sources on a running
-/// recording.
-pub(crate) const NATIVE_ENGINE_RECORD_LIVE_SOURCES: &str = "record_live_sources";
 
 /// What an engine provisioned for X3 that takes `attach_x3` on an offered,
 /// unanswered call lists on top of that.
@@ -739,14 +737,6 @@ fn recording_id_for(
     })
 }
 
-/// How `value` is spelled on the wire: `left`, `mute`.
-fn wire_name(value: &impl serde::Serialize) -> String {
-    serde_json::to_value(value)
-        .ok()
-        .and_then(|value| value.as_str().map(str::to_string))
-        .unwrap_or_default()
-}
-
 /// A recording on a call the engine holds: `detail` is the file it writes.
 fn recording_command(command: &Command) -> (Option<Recorded>, Option<String>, bool, bool) {
     match command {
@@ -793,50 +783,9 @@ fn recording_command(command: &Command) -> (Option<Recorded>, Option<String>, bo
             false,
             true,
         ),
-        // A source summed into a running recording: `detail` is the recording,
-        // `sources` the source's call and tag, `channels` where each of its
-        // directions goes and what happens to the owner's own egress.
-        Command::AddRecordingSource {
-            call_id,
-            from_tag,
-            recording_id,
-            source,
-            ingress,
-            egress,
-            owner_egress,
-            label,
-        } => (
-            Some(Recorded {
-                detail: Some(recording_id.clone()),
-                sources: vec![format!("{}/{}", source.call_id, source.from_tag)],
-                channels: Some(format!(
-                    "{}/{}/{}",
-                    wire_name(ingress),
-                    wire_name(egress),
-                    wire_name(owner_egress)
-                )),
-                label: label.clone(),
-                ..Recorded::new("add_recording_source", call_id, from_tag)
-            }),
-            None,
-            false,
-            true,
-        ),
-        Command::RemoveRecordingSource {
-            call_id,
-            from_tag,
-            recording_id,
-            source,
-        } => (
-            Some(Recorded {
-                detail: Some(recording_id.clone()),
-                sources: vec![format!("{}/{}", source.call_id, source.from_tag)],
-                ..Recorded::new("remove_recording_source", call_id, from_tag)
-            }),
-            None,
-            false,
-            true,
-        ),
+        command @ (Command::AddRecordingSource { .. } | Command::RemoveRecordingSource { .. }) => {
+            (live_source::recorded(command), None, false, true)
+        }
         Command::DetachWsTee { call_id, from_tag } => (
             Some(Recorded::new("detach_ws_tee", call_id, from_tag)),
             None,
@@ -854,17 +803,10 @@ fn recording_command(command: &Command) -> (Option<Recorded>, Option<String>, bo
     }
 }
 
-/// The engine's refusal of an `add_recording_source` naming a source call it
-/// does not hold, as the real one refuses it.
-fn source_refusal(command: &Command, scope: &Option<String>, live: &LiveCalls) -> Option<String> {
-    let Command::AddRecordingSource { source, .. } = command else {
-        return None;
-    };
-    let held = live
-        .lock()
-        .map(|live| live.contains(&(scope.clone(), source.call_id.clone())))
-        .unwrap_or(false);
-    (!held).then(|| format!("unknown call: {}", source.call_id))
+/// The engine's refusal of a command on a call or room it cannot take: a
+/// seat into a full room, a recording source it does not hold.
+fn call_refusal(command: &Command, scope: &Option<String>, live: &LiveCalls) -> Option<String> {
+    seat_refusal(command).or_else(|| live_source::refusal(command, scope, live))
 }
 
 /// The engine's refusal of a `conference_seat` into a full room: one whose id
@@ -1095,11 +1037,10 @@ impl NativeTestEngine {
                         let refusal = grown_call
                             .as_ref()
                             .and_then(|grown| grown.refusal.clone())
-                            .or_else(|| seat_refusal(&request.command))
+                            .or_else(|| call_refusal(&request.command, &scope, &held))
                             .or_else(|| x3.refusal(&request.command, &scope, &local, &grown))
                             .or_else(|| split.refusal(&request.command, &scope))
-                            .or_else(|| offer_local.refusal(&request.command, &scope))
-                            .or_else(|| source_refusal(&request.command, &scope, &held));
+                            .or_else(|| offer_local.refusal(&request.command, &scope));
                         let on_seat = x3.names_seat(&request.command);
                         if let Ok(mut local) = local.lock() {
                             match &request.command {

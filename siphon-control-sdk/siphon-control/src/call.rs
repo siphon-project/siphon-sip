@@ -8,8 +8,8 @@
 use pyo3::prelude::*;
 
 use siphon_control_client::sip::{
-    Call as RustCall, CallerContact, DialOptions, Dialing, DtmfOptions, PlayOptions, RecordOptions,
-    ResponseOptions, Ringback, StreamOptions, TransferDial, TransferTarget,
+    Call as RustCall, CallerContact, DialOptions, DtmfOptions, PlayOptions, RecordOptions,
+    ResponseOptions, StreamOptions, TransferDial,
 };
 
 use crate::args::{
@@ -17,73 +17,10 @@ use crate::args::{
     extract_dial_targets, extract_headers, extract_play_repeat, extract_privacy,
     extract_record_channels, extract_record_direction, extract_record_format, extract_route_target,
     extract_source_options, extract_stream_channels, extract_stream_direction, extract_stream_mode,
-    optional_media_flags, parse_peer_hangup,
+    optional_media_flags, parse_peer_hangup, transfer_target,
 };
+use crate::replies::dialing_to_json;
 use crate::{attach_if_running, interpreter_gone, json_to_py, optional_json, to_pyerr};
-
-/// The target of a transfer verb: a URI, or a registered AoR — never both.
-/// `route` is the route set of a URI target's INVITE: an AoR follows its own
-/// binding's Path, and with no target the Refer-To is dialled as the referrer
-/// wrote it, so a route set beside either is refused rather than dropped.
-fn transfer_target(
-    verb: &str,
-    target: Option<String>,
-    aor: Option<String>,
-    route: Option<Vec<String>>,
-) -> PyResult<Option<TransferTarget>> {
-    let route = route.unwrap_or_default();
-    match (target, aor) {
-        (Some(_), Some(_)) => Err(pyo3::exceptions::PyValueError::new_err(format!(
-            "{verb} takes a target URI or aor=, not both"
-        ))),
-        (Some(uri), None) if route.is_empty() => Ok(Some(TransferTarget::Uri(uri))),
-        (Some(uri), None) => Ok(Some(TransferTarget::uri_routed(uri, route))),
-        (None, Some(_)) if !route.is_empty() => {
-            Err(pyo3::exceptions::PyValueError::new_err(format!(
-                "{verb} route= applies to a target URI: an aor= routes each contact over its \
-                 own binding's Path"
-            )))
-        }
-        (None, Some(aor)) => Ok(Some(TransferTarget::Aor(aor))),
-        (None, None) if !route.is_empty() => Err(pyo3::exceptions::PyValueError::new_err(format!(
-            "{verb} route= needs the target URI it is the route set of"
-        ))),
-        (None, None) => Ok(None),
-    }
-}
-
-/// The dict `dial` resolves to. The bridge fields are added only for a bridge
-/// dial, so a connecting dial's dict keeps the four keys it always had.
-fn dialing_to_json(dialing: &Dialing) -> serde_json::Value {
-    let mut value = serde_json::json!({
-        "channel": dialing.channel,
-        "targets": dialing.targets,
-        "strategy": dialing.strategy,
-        "timeout": dialing.timeout_secs,
-    });
-    if let (Some(on_answer), Some(fields)) = (&dialing.on_answer, value.as_object_mut()) {
-        fields.insert("on_answer".into(), serde_json::json!(on_answer));
-        fields.insert("group_id".into(), serde_json::json!(dialing.group_id));
-        fields.insert(
-            "total_timeout".into(),
-            serde_json::json!(dialing.total_timeout_secs),
-        );
-        let ringback = match &dialing.ringback {
-            Some(Ringback::Default) => serde_json::json!(true),
-            Some(Ringback::Silent) => serde_json::json!(false),
-            Some(Ringback::Tone(tone)) => serde_json::json!(tone),
-            None => serde_json::Value::Null,
-        };
-        fields.insert("ringback".into(), ringback);
-        // Only when the server named one, so an older server's reply keeps the
-        // keys it always had.
-        if let Some(offer) = dialing.offer {
-            fields.insert("offer".into(), serde_json::json!(offer.as_str()));
-        }
-        fields.insert("branches".into(), serde_json::json!(dialing.branches));
-    }
-    value
-}
 
 /// A handed-over SIP call. Async methods return awaitables.
 #[pyclass(module = "siphon_control", name = "Call")]
