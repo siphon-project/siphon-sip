@@ -28,9 +28,17 @@
 //! is due, and where the request is built
 //! ([`RegistrantManager::refuses_registration`]), so a refresh falling due
 //! between two polls cannot slip through.
+//!
+//! A hold can be shorter than the poll. Between two polls nothing has failed,
+//! so the source is not known to be down, yet the last good read is older than
+//! the hold. A refresh that falls due then is held back and asks the poll loop
+//! for a read at once ([`RegistrantManager::request_source_confirmation`]); one
+//! read answers every entry waiting. Only that read decides: a good one lets
+//! the refresh go on the next tick, a failed one stands the entry down. A read
+//! still out is no good read either, so a hung read keeps the refresh back.
 
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -45,18 +53,28 @@ const TOMBSTONE_MARGIN: Duration = Duration::from_secs(5);
 
 /// When the source was last read, and whether it has failed since.
 #[derive(Default)]
-pub(super) struct SourceRead(Mutex<ReadState>);
+pub(super) struct SourceRead {
+    state: Mutex<ReadState>,
+    /// Wakes the poll loop for a read a held-back refresh asked for.
+    confirm: tokio::sync::Notify,
+    /// A read was asked for and has not started yet.
+    confirm_requested: AtomicBool,
+    #[cfg(test)]
+    confirmations_requested: std::sync::atomic::AtomicUsize,
+}
 
 #[derive(Default)]
 struct ReadState {
     last_success: Option<MonotonicInstant>,
     /// A read has failed since `last_success`.
     unreadable: bool,
+    /// A read has started and not yet come back.
+    fetching: bool,
 }
 
 impl SourceRead {
     fn state(&self) -> std::sync::MutexGuard<'_, ReadState> {
-        self.0
+        self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -69,13 +87,113 @@ impl RegistrantManager {
         let mut state = self.source_read.state();
         state.last_success = Some(MonotonicInstant::now());
         state.unreadable = false;
+        state.fetching = false;
     }
 
     /// The source could not be read. Stands down every entry whose hold has run
     /// out and returns how many.
     pub fn record_source_unreadable(&self) -> usize {
-        self.source_read.state().unreadable = true;
+        {
+            let mut state = self.source_read.state();
+            state.unreadable = true;
+            state.fetching = false;
+        }
         self.stand_down_expired()
+    }
+
+    /// A read of the source has started. It answers any read asked for so far.
+    pub fn record_source_fetch_started(&self) {
+        self.source_read.state().fetching = true;
+        self.source_read
+            .confirm_requested
+            .store(false, Ordering::SeqCst);
+    }
+
+    /// Ask the poll loop for a read now, unless one is out or already asked
+    /// for: every refresh waiting on it shares the one read.
+    pub(super) fn request_source_confirmation(&self) {
+        if self.source_read.state().fetching {
+            return;
+        }
+        if !self
+            .source_read
+            .confirm_requested
+            .swap(true, Ordering::SeqCst)
+        {
+            #[cfg(test)]
+            self.source_read
+                .confirmations_requested
+                .fetch_add(1, Ordering::Relaxed);
+            self.source_read.confirm.notify_one();
+        }
+    }
+
+    /// Resolves when a held-back refresh asks for a read.
+    pub(super) async fn source_confirmation_requested(&self) {
+        self.source_read.confirm.notified().await;
+    }
+
+    /// Take out of `due` every source entry past its hold since the last good
+    /// read, with the source not known to be down (that case stands it down,
+    /// see [`held_down`](Self::held_down)), and ask for a read for them.
+    ///
+    /// The entry records when it began waiting, and any good read since then
+    /// lets it go: a hold shorter than the tick would otherwise have passed
+    /// again by the time the loop looks, and the refresh would wait for ever.
+    pub(super) fn hold_back_for_source_read(&self, due: &mut Vec<(std::time::Instant, String)>) {
+        if !self.has_held_entries() {
+            return;
+        }
+        let (last_success, unreadable) = {
+            let state = self.source_read.state();
+            (state.last_success, state.unreadable)
+        };
+        let Some(last_success) = last_success.filter(|_| !unreadable) else {
+            return;
+        };
+        let now = MonotonicInstant::now();
+        let mut waiting = false;
+        due.retain(|(_, aor)| {
+            let Some(mut entry) = self.entries.get_mut(aor) else {
+                return true;
+            };
+            let Some(hold_secs) = entry
+                .hold_secs
+                .filter(|_| entry.origin == EntryOrigin::Source)
+            else {
+                return true;
+            };
+            if now.saturating_duration_since(last_success)
+                < Duration::from_secs(u64::from(hold_secs))
+            {
+                entry.awaiting_source_read = None;
+                return true;
+            }
+            match entry.awaiting_source_read {
+                Some(since) if last_success >= since => {
+                    entry.awaiting_source_read = None;
+                    true
+                }
+                Some(_) => {
+                    waiting = true;
+                    false
+                }
+                None => {
+                    entry.awaiting_source_read = Some(now);
+                    waiting = true;
+                    false
+                }
+            }
+        });
+        if waiting {
+            self.request_source_confirmation();
+        }
+    }
+
+    /// Whether any live entry has a hold, for callers that skip the per-entry
+    /// checks without one.
+    pub(super) fn has_held_entries(&self) -> bool {
+        self.held_entries.load(Ordering::Relaxed) > 0
     }
 
     /// Whether a hold of `hold_secs` has run out: the source is unreadable now
@@ -533,6 +651,12 @@ impl RegistrantManager {
         self.tombstone(call_id.to_string());
     }
 
+    pub(crate) fn source_confirmations_requested(&self) -> usize {
+        self.source_read
+            .confirmations_requested
+            .load(Ordering::Relaxed)
+    }
+
     /// How many times a sweep for hold-elapsed entries actually scanned them.
     pub(crate) fn expiry_scans(&self) -> usize {
         self.expiry_scans.load(Ordering::Relaxed)
@@ -548,3 +672,7 @@ impl RegistrantManager {
 #[cfg(test)]
 #[path = "hold_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "hold_confirm_tests.rs"]
+mod confirm_tests;

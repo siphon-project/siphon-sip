@@ -22,20 +22,20 @@ use crate::registrant::{
 use crate::transport::pool::ConnectionPool;
 use crate::transport::{OutboundMessage, OutboundRouter, Transport};
 
-const AOR: &str = "sip:trunk@carrier.example";
+pub(super) const AOR: &str = "sip:trunk@carrier.example";
 
 // ---------------------------------------------------------------------------
 // Fixtures
 // ---------------------------------------------------------------------------
 
 /// A source entry that holds for `hold_secs`.
-fn held(aor: &str, hold_secs: Option<u32>) -> RegistrantEntry {
+pub(super) fn held(aor: &str, hold_secs: Option<u32>) -> RegistrantEntry {
     let mut entry = trunk(aor).from_source(1);
     entry.hold_secs = hold_secs;
     entry
 }
 
-fn context() -> (RegistrationLoopContext, flume::Receiver<OutboundMessage>) {
+pub(super) fn context() -> (RegistrationLoopContext, flume::Receiver<OutboundMessage>) {
     let (udp_sender, udp_receiver) = flume::unbounded();
     let (tcp, _) = flume::unbounded();
     let (tls, _) = flume::unbounded();
@@ -88,7 +88,7 @@ fn context() -> (RegistrationLoopContext, flume::Receiver<OutboundMessage>) {
 
 /// A manager as the loop leaves it once running, with its context and the
 /// receiver everything it sends arrives on.
-fn running() -> (
+pub(super) fn running() -> (
     Arc<RegistrantManager>,
     RegistrationLoopContext,
     flume::Receiver<OutboundMessage>,
@@ -100,7 +100,7 @@ fn running() -> (
     (manager, context, receiver)
 }
 
-fn tick(manager: &Arc<RegistrantManager>, context: &RegistrationLoopContext) {
+pub(super) fn tick(manager: &Arc<RegistrantManager>, context: &RegistrationLoopContext) {
     let Some(egress) = manager.egress.get() else {
         panic!("egress is installed by `running`");
     };
@@ -111,11 +111,11 @@ fn defaults(manager: &RegistrantManager) -> EgressDefaults<'_> {
     manager.egress_defaults().expect("egress is installed")
 }
 
-fn sent(receiver: &flume::Receiver<OutboundMessage>) -> usize {
+pub(super) fn sent(receiver: &flume::Receiver<OutboundMessage>) -> usize {
     receiver.try_iter().count()
 }
 
-fn nothing_is_left_behind(manager: &RegistrantManager) {
+pub(super) fn nothing_is_left_behind(manager: &RegistrantManager) {
     assert!(manager.is_empty(), "the entry is gone");
     assert!(
         test_support::take_deregistrations(manager).is_empty(),
@@ -299,9 +299,15 @@ async fn a_readable_source_never_stands_an_entry_down() {
     manager.record_source_read();
     tokio::time::advance(Duration::from_secs(3600)).await;
 
+    // Past the hold since that read, the refresh waits for a read (see
+    // `hold_confirm_tests`) but the entry is not stood down.
     test_support::make_due(&manager, AOR);
     tick(&manager, &context);
+    assert_eq!(sent(&receiver), 0);
+    assert_eq!(manager.len(), 1);
 
+    manager.record_source_read();
+    tick(&manager, &context);
     assert_eq!(sent(&receiver), 1);
     assert_eq!(manager.len(), 1);
 }
@@ -314,7 +320,12 @@ async fn a_good_read_ends_the_outage() {
     manager.record_source_read();
     tokio::time::advance(Duration::from_secs(300)).await;
 
+    // The outage is over: past the hold the refresh only waits for a read
+    // (see `hold_confirm_tests`), and goes once it comes back good.
     test_support::make_due(&manager, AOR);
+    tick(&manager, &context);
+    assert_eq!(manager.len(), 1);
+    manager.record_source_read();
     tick(&manager, &context);
     assert_eq!(sent(&receiver), 1);
     assert_eq!(manager.len(), 1);
@@ -1051,12 +1062,12 @@ async fn the_fast_path_returns_once_the_last_held_entry_is_gone() {
 
 /// An HTTP endpoint whose answer a test switches: a body, or a dropped
 /// connection.
-struct Switchable {
-    base: String,
+pub(super) struct Switchable {
+    pub(super) base: String,
     body: Arc<Mutex<Option<String>>>,
 }
 
-async fn switchable(initial: Option<&str>) -> Switchable {
+pub(super) async fn switchable(initial: Option<&str>) -> Switchable {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let base = format!("http://{}", listener.local_addr().expect("addr"));
     let body = Arc::new(Mutex::new(initial.map(str::to_string)));
@@ -1083,11 +1094,11 @@ async fn switchable(initial: Option<&str>) -> Switchable {
 }
 
 impl Switchable {
-    fn serve(&self, body: Option<&str>) {
+    pub(super) fn serve(&self, body: Option<&str>) {
         *self.body.lock().expect("lock") = body.map(str::to_string);
     }
 
-    fn source(&self) -> RegistrantSource {
+    pub(super) fn source(&self) -> RegistrantSource {
         RegistrantSource::Http(
             HttpSource::new(crate::config::RegistrantHttpConfig {
                 url: format!("{}/trunks", self.base),
@@ -1101,7 +1112,7 @@ impl Switchable {
     }
 }
 
-fn list(hold: &str) -> String {
+pub(super) fn list(hold: &str) -> String {
     format!(
         r#"{{"registrants":[{{"aor":"{AOR}","registrar":"sip:198.51.100.10:5060","username":"u","password":"p"{hold}}}]}}"#
     )
