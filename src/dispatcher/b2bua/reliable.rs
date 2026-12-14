@@ -99,6 +99,14 @@ pub fn send_a_leg_provisional(
     state: &DispatcherState,
 ) -> bool {
     let now = Instant::now();
+    // Decided and sent under the caller's send order, so a final response
+    // decided meanwhile goes out after this provisional or finds it dropped.
+    let Some(order) = caller_send_order(call_id, state) else {
+        return false;
+    };
+    let in_order = order
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some((route, messages, unanswered)) =
         state.call_actors.get_call_mut(call_id).map(|mut call| {
             let reliable = sends_reliably(
@@ -135,11 +143,84 @@ pub fn send_a_leg_provisional(
     else {
         return false;
     };
+    #[cfg(test)]
+    crate::dispatcher::send_order_hook::run();
     send_to_caller(messages, &route, state);
+    drop(in_order);
     if let Some(link) = unanswered {
         release_unanswered_callee_prack(call_id, link, state);
     }
     true
+}
+
+/// The lock ordering the caller's provisionals ahead of its final response
+/// ([`crate::b2bua::actor::ALegReliableProvisionals::send_order`]), or `None`
+/// once the call is gone.
+fn caller_send_order(call_id: &str, state: &DispatcherState) -> Option<Arc<std::sync::Mutex<()>>> {
+    state
+        .call_actors
+        .get_call(call_id)
+        .map(|call| call.a_leg_reliability.send_order())
+}
+
+/// A final response for the caller of `call_id` is decided (its reliability
+/// finished) and about to be sent: wait for a provisional decided before it to
+/// finish going out, so the caller never gets a provisional after its final
+/// response (RFC 3261 §17.2.1). One decided after it is dropped. Called with no
+/// lock on the call held.
+pub fn await_caller_provisionals(call_id: &str, state: &DispatcherState) {
+    if let Some(order) = caller_send_order(call_id, state) {
+        drop(
+            order
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+    }
+}
+
+/// Send `messages`, provisionals a caller's PRACK released with whatever goes
+/// with them, under the caller's send order. A final response that went to the
+/// caller since they were released leaves the provisionals unsent (RFC 3261
+/// §17.2.1); the rest, the PRACK's own 200, still goes.
+fn send_released_to_caller(
+    call_id: &str,
+    mut messages: Vec<SipMessage>,
+    route: &CallerRoute,
+    state: &DispatcherState,
+) {
+    #[cfg(test)]
+    crate::dispatcher::send_order_hook::run();
+    let order = caller_send_order(call_id, state);
+    let in_order = order.as_ref().map(|order| {
+        order
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    });
+    let finished = state
+        .call_actors
+        .get_call(call_id)
+        .is_none_or(|call| call.a_leg_reliability.finished());
+    if finished {
+        messages.retain(|message| {
+            let provisional =
+                message.status_code().is_some_and(|code| code < 200) && cseq_names_invite(message);
+            if provisional {
+                debug!(call_id = %call_id,
+                    "B2BUA: not sending a released provisional: the caller has its final response");
+            }
+            !provisional
+        });
+    }
+    send_to_caller(messages, route, state);
+    drop(in_order);
+}
+
+fn cseq_names_invite(message: &SipMessage) -> bool {
+    message
+        .headers
+        .cseq()
+        .and_then(|cseq| cseq.split_whitespace().nth(1))
+        .is_some_and(|method| method.eq_ignore_ascii_case("INVITE"))
 }
 
 /// Stamp each provisional with its reliability, siphon's `RSeq` or none, and arm
@@ -354,6 +435,7 @@ fn deliver_a_leg_answer_after(
     // From the listener the caller's INVITE arrived on: a peer doing symmetric
     // signalling drops a 2xx sourced from a different local port.
     leading.push(response);
+    await_caller_provisionals(call_id, state);
     send_to_caller(leading, route, state);
     // The caller has its final response, so the PRACKs siphon still holds for the
     // caller's go to their callees now (RFC 3262 §4).
@@ -586,7 +668,7 @@ pub fn handle_b2bua_prack(inbound: InboundMessage, message: SipMessage, state: &
                         Some(answer) => {
                             deliver_a_leg_answer(&call_id, answer, messages, &route, state)
                         }
-                        None => send_to_caller(messages, &route, state),
+                        None => send_released_to_caller(&call_id, messages, &route, state),
                     }
                 }
                 CallerPrackBridged::WaitForCallee => {
@@ -595,7 +677,7 @@ pub fn handle_b2bua_prack(inbound: InboundMessage, message: SipMessage, state: &
                         rseq,
                         "B2BUA: the caller's PRACK carries an offer; its 200 waits for the callee's answer (RFC 3262 §5)"
                     );
-                    send_to_caller(released, &route, state);
+                    send_released_to_caller(&call_id, released, &route, state);
                     defer_released_answer(&call_id, answer, state);
                 }
                 CallerPrackBridged::Fail {
@@ -631,7 +713,7 @@ pub fn handle_b2bua_prack(inbound: InboundMessage, message: SipMessage, state: &
                         call.prack_bridge.record_answered(rseq, refusal.clone());
                     }
                     to_inbound(refusal);
-                    send_to_caller(released, &route, state);
+                    send_released_to_caller(&call_id, released, &route, state);
                     defer_released_answer(&call_id, answer, state);
                 }
             }
@@ -795,6 +877,7 @@ pub fn end_a_leg_reliability(call_id: &str, state: &DispatcherState) {
     }) else {
         return;
     };
+    await_caller_provisionals(call_id, state);
     release_held_answer(call_id, held, winner, state);
 }
 
@@ -859,6 +942,7 @@ pub fn end_held_answer_for_caller(
     else {
         return false;
     };
+    await_caller_provisionals(internal_call_id, state);
     info!(
         call_id = %internal_call_id,
         "B2BUA: the call ended while the caller's 2xx waited for its PRACK — 487 instead of a BYE"

@@ -87,6 +87,7 @@ mod proxy_release;
 mod registrant;
 mod registration_events;
 mod relay;
+mod relay_upstream;
 mod request;
 mod request_script;
 mod response;
@@ -137,6 +138,8 @@ mod b2bua_conclude_once_tests;
 mod b2bua_invite_filter_tests;
 #[cfg(test)]
 mod b2bua_invite_retransmission_tests;
+#[cfg(test)]
+mod b2bua_provisional_after_final_tests;
 #[cfg(test)]
 mod b_leg_2xx_ack_tests;
 #[cfg(test)]
@@ -378,6 +381,8 @@ mod proxy_non_invite_timeout_tests;
 #[cfg(test)]
 mod proxy_protocol_tests;
 #[cfg(test)]
+mod proxy_provisional_after_final_tests;
+#[cfg(test)]
 mod proxy_release_tests;
 #[cfg(test)]
 mod proxy_reply_filter_tests;
@@ -451,6 +456,8 @@ mod sdp_strip_tests;
 mod seat_reoffer_tests;
 #[cfg(test)]
 mod sec_agree_tests;
+#[cfg(test)]
+mod send_order_hook;
 #[cfg(test)]
 mod session_refresh_tests;
 #[cfg(test)]
@@ -612,6 +619,7 @@ use proxy_dialog_state::*;
 use proxy_release::*;
 use registrant::*;
 use relay::*;
+use relay_upstream::relay_upstream;
 use request::*;
 use request_script::*;
 use response::*;

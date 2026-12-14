@@ -9,6 +9,7 @@
   "admission/refused_lookup_empty": 3.965524538425158,
   "admission/refused_lookup_miss_among_10k": 27.46957168746166,
   "b2bua_provisional_branch_not_ours": 41.99219323976435,
+  "b2bua_provisional_caller_send_order": 32.453,
   "b2bua_provisional_live_branch": 31.05278404656491,
   "b2bua_provisional_live_branch_while_a_cancel_waits": 46.10989952016723,
   "bencode/decode_offer": 278.7218381689834,

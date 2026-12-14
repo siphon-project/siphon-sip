@@ -16,6 +16,9 @@
 //!   its provisional is recorded, and no CANCEL is waiting anywhere.
 //! - `live_branch_while_a_cancel_waits` is the same with another branch's
 //!   CANCEL waiting, which adds one more map read that misses.
+//! - `caller_send_order` is what each provisional and final for the caller
+//!   now adds so that no provisional follows the final on the wire (RFC 3261
+//!   §17.2.1): one map read for the call's send order and an uncontended lock.
 //!
 //! Fixtures use RFC 5737 addresses and example.com AoRs.
 #![allow(clippy::disallowed_methods)] // test, bench and example code may block
@@ -103,5 +106,27 @@ fn bench_provisional(criterion: &mut Criterion) {
     );
 }
 
-criterion_group!(benches, bench_provisional);
+fn bench_caller_send_order(criterion: &mut Criterion) {
+    let store = store_with_ringing_calls();
+    let call_id = store.create_call(Leg::new_a_leg(
+        "caller-ordered@example.com".to_string(),
+        "caller-tag".to_string(),
+        "z9hG4bK-caller-ordered".to_string(),
+        transport(),
+    ));
+    criterion.bench_function("b2bua_provisional/caller_send_order", |bencher| {
+        bencher.iter(|| {
+            let order = store
+                .get_call(black_box(&call_id))
+                .map(|call| call.a_leg_reliability.send_order())
+                .expect("the call is there");
+            let in_order = order
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            black_box(&in_order);
+        });
+    });
+}
+
+criterion_group!(benches, bench_provisional, bench_caller_send_order);
 criterion_main!(benches);
