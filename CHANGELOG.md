@@ -13,9 +13,15 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Added
+
+- Gateway groups: `listener` (`gateway.groups[].listener`, or a `listener` column on a database or HTTP source row) names the listener every call toward the group leaves from, as `"<ip>:<port>"` bound under `listen:`. It applies to `call.dial`, control-plane dials, originates and requests the proxy relays to the group's destinations, and to the rest of each dialog: the proxy pins a request whose Record-Route it popped names that listener. A connection the listener already holds to the destination, the probe's included, carries the call, so a verified gateway costs one handshake. A `send_socket=` still wins. Probes use it unless `probe_listener` is set. Checked against `listen:` like `probe_listener`.
+
 ### Fixed
 
 - IPsec: a binding a restart drops for want of its security associations is now also de-registered at the S-CSCF, on the UE's behalf over the Service-Route its AoR had, under `registrar.liveness.dereg_mode: network_dereg` (the default; TS 24.229 clause 5.2.8). Before, only the local binding went: when the UE's bearer was then lost, the P-CSCF found nothing to de-register, and the S-CSCF kept the registration until it expired, days with long registrations, routing terminating requests to a contact nothing served. Only this node's P-CSCF cache bindings; `local_only` keeps the old behaviour. `EvictedBinding` carries the AoR's `service_routes`.
+- B2BUA: the ACK, PRACK, BYE, re-INVITE, UPDATE, INFO, REFER, NOTIFY and other in-dialog requests on a B-leg dialled from a pinned listener (`send_socket=`, the group `listener`) now leave from that listener and name it in `Via` and `Contact`. A request to the far end's `Contact` over a new TCP or TLS connection used to fall back to the default egress and name the transport's first listener, so a peer that checks the identity refused the ACK and the BYE. On UDP a group `listener` with an `advertise` keeps naming it; a plain `send_socket=` pin to such a UDP listener is still not kept for in-dialog requests.
+- TLS: a send pinned to a listener (`send_socket=`, the group `listener`) to a verified server no longer drops the pin when the listener already holds a connection to the destination. It used to open a second connection from the default listener, with that listener's identity and an extra handshake.
 
 ## [1.23.1] — 2026-12-11
 

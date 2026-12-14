@@ -84,7 +84,8 @@ destination; rows are gathered into groups by `group`.
 | `probe_failure_threshold` | int | `3` | Group-wide: failed probes before a destination is marked down |
 | `probe_from_user` | string | `"siphon"` | Group-wide: user part of the probe's `From` |
 | `probe_from_domain` | string | local address | Group-wide: host part of the probe's `From` |
-| `probe_listener` | string | first listener | Group-wide: `<ip>:<port>` of the listener the probes leave from and advertise ([probe policy](#probe-policy)) |
+| `probe_listener` | string | `listener`, else first listener | Group-wide: `<ip>:<port>` of the listener the probes leave from and advertise ([probe policy](#probe-policy)) |
+| `listener` | string | default egress | Group-wide: `<ip>:<port>` of the listener every call toward the group leaves from, for the whole dialog ([call listener](#call-listener)) |
 | `inbound_max_concurrent_calls` | int | unlimited | Group-wide: calls up at once from this group's sources ([inbound limit](#inbound-limit)) |
 | `inbound_max_calls_per_second` | int | unlimited | Group-wide: new calls per second from this group's sources |
 | `inbound_reject_code` | int | `503` | Group-wide: status a call past either ceiling gets; outside 400-699 is refused |
@@ -97,6 +98,22 @@ destination; rows are gathered into groups by `group`.
 | `require_registration` | bool | `false` | Withhold from selection while `registers` is down |
 | `verify_server` | bool | `tls.verify_server` | Verify this destination's TLS server certificate (chain against `tls.server_ca`, the `uri` host as a SIP domain, RFC 5922 §7) |
 | `enabled` | bool | `true` | `false` drops the destination without removing the row |
+
+## Call listener
+
+`listener` is the row form of `gateway.groups[].listener`. Every call toward
+the group leaves from that listener and names its identity (its `advertise`
+when it has one) in `Via`: a B2BUA call (`call.dial`, a control-plane dial or
+an originate, which also name it in `Contact`) and a request the proxy relays
+to one of the group's destinations. The dialog keeps it: the `ACK`, `PRACK`,
+`BYE`, re-`INVITE`, `UPDATE`, `INFO`, `REFER`, `NOTIFY` and the rest leave from
+the same listener, also when they go to the far end's `Contact` over a
+connection of their own. A connection the listener already holds to the
+destination, the probe's included, is reused. A `send_socket=` still wins. Probes use it too unless
+`probe_listener` names another. Give the address as it is bound under
+`listen:`. The same check as `probe_listener` applies: a listener of every
+destination's transport must be bound there, or the group is refused for that
+refresh and a live one kept as it was.
 
 ## Probe policy
 

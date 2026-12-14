@@ -6683,6 +6683,86 @@ fn a_probe_listener_that_is_not_an_address_is_refused() {
     );
 }
 
+/// The [`probe_listener_yaml`] node with `group_lines` (each already indented
+/// for a group key) in place of its `probe_listener:`.
+fn group_listener_yaml(group_lines: &str) -> Result<Config> {
+    Config::from_str(&format!(
+        concat!(
+            "listen:\n",
+            "  udp: [\"192.0.2.10:5060\"]\n",
+            "  tls:\n",
+            "    - \"192.0.2.10:5061\"\n",
+            "    - address: \"192.0.2.10:15068\"\n",
+            "      advertise: \"sbc.example.test:5068\"\n",
+            "    - \"192.0.2.10:15069\"\n",
+            "domain:\n  local: [\"example.com\"]\n",
+            "gateway:\n",
+            "  groups:\n",
+            "    - name: \"trunk\"\n",
+            "{group_lines}",
+            "      destinations:\n",
+            "        - uri: \"sip:trunk.example.test:5061;transport=tls\"\n",
+            "          address: \"203.0.113.30:5061\"\n",
+        ),
+        group_lines = group_lines,
+    ))
+}
+
+#[test]
+fn a_group_listener_pins_the_calls_and_the_probes_toward_the_group() {
+    let config = group_listener_yaml("      listener: \"192.0.2.10:15068\"\n")
+        .expect("a valid group listener");
+    let group = &config.gateway.as_ref().expect("a gateway block").groups[0];
+    let listener = Some("192.0.2.10:15068".parse().expect("literal"));
+    assert_eq!(group.listener_addr(), listener);
+    assert_eq!(
+        group.probe_listener_addr(),
+        listener,
+        "the probes leave from the group's listener when no probe_listener is set"
+    );
+}
+
+#[test]
+fn a_probe_listener_still_names_where_the_probes_leave_from() {
+    let config = group_listener_yaml(concat!(
+        "      listener: \"192.0.2.10:15068\"\n",
+        "      probe_listener: \"192.0.2.10:15069\"\n",
+    ))
+    .expect("both listeners are bound");
+    let group = &config.gateway.as_ref().expect("a gateway block").groups[0];
+    assert_eq!(
+        group.listener_addr(),
+        Some("192.0.2.10:15068".parse().expect("literal"))
+    );
+    assert_eq!(
+        group.probe_listener_addr(),
+        Some("192.0.2.10:15069".parse().expect("literal"))
+    );
+}
+
+#[test]
+fn a_group_listener_no_listener_binds_is_refused() {
+    let message = group_listener_yaml("      listener: \"192.0.2.10:15099\"\n")
+        .expect_err("an address nothing listens on must be refused")
+        .to_string();
+    assert!(
+        message.contains("gateway.groups[trunk].listener")
+            && message.contains("no TLS listener is bound at 192.0.2.10:15099"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_group_listener_of_another_transport_is_refused() {
+    let message = group_listener_yaml("      listener: \"192.0.2.10:5060\"\n")
+        .expect_err("a UDP listener cannot carry calls over TLS")
+        .to_string();
+    assert!(
+        message.contains("gateway.groups[trunk].listener") && message.contains("no TLS listener"),
+        "{message}"
+    );
+}
+
 fn aka_credentials_yaml(sqn_line: &str) -> Result<Config> {
     Config::from_str(&format!(
         "listen:\n  udp: [\"0.0.0.0:5060\"]\ndomain:\n  local: [\"example.com\"]\n\

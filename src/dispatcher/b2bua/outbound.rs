@@ -8,20 +8,23 @@ use crate::dispatcher::*;
 /// Send a siphon-originated message to a B-leg.
 ///
 /// `source_local_addr` is the leg's anchored egress socket
-/// ([`LegTransport::local_addr`]) — set when the leg was dialled over a
-/// captured flow (`call.dial(flow=…)`), `None` otherwise.  A flow-dialled leg
+/// ([`LegTransport::local_addr`]): set when the leg was dialled over a
+/// captured flow (`call.dial(flow=…)`), or pinned to a listener (a gateway
+/// group's `listener`, a `send_socket=`), `None` otherwise.  A flow-dialled leg
 /// MUST keep leaving from that socket: on an IPsec sec-agree UE leg it is the
 /// protected client port, and the kernel XFRM selector matches nothing else, so
-/// a default-listener send goes out unprotected (3GPP TS 33.203 §7.4).  `None`
-/// falls back to the default egress, which is what every non-flow leg and every
+/// a default-listener send goes out unprotected (3GPP TS 33.203 §7.4).  A
+/// pinned leg keeps its listener the same way, so a request to the callee's
+/// Contact over a new connection names the listener the INVITE did.  `None`
+/// falls back to the default egress, which is what every other leg and every
 /// single-listener host has always done.
 ///
-/// The pin is applied to UDP only, where it selects the listener socket to
-/// egress from (`udp_by_local`).  On a stream transport the leg is reached over
-/// a live connection instead — [`send_to_target`] reuses the accepted
-/// TCP/TLS/WS/WSS connection to the destination, and for a client-initiated
-/// WS/WSS flow that is the *only* way to reach the peer (RFC 7118 §5) — so
-/// handing it a source bind there would dial a fresh connection instead.
+/// On UDP the socket selects the listener socket to egress from
+/// (`udp_by_local`). On TLS and TCP a live connection to the destination on
+/// that listener is reused as it always was (a phone's flow, the INVITE's own
+/// connection); with none, the connection is opened from the listener
+/// ([`stream_send_source`]). WS/WSS legs are reached over the client's own
+/// connection only (RFC 7118 §5), so the socket is never applied there.
 pub fn send_b2bua_to_bleg(
     message: SipMessage,
     transport: Transport,
@@ -79,10 +82,7 @@ pub fn send_b2bua_to_bleg_checked(
         server_name: None,
         verify_server: None,
     };
-    let send_source = match transport {
-        Transport::Udp => source_local_addr,
-        _ => None,
-    };
+    let send_source = stream_send_source(transport, destination, source_local_addr, state);
     // The schedule has to record the socket the datagram will *actually* leave
     // from, which for an IPsec destination is the auto-source `send_to_target`
     // resolves rather than the pin handed in here.
@@ -297,4 +297,35 @@ pub fn disarm_b2bua_retransmit_for_response(message: &SipMessage, state: &Dispat
         .disarm(&crate::b2bua::retransmit::RetransmitKey::new(
             branch, method,
         ));
+}
+
+/// The source `send_to_target` binds a send to a B-leg at `destination` to,
+/// from the leg's socket `source` (see [`send_b2bua_to_bleg`]).
+///
+/// UDP takes the socket as it is. TLS takes it as well: `send_to_target`
+/// reuses a live connection of that listener's itself, and otherwise opens or
+/// reuses a pool connection bound to it, verified or not. TCP takes it only
+/// when no live connection to `destination` belongs to that listener: one that
+/// does (a phone's flow, the connection the INVITE opened) is reused unbound,
+/// the way it always was, and a bound send would bypass it for a new
+/// connection. A socket of the other address family cannot reach
+/// `destination` and is not applied. WS/WSS never take one.
+fn stream_send_source(
+    transport: Transport,
+    destination: SocketAddr,
+    source: Option<SocketAddr>,
+    state: &DispatcherState,
+) -> Option<SocketAddr> {
+    match transport {
+        Transport::Udp => source,
+        Transport::Tls => source.filter(|listener| listener.is_ipv4() == destination.is_ipv4()),
+        Transport::Tcp => source.filter(|listener| {
+            listener.is_ipv4() == destination.is_ipv4()
+                && state
+                    .stream_connections
+                    .reuse_listener(destination, transport)
+                    != Some(*listener)
+        }),
+        _ => None,
+    }
 }

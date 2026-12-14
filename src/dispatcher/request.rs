@@ -731,7 +731,9 @@ pub(super) fn handle_request_after_queue(
     // Record-Route handles exactly what it handled before.
     if follows_own_record_route(&message, state) {
         let mut routed = message;
-        core::consume_self_routes(&mut routed.headers, &state.self_identity);
+        let consumed = core::consume_self_routes(&mut routed.headers, &state.self_identity);
+        let route_socket =
+            super::gateway_egress::route_socket(state, consumed.iter().map(|entry| &entry.uri));
         if method == "INVITE" {
             let trying = build_response(
                 &routed,
@@ -761,7 +763,7 @@ pub(super) fn handle_request_after_queue(
             None,
             None,
             None,
-            None,
+            route_socket.as_ref(),
             &[],
             None,
         );

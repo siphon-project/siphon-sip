@@ -1913,7 +1913,7 @@ impl PyRequest {
     /// needs to inspect headers/parameters on more than just the first
     /// popped entry.
     #[getter]
-    fn consumed_routes(&self) -> PyResult<Vec<String>> {
+    pub(crate) fn consumed_routes(&self) -> PyResult<Vec<String>> {
         Ok(self.consumed_routes.clone())
     }
 

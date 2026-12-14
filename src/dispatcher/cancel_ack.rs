@@ -834,7 +834,8 @@ pub(super) fn relay_ack_via_session(
             // computed next hop, and is then silently dropped by the
             // `is_own_address` loop guard below — which *does* consult the full
             // listener registry. That asymmetry turns a 404 into a lost ACK.
-            core::consume_self_routes(&mut ack_downstream.headers, &state.self_identity);
+            let consumed =
+                core::consume_self_routes(&mut ack_downstream.headers, &state.self_identity);
 
             // The 2xx ACK is end-to-end (RFC 3261 §13.2.2.4 / §17.1.1.3): it is
             // a new request routed by the *dialog route set*, NOT retraced along
@@ -925,6 +926,16 @@ pub(super) fn relay_ack_via_session(
                 .filter(|_| destination == client_branch.destination)
                 .filter(|_| {
                     crate::script::api::ipsec::outbound_for(destination, out_transport).is_none()
+                })
+                // Through a gateway group's listener: leave from it, wherever
+                // the route set sends the ACK (see `gateway_egress`).
+                .or_else(|| {
+                    super::gateway_egress::route_socket(
+                        state,
+                        consumed.iter().map(|entry| &entry.uri),
+                    )
+                    .filter(|pin| pin.transport == out_transport)
+                    .map(|pin| pin.addr)
                 });
 
             // Add our Via on top (preserving existing Vias), reflecting the

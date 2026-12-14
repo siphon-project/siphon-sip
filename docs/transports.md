@@ -698,9 +698,44 @@ from the default source (a trunk dialled with no `send_socket=`, a registrant, a
 `proxy.send_request` to a peer with no connection yet) leaves from an ephemeral
 port that belongs to no listener, so it advertises the transport's identity: the
 first listener of that transport with an `advertise`, else `advertised_address`.
-Pin it with `send_socket=` (or a gateway group's `probe_listener`, below) when the
-peer must see a particular listener. A new outbound TCP connection keeps the
+Pin it with `send_socket=` (or a gateway group's `listener` or `probe_listener`,
+below) when the peer must see a particular listener. A new outbound TCP connection keeps the
 default source even when pinned; only TLS binds the pinned listener's IP.
+
+### Calling a gateway from a particular listener
+
+A gateway group's `listener` pins every call toward the group, the same way a
+`send_socket=` on each dial or relay would, and the dialog keeps it:
+
+```yaml
+gateway:
+  groups:
+    - name: "trunk"
+      listener: "192.0.2.10:15068"          # a listener's bound address
+      destinations:
+        - uri: "sip:trunk.example.test:5061;transport=tls"
+```
+
+B2BUA: the INVITE and every in-dialog request siphon sends on that leg (ACK,
+PRACK, BYE, re-INVITE, UPDATE, INFO, REFER, NOTIFY) leave from the listener and
+name its identity in Via and Contact, including a request to the far end's
+Contact over a new connection. On UDP that identity is the listener's
+`advertise`.
+
+Proxy: a request relayed to one of the group's destinations leaves from the
+listener and names it in Via and in the Record-Route the far side sees. The
+dialog's later requests follow that route set back through siphon: the one it
+popped last names the listener facing the next hop, and a request whose route
+named the group's listener leaves from it, the 2xx ACK and requests to the far
+end's Contact included.
+
+Either way a connection the listener already holds to the destination (the
+probe's, say) is reused, verified or not, so a call to a probed gateway costs
+no second handshake. A call is matched to the group by its destination: the
+routing URI's host, else the address it resolved to. A `send_socket=` wins.
+The probes use `listener` too unless `probe_listener` is set. The value is
+checked at startup like `probe_listener`. A group without a `listener` changes
+nothing.
 
 ### Probing a gateway from a particular listener
 

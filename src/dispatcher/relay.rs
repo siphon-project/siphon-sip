@@ -4,6 +4,7 @@
 //! session entry before the send — responses on loopback can beat a
 //! post-send registration and strand the call.
 
+use super::gateway_egress::unpinned_relay_socket;
 use super::*;
 
 /// Where `request.relay(flow=...)` sends: the UE's source address, over the
@@ -444,15 +445,15 @@ pub(super) fn relay_request(
         }
         None => None,
     };
-    // No pin of any kind: a destination outside the default listener's address
-    // family still needs the listener that can reach it (see
-    // `family_egress_socket`).  A script force_send_via keeps its own sent-by.
+    // No pin of any kind: a gateway group's `listener`, else the listener that
+    // can reach a destination outside the default one's address family (see
+    // `unpinned_relay_socket`).  A script force_send_via keeps its own sent-by.
     let family_egress = if send_socket.is_none()
         && flow.is_none()
         && ipsec_source.is_none()
         && send_via_target.is_none()
     {
-        state.family_egress_socket(outbound_transport, destination)
+        unpinned_relay_socket(state, &target_uri_string, outbound_transport, destination)
     } else {
         None
     };
@@ -1123,10 +1124,10 @@ pub(super) fn relay_fork_branch(
         }
         None => None,
     };
-    // Unpinned branch to the other address family: leave from the listener
-    // that can reach it (see `family_egress_socket`).
+    // Unpinned branch: a gateway group's `listener`, else the listener that can
+    // reach the other address family (see `unpinned_relay_socket`).
     let family_egress = if send_socket.is_none() && flow.is_none() {
-        state.family_egress_socket(outbound_transport, destination)
+        unpinned_relay_socket(state, &routing.next_hop, outbound_transport, destination)
     } else {
         None
     };

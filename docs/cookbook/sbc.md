@@ -653,7 +653,7 @@ listen:
 gateway:
   groups:
     - name: "trunk"
-      probe_listener: "192.0.2.10:15068"    # probes advertise the trunk name
+      listener: "192.0.2.10:15068"          # calls and probes name the trunk listener
       destinations:
         - uri: "sip:trunk.example.test:5061;transport=tls"
 ```
@@ -666,15 +666,15 @@ def on_invite(call):
         # the phone listener.
         call.dial(call.ruri)
     else:
-        # Toward the trunk: pin the trunk listener, so Via, Contact and From
-        # name sbc.example.test:5068 whatever the listener order.
-        call.dial("sip:+15550100@trunk.example.test;transport=tls",
-                  send_socket="tls:192.0.2.10:15068")
+        # Toward the trunk: the group's listener pins the call, so Via and
+        # Contact name sbc.example.test:5068 for the whole dialog, whatever
+        # the listener order.
+        call.dial("sip:+15550100@trunk.example.test;transport=tls")
 ```
 
 Answers to the trunk's own requests (its INVITEs, its OPTIONS) name the trunk
-listener because that is where they arrived. Without the `send_socket=` pin a
-new connection to the trunk advertises the transport's identity, the first TLS
+listener because that is where they arrived. Without the group's `listener` (or a
+`send_socket=` on the dial) a new connection to the trunk advertises the transport's identity, the first TLS
 listener with an `advertise`, which works here but breaks as soon as the phone
 listener gets an `advertise` of its own and is listed first. See
 [Several listeners of one transport](../transports.md#several-listeners-of-one-transport).

@@ -38,6 +38,7 @@ mod early_dial;
 mod early_update;
 mod early_update_answer;
 mod forward;
+mod gateway_listener;
 mod handover;
 mod held_bye;
 mod inbound_admission;

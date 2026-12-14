@@ -355,7 +355,18 @@ pub fn prepare_originate_routed(
         &state.dns_resolver,
     )
     .map_err(|error| OriginateError::Unroutable(error.to_string()))?;
-    let flow_local_addr = flow.map(|flow| flow.local_addr);
+    // A flow's socket, else the listener a gateway group's `listener` pins a
+    // call to its destination to, kept for the dialog as a dialled leg keeps it.
+    let flow_local_addr = flow.map(|flow| flow.local_addr).or_else(|| {
+        let pin = super::gateway_listener::gateway_group_socket(
+            "originate",
+            &routing_uri,
+            destination,
+            transport,
+            state,
+        )?;
+        super::gateway_listener::dialog_socket(&pin, destination, transport, state)
+    });
 
     // Topology hiding, with the host a dialled B-leg masks its From with: the
     // transport's advertised address, not the flow's socket.
@@ -790,21 +801,26 @@ pub fn b2bua_originate_dial(prepared: &PreparedOriginate) -> bool {
 pub fn dial_originate(state: &DispatcherState, prepared: &PreparedOriginate) -> bool {
     // The flow the INVITE is pinned to, when it rings a phone over the
     // connection it registered on: the leg was anchored on it at prepare.
-    let Some((pinned, branch)) =
-        state
-            .call_actors
-            .get_call(&prepared.internal_call_id)
-            .map(|call| {
-                let pinned = call
-                    .a_leg
-                    .transport
-                    .local_addr
-                    .map(|local_addr| CapturedFlow {
-                        local_addr,
-                        connection_id: call.a_leg.transport.connection_id,
-                    });
-                (pinned, call.a_leg.branch.clone())
-            })
+    // A socket with no connection on a stream transport is a listener the call
+    // is pinned to (a gateway group's `listener`), not a flow: the INVITE is
+    // sent bound to it instead.
+    let Some((pinned, source, branch)) = state
+        .call_actors
+        .get_call(&prepared.internal_call_id)
+        .map(|call| {
+            let leg = &call.a_leg.transport;
+            let flow =
+                leg.transport == Transport::Udp || leg.connection_id != ConnectionId::default();
+            let pinned = leg
+                .local_addr
+                .filter(|_| flow)
+                .map(|local_addr| CapturedFlow {
+                    local_addr,
+                    connection_id: leg.connection_id,
+                });
+            let source = leg.local_addr.filter(|_| !flow);
+            (pinned, source, call.a_leg.branch.clone())
+        })
     else {
         return false;
     };
@@ -855,7 +871,7 @@ pub fn dial_originate(state: &DispatcherState, prepared: &PreparedOriginate) -> 
                 &relay_target,
                 prepared.transport,
                 ConnectionId::default(),
-                None,
+                source,
                 state,
             )
             .delivery_failed

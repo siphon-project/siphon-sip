@@ -60,6 +60,7 @@ mod engine_channel_events;
 mod failure;
 #[cfg(test)]
 mod flow_over_mtu_tests;
+mod gateway_egress;
 mod identity;
 mod in_dialog;
 mod inbound;
@@ -261,6 +262,10 @@ mod failure_response_tests;
 mod fork_cancel_reason_tests;
 #[cfg(test)]
 mod gateway_allow_methods_tests;
+#[cfg(test)]
+mod gateway_call_listener_tests;
+#[cfg(test)]
+mod gateway_proxy_listener_tests;
 #[cfg(test)]
 mod handover_no_controller_tests;
 #[cfg(test)]
