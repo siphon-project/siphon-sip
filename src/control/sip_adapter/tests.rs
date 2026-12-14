@@ -2872,30 +2872,97 @@ fn dial_and_route_refuse_an_unusable_contact_host_as_bad_request() {
     }
 }
 
-/// A transfer's new leg presents the advertised Contact host, so a
-/// `contact_host` on `replace_peer` or `accept_refer`, on the verb or its
-/// target, is refused rather than ignored. The positive control is the same
-/// target without one.
+/// `replace_peer` and `accept_refer` take a `contact_host` and `contact_user`
+/// for the new leg, on the verb or its target (the target's wins), as a `dial`
+/// target does: a peer that assigns calls to a tenant by the Contact host
+/// otherwise serves the new party as nobody's.
 #[test]
-fn a_transfer_refuses_a_contact_host() {
+fn a_transfer_carries_a_contact_host_and_user_for_the_new_leg() {
+    for verb in ["replace_peer", "accept_refer"] {
+        let on_target = parse_transfer_dial(
+            verb,
+            &serde_json::json!({
+                "target": {
+                    "uri": "sip:204@198.51.100.7",
+                    "contact_host": "tenant-a.example.com",
+                    "contact_user": "trunk-7",
+                },
+            }),
+        )
+        .unwrap_or_else(|refusal| panic!("{verb}: {refusal:?}"));
+        assert_eq!(
+            on_target.dial.contact_host.as_deref(),
+            Some("tenant-a.example.com"),
+            "{verb}"
+        );
+        assert_eq!(
+            on_target.dial.contact_user.as_deref(),
+            Some("trunk-7"),
+            "{verb}"
+        );
+
+        let on_verb = parse_transfer_dial(
+            verb,
+            &serde_json::json!({
+                "target": "sip:204@198.51.100.7",
+                "contact_host": "2001:db8::5",
+                "contact_user": "trunk-8",
+            }),
+        )
+        .unwrap_or_else(|refusal| panic!("{verb}: {refusal:?}"));
+        assert_eq!(
+            on_verb.dial.contact_host.as_deref(),
+            Some("[2001:db8::5]"),
+            "{verb}"
+        );
+        assert_eq!(
+            on_verb.dial.contact_user.as_deref(),
+            Some("trunk-8"),
+            "{verb}"
+        );
+
+        let target_wins = parse_transfer_dial(
+            verb,
+            &serde_json::json!({
+                "target": { "uri": "sip:204@198.51.100.7", "contact_host": "tenant-b.example.com" },
+                "contact_host": "tenant-a.example.com",
+            }),
+        )
+        .unwrap_or_else(|refusal| panic!("{verb}: {refusal:?}"));
+        assert_eq!(
+            target_wins.dial.contact_host.as_deref(),
+            Some("tenant-b.example.com"),
+            "{verb}"
+        );
+
+        let none = parse_transfer_dial(
+            verb,
+            &serde_json::json!({ "target": { "uri": "sip:204@198.51.100.7" } }),
+        )
+        .unwrap_or_else(|refusal| panic!("{verb}: {refusal:?}"));
+        assert_eq!(none.dial.contact_host, None, "{verb}");
+        assert_eq!(none.dial.contact_user, None, "{verb}");
+    }
+}
+
+/// A host or user siphon cannot put in its Contact is refused before anything
+/// is dialled, as on a `dial` target.
+#[test]
+fn a_transfer_refuses_a_contact_host_or_user_it_cannot_present() {
     for verb in ["replace_peer", "accept_refer"] {
         for args in [
             serde_json::json!({
-                "target": { "uri": "sip:204@198.51.100.7", "contact_host": "tenant-a.example.com" },
+                "target": { "uri": "sip:204@198.51.100.7", "contact_host": "tenant a.example.com" },
             }),
+            serde_json::json!({ "target": "sip:204@198.51.100.7", "contact_host": 7 }),
             serde_json::json!({
-                "target": "sip:204@198.51.100.7",
-                "contact_host": "tenant-a.example.com",
+                "target": { "uri": "sip:204@198.51.100.7", "contact_user": "trunk@sbc.example.net" },
             }),
+            serde_json::json!({ "target": "sip:204@198.51.100.7", "contact_user": "a b" }),
         ] {
             let (code, _) = transfer_refusal(verb, args.clone());
             assert_eq!(code, ControlErrorCode::BadRequest, "{verb}: {args}");
         }
-        assert!(parse_transfer_dial(
-            verb,
-            &serde_json::json!({ "target": { "uri": "sip:204@198.51.100.7" } }),
-        )
-        .is_ok());
     }
 }
 
@@ -4034,31 +4101,6 @@ fn dial_and_route_refuse_an_unusable_contact_user_as_bad_request() {
         };
         assert_eq!(code, ControlErrorCode::BadRequest, "{verb}");
         assert!(message.contains("contact_user"), "{verb}: {message}");
-    }
-}
-
-/// A transfer's new leg presents siphon's userless Contact, so a
-/// `contact_user` on `replace_peer` or `accept_refer`, on the verb or its
-/// target, is refused rather than ignored.
-#[test]
-fn a_transfer_refuses_a_contact_user() {
-    for verb in ["replace_peer", "accept_refer"] {
-        for args in [
-            serde_json::json!({
-                "target": { "uri": "sip:204@198.51.100.7", "contact_user": "trunk-7" },
-            }),
-            serde_json::json!({
-                "target": "sip:204@198.51.100.7",
-                "contact_user": "trunk-7",
-            }),
-        ] {
-            let Err(ControlResult::Error { code, message, .. }) = parse_transfer_dial(verb, &args)
-            else {
-                panic!("{verb} accepted {args}");
-            };
-            assert_eq!(code, ControlErrorCode::BadRequest, "{verb}: {args}");
-            assert!(message.contains("contact_user"), "{verb}: {message}");
-        }
     }
 }
 

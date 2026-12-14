@@ -528,6 +528,8 @@ mod tls_verify_server_tests;
 #[cfg(test)]
 mod transfer_bye_tests;
 #[cfg(test)]
+mod transfer_contact_tests;
+#[cfg(test)]
 mod transfer_ingress_tests;
 #[cfg(test)]
 mod transfer_route_tests;

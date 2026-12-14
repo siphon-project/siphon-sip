@@ -637,6 +637,13 @@ def test_media_header_refer_verbs_roundtrip():
                     timeout=45,
                 )
                 await call.replace_peer("sip:agent@pbx")
+                # The new leg's Contact host and user, on both transfer verbs.
+                await call.replace_peer(
+                    "sip:colleague@pbx",
+                    contact_host="tenant-a.example.com",
+                    contact_user="trunk-7",
+                )
+                await call.accept_refer(contact_host="tenant-a.example.com")
                 # adopt_peer: the dialog is named by the `replaces["local"]`
                 # TransferRequested reported, by call and leg only; one that
                 # lacks either is refused locally, before the server is asked.
@@ -696,7 +703,10 @@ def test_media_header_refer_verbs_roundtrip():
             assert drop_args[0] == {}
             assert drop_args[1] == {"reason": "no flow claims this number"}
             assert drop_args[2] == {"reason": "scanner", "ban": True}
-            assert by_verb["accept_refer"] == {
+            first_accept = next(
+                f["args"] for f in recorded if f["verb"] == "accept_refer"
+            )
+            assert first_accept == {
                 "target": "sip:c@pbx",
                 "next_hop": "sip:sbc",
                 "mode": "terminate",
@@ -719,6 +729,15 @@ def test_media_header_refer_verbs_roundtrip():
                 "timeout": 45,
             }
             assert replace_args[1] == {"target": "sip:agent@pbx"}
+            assert replace_args[2] == {
+                "target": "sip:colleague@pbx",
+                "contact_host": "tenant-a.example.com",
+                "contact_user": "trunk-7",
+            }
+            accept_args = [
+                f["args"] for f in recorded if f["verb"] == "accept_refer"
+            ]
+            assert accept_args[1] == {"contact_host": "tenant-a.example.com"}
             adopt_args = [f["args"] for f in recorded if f["verb"] == "adopt_peer"]
             assert adopt_args == [{"from": {"call_actor_id": "call-7", "leg": "b"}}]
             answer_args = [f["args"] for f in recorded if f["verb"] == "answer"]

@@ -2420,6 +2420,9 @@ jobs:
       - name: replace_peer to an AoR whose contacts both refuse — one failure, the call kept
         run: bash sipp/control/run_transfer_case.sh replace-aor-refused control_transfer_probe_uac.xml sipp-control-transfer-callee-phone sipp-control-transfer-busy-contact sipp-control-transfer-unavailable-contact
 
+      - name: replace_peer naming the new leg's Contact host and user — presented on its INVITE, kept for its dialog
+        run: bash sipp/control/run_transfer_case.sh replace-contact-host control_transfer_survivor_uac.xml sipp-control-transfer-callee-phone sipp-control-transfer-contact-target
+
       - name: hold on a relayed call, and play's repeat argument
         run: bash sipp/control/run_transfer_case.sh media control_transfer_media_uac.xml sipp-control-transfer-callee-phone
 

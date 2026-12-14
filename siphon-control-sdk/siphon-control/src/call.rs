@@ -471,7 +471,8 @@ impl Call {
     /// `number_policy` names a number policy configured on the server for the
     /// numbers in that leg's identity headers, and `format` gives one format
     /// instead (`"e164"`, `"plain"`, `"international"`, `"national"`); the
-    /// server refuses the two together. All of these
+    /// server refuses the two together. `contact_host` / `contact_user` name
+    /// siphon's Contact on that leg, as on a `dial` target. All of these
     /// and `aor` apply to `mode="terminate"`; `"transparent"` dials no leg.
     ///
     /// `mode="controller"` is the transfer this app carries out itself: the
@@ -486,7 +487,7 @@ impl Call {
     #[pyo3(signature = (
         target=None, next_hop=None, mode=None, profile=None, *, aor=None, from_uri=None,
         from_display=None, p_asserted_identity=None, privacy=None, headers=None, timeout=None,
-        number_policy=None, format=None, route=None,
+        number_policy=None, format=None, route=None, contact_host=None, contact_user=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn accept_refer<'py>(
@@ -506,6 +507,8 @@ impl Call {
         number_policy: Option<String>,
         format: Option<String>,
         route: Option<Vec<String>>,
+        contact_host: Option<String>,
+        contact_user: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
         if mode.as_deref() == Some("controller") {
             let dials_a_leg = target.is_some()
@@ -519,7 +522,9 @@ impl Call {
                 || headers.is_some()
                 || number_policy.is_some()
                 || format.is_some()
-                || route.is_some();
+                || route.is_some()
+                || contact_host.is_some()
+                || contact_user.is_some();
             if dials_a_leg {
                 return Err(pyo3::exceptions::PyValueError::new_err(
                     "accept_refer mode \"controller\" dials no leg: it takes timeout only",
@@ -550,6 +555,8 @@ impl Call {
                 .map(|headers| extract_headers(&headers))
                 .transpose()?
                 .unwrap_or_default(),
+            contact_host,
+            contact_user,
         };
         let call = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
@@ -717,11 +724,12 @@ impl Call {
     /// a number policy configured on the server for the numbers in its
     /// identity headers, and `format` gives one format instead (`"e164"`,
     /// `"plain"`, `"international"`, `"national"`); the server refuses the two
-    /// together.
+    /// together. `contact_host` / `contact_user` name siphon's Contact on the
+    /// new leg, as on a `dial` target.
     #[pyo3(signature = (
         target=None, next_hop=None, replace_a_leg=None, profile=None, timeout=None, *, aor=None,
         from_uri=None, from_display=None, p_asserted_identity=None, privacy=None, headers=None,
-        number_policy=None, format=None, route=None,
+        number_policy=None, format=None, route=None, contact_host=None, contact_user=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn replace_peer<'py>(
@@ -741,6 +749,8 @@ impl Call {
         number_policy: Option<String>,
         format: Option<String>,
         route: Option<Vec<String>>,
+        contact_host: Option<String>,
+        contact_user: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let Some(target) = transfer_target("replace_peer", target, aor, route)? else {
             return Err(pyo3::exceptions::PyValueError::new_err(
@@ -759,6 +769,8 @@ impl Call {
                 .map(|headers| extract_headers(&headers))
                 .transpose()?
                 .unwrap_or_default(),
+            contact_host,
+            contact_user,
         };
         let call = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {

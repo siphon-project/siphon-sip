@@ -8686,6 +8686,8 @@ services:
   #   replace-aor         — `replace_peer {target: {aor}}` on an AoR with two
   #                         registered contacts, one of which answers.
   #   replace-aor-refused — the same with both contacts refusing.
+  #   replace-contact-host — `replace_peer` to a URI naming the new leg's
+  #                         Contact host and user, which the party checks.
   #   media               — `hold` on a call the engine only relays, and
   #                         `play {repeat}`.
   #
@@ -9112,6 +9114,35 @@ services:
       - sipp
       - -sf
       - /sipp/scenarios/control_transfer_target.xml
+      - -p
+      - "5060"
+      - -mi
+      - "172.20.0.246"
+      - -m
+      - "1"
+      - -timeout
+      - "60"
+      - -timeout_error
+      - -trace_err
+    profiles:
+      - control-transfer
+
+  # replace-contact-host: the URI the callee is replaced with, presented the
+  # Contact host and user the transfer named. On the answering contact's
+  # address, which that case does not use (the runner removes every party
+  # first).
+  sipp-control-transfer-contact-target:
+    image: ctaloi/sipp:latest
+    container_name: sipp-control-transfer-contact-target
+    volumes:
+      - .:/sipp/scenarios:ro
+    networks:
+      sipnet:
+        ipv4_address: 172.20.0.246
+    entrypoint:
+      - sipp
+      - -sf
+      - /sipp/scenarios/control_transfer_contact_target.xml
       - -p
       - "5060"
       - -mi

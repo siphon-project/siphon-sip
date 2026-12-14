@@ -15,6 +15,8 @@ the dialled user as the case to run (sipp/control/transfer_app.py):
   replace-aor         — connect a phone, then replace it with an AoR that has
                         two registered contacts, one of which answers.
   replace-aor-refused — the same, with both contacts refusing.
+  replace-contact-host — connect a phone, then replace it with a URI, naming
+                        the new leg's Contact host and user.
   media               — connect a phone through the engine, then `hold` and
                         `play` on the relayed call.
 """
@@ -31,6 +33,7 @@ CASES = (
     "refer-controller",
     "replace-aor",
     "replace-aor-refused",
+    "replace-contact-host",
     "media",
 )
 

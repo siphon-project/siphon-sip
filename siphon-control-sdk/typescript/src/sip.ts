@@ -341,6 +341,20 @@ export interface TransferIdentity {
   format?: "e164" | "plain" | "international" | "national";
   /** Headers for the new leg's INVITE, injected after the header policy. */
   headers?: Record<string, string>;
+  /**
+   * The host the server presents in its own Contact on the new leg, in place
+   * of the address it advertises, for a peer that assigns the call to a tenant
+   * or account by that host, as a dial target's `contactHost` does. Kept for
+   * the leg's dialog; every contact an `{ aor }` target rings presents it. A
+   * hostname or IP address and nothing more; anything else is `bad_request`.
+   */
+  contactHost?: string;
+  /**
+   * The user part of that Contact, which is otherwise userless, for a peer
+   * that keys the account on it. An RFC 3261 `user`; anything else is
+   * `bad_request`.
+   */
+  contactUser?: string;
 }
 
 function insertTransferIdentity(
@@ -356,6 +370,8 @@ function insertTransferIdentity(
   if (identity?.numberPolicy !== undefined) args.number_policy = identity.numberPolicy;
   if (identity?.format !== undefined) args.format = identity.format;
   if (identity?.headers !== undefined) args.headers = identity.headers;
+  if (identity?.contactHost !== undefined) args.contact_host = identity.contactHost;
+  if (identity?.contactUser !== undefined) args.contact_user = identity.contactUser;
 }
 
 /**

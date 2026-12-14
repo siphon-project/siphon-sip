@@ -514,11 +514,10 @@ impl ReplacementPlan<'_> {
                 dial.shaping.privacy,
                 shaped.from_host.as_deref(),
                 shaped.to.as_deref(),
-                // A transfer's new leg presents the advertised Contact host
-                // and no user part: `replace_peer` and `accept_refer` refuse a
-                // `contact_host` and a `contact_user`.
-                None,
-                None,
+                // The Contact host and user the transfer named, kept as the
+                // leg's dialog Contact; none presents the advertised one.
+                dial.contact_host.as_deref(),
+                dial.contact_user.as_deref(),
                 // Its own server verification comes from where it routes (a
                 // gateway's `verify_server`), else `tls.verify_server`.
                 None,

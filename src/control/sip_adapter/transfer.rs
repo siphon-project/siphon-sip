@@ -61,6 +61,11 @@ fn validate_number_shape(
     Ok(shape)
 }
 
+/// Reads one of a leg's Contact parts (`contact_host`, `contact_user`) from an
+/// argument object.
+type ContactPartParser =
+    fn(&serde_json::Map<String, serde_json::Value>) -> Result<Option<String>, String>;
+
 /// What a transfer verb dials, and how: the target URI when it names one, with
 /// the flow, called party and identity of the leg it creates.
 pub(super) struct TransferDial {
@@ -94,24 +99,25 @@ pub(super) fn parse_transfer_dial(
     args: &serde_json::Value,
 ) -> Result<TransferDial, ControlResult> {
     let bad = |message: String| ControlResult::error(ControlErrorCode::BadRequest, message);
-    // A transfer's new leg presents siphon's advertised Contact host, with no
-    // user part. Refused rather than ignored, as on the verb or its target: a
-    // peer that identifies the tenant by that host or user would otherwise
-    // serve the new party as another tenant's without the controller ever
-    // being told.
-    for argument in ["contact_host", "contact_user"] {
-        let names = |value: Option<&serde_json::Value>| {
-            value
-                .and_then(|value| value.get(argument))
-                .is_some_and(|named| !named.is_null())
+    // The host and user siphon presents in the new leg's Contact, for a peer
+    // that assigns the call to a tenant by them. On the verb or its target, the
+    // target's winning, and checked before anything is dialled as on a `dial`
+    // target.
+    let contact_part = |parse: ContactPartParser| -> Result<Option<String>, ControlResult> {
+        let on_target = match args.get("target").and_then(|target| target.as_object()) {
+            Some(target) => {
+                parse(target).map_err(|error| bad(format!("{verb} args.target {error}")))?
+            }
+            None => None,
         };
-        if names(Some(args)) || names(args.get("target")) {
-            return Err(bad(format!(
-                "{verb} does not take {argument}: the new leg presents siphon's advertised \
-                 Contact"
-            )));
-        }
-    }
+        let on_verb = match args.as_object() {
+            Some(object) => parse(object).map_err(|error| bad(format!("{verb} args.{error}")))?,
+            None => None,
+        };
+        Ok(on_target.or(on_verb))
+    };
+    let contact_host = contact_part(super::routing::parse_contact_host)?;
+    let contact_user = contact_part(super::routing::parse_contact_user)?;
     let shaping = crate::dispatcher::DialShaping {
         profile: None,
         from: super::string_arg(args, "from"),
@@ -145,6 +151,8 @@ pub(super) fn parse_transfer_dial(
         dial: crate::dispatcher::ReplacementDial {
             shaping,
             headers,
+            contact_host: contact_host.clone(),
+            contact_user: contact_user.clone(),
             ..Default::default()
         },
     };
@@ -185,7 +193,7 @@ pub(super) fn parse_transfer_dial(
             let contacts = crate::dispatcher::dial_targets_for_aor(aor).map_err(|error| {
                 ControlResult::error(ControlErrorCode::NotFound, error.to_string())
             })?;
-            let Some((target, dial)) =
+            let Some((target, mut dial)) =
                 crate::dispatcher::ReplacementDial::to_contacts(contacts, shaping, headers)
             else {
                 return Err(ControlResult::error(
@@ -193,6 +201,10 @@ pub(super) fn parse_transfer_dial(
                     format!("no registered contact for {aor}"),
                 ));
             };
+            // Every contact the AoR rings presents them, as a `dial` to an
+            // `{aor}` does.
+            dial.contact_host = contact_host;
+            dial.contact_user = contact_user;
             Ok(TransferDial {
                 target: Some(target),
                 dial,
