@@ -347,6 +347,19 @@ pub fn b2bua_dial_b_leg(
         }
         None => None,
     };
+    // A destination of a gateway group with a `listener` leaves from it.
+    let group_socket = (send_socket.is_none() && flow.is_none())
+        .then(|| {
+            super::gateway_listener::gateway_group_socket(
+                call_id,
+                routing_uri,
+                destination,
+                outbound_transport,
+                state,
+            )
+        })
+        .flatten();
+    let send_socket = send_socket.or(group_socket.as_ref());
     // Unpinned B-leg to the other address family: it leaves from the listener
     // bound in that family, so the Via and Contact name that one (see
     // `family_egress_socket`).
@@ -826,7 +839,18 @@ pub fn b2bua_dial_b_leg(
             // leaves from the same place the INVITE did (the Via/Contact above
             // advertise it, and on an IPsec SA it is the only source address
             // the kernel selector matches).
-            local_addr: flow_local_addr,
+            // A pinned leg keeps its socket too, so the dialog's requests
+            // name and leave from the listener the INVITE did.
+            local_addr: flow_local_addr.or_else(|| {
+                send_socket.and_then(|pin| {
+                    super::gateway_listener::dialog_socket(
+                        pin,
+                        destination,
+                        outbound_transport,
+                        state,
+                    )
+                })
+            }),
         },
     );
     // The INVITE went to a proxy first: a route set a controller or script named

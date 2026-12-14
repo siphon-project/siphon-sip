@@ -524,6 +524,18 @@ pub(super) fn b_leg_sent_by(
     transport: &Transport,
 ) -> (String, u16) {
     match b_leg_local_addr {
+        // A UDP leg anchored on a gateway group's `listener` was pinned there,
+        // never captured: it names the listener's identity, its `advertise`
+        // included, as its INVITE did.
+        Some(local)
+            if *transport == Transport::Udp
+                && state
+                    .gateway
+                    .as_ref()
+                    .is_some_and(|manager| manager.is_call_listener(local)) =>
+        {
+            state.listener_sent_by(*transport, local)
+        }
         Some(local) => flow_sent_by(local, state, transport),
         None => state.connection_sent_by(*transport, destination),
     }

@@ -17,7 +17,7 @@ use crate::transport::pool::ConnectionPool;
 
 pub(crate) const ROUTED_HOST: &str = "gw.example.net";
 
-fn ensure_crypto_provider() {
+pub(crate) fn ensure_crypto_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
@@ -52,8 +52,8 @@ pub(crate) fn test_ca(name: &str) -> TestCa {
 
 /// A leaf certificate carrying exactly `names` as its subjectAltNames.
 pub(crate) struct Leaf {
-    der: CertificateDer<'static>,
-    key: PrivateKeyDer<'static>,
+    pub(crate) der: CertificateDer<'static>,
+    pub(crate) key: PrivateKeyDer<'static>,
 }
 
 impl Leaf {

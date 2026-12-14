@@ -27,6 +27,9 @@ mod allow_methods;
 mod inbound_limit;
 #[cfg(test)]
 mod inbound_limit_tests;
+mod lookup;
+#[cfg(test)]
+mod lookup_tests;
 pub mod outbound_proxy;
 pub mod source;
 pub mod view;
@@ -354,6 +357,9 @@ pub struct DispatcherGroup {
     /// `gateway.groups[].probe_listener`: the listener the probes leave from
     /// and advertise. `None` = the default egress and the transport's identity.
     pub probe_listener: Option<std::net::SocketAddr>,
+    /// `gateway.groups[].listener`: the listener calls toward the group leave
+    /// from and advertise. `None` = the default egress and its identity.
+    pub listener: Option<std::net::SocketAddr>,
     /// Destinations in this group.
     destinations: Vec<Arc<Destination>>,
     /// Round-robin counter per priority level.
@@ -410,6 +416,7 @@ impl DispatcherGroup {
             algorithm,
             probe_config: ProbeConfig::default(),
             probe_listener: None,
+            listener: None,
             destinations,
             counters: DashMap::new(),
             member_ips: ArcSwap::from_pointee(HashSet::new()),
@@ -441,6 +448,7 @@ impl DispatcherGroup {
             algorithm,
             probe_config: ProbeConfig::default(),
             probe_listener: None,
+            listener: None,
             destinations,
             counters: DashMap::new(),
             member_ips: ArcSwap::from_pointee(HashSet::new()),
@@ -475,6 +483,12 @@ impl DispatcherGroup {
     /// Set the listener the group's probes leave from and advertise.
     pub fn with_probe_listener(mut self, listener: Option<std::net::SocketAddr>) -> Self {
         self.probe_listener = listener;
+        self
+    }
+
+    /// Set the listener calls toward the group leave from and advertise.
+    pub fn with_listener(mut self, listener: Option<std::net::SocketAddr>) -> Self {
+        self.listener = listener;
         self
     }
 
@@ -761,6 +775,9 @@ pub struct DispatcherManager {
     inbound: inbound_limit::InboundLimitRegistry,
     /// `Allow` sets of the groups that narrow it.
     allow: allow_methods::AllowMethodsRegistry,
+    /// Every group's `listener`, once each: read on every relay and B2BUA
+    /// dial, so a node where no group sets one answers from one atomic load.
+    call_listeners: lookup::CallListeners,
 }
 
 /// What [`spawn_health_probers`] installs so later groups can start probing.
@@ -778,6 +795,7 @@ impl DispatcherManager {
             prober_runtime: std::sync::OnceLock::new(),
             inbound: inbound_limit::InboundLimitRegistry::new(),
             allow: allow_methods::AllowMethodsRegistry::new(),
+            call_listeners: lookup::CallListeners::default(),
         }
     }
 
@@ -793,6 +811,7 @@ impl DispatcherManager {
         self.groups.insert(name.clone(), Arc::clone(&group));
         self.inbound.rebuild(&self.groups);
         self.allow.rebuild(&self.groups);
+        self.call_listeners.rebuild(&self.groups);
         self.republish_view();
         self.start_prober(name, &group);
     }
@@ -810,6 +829,7 @@ impl DispatcherManager {
             self.inbound.rebuild(&self.groups);
             self.allow.forget(name);
             self.allow.rebuild(&self.groups);
+            self.call_listeners.rebuild(&self.groups);
             self.republish_view();
         }
         removed
@@ -991,91 +1011,6 @@ impl DispatcherManager {
             group.refresh_member_ips();
         }
         self.republish_view();
-    }
-
-    /// The probe-maintained resolved address for a next-hop `host:port`, if it
-    /// belongs to a configured gateway **hostname** destination.
-    ///
-    /// The request datapath calls this before a blocking DNS resolve (see
-    /// `crate::dispatcher::resolve_candidates`): a gateway FQDN — a trunk
-    /// named by hostname — is re-resolved and
-    /// `set_address`'d by the health prober every cycle, so routing a call to it
-    /// can reuse that address with zero DNS on the hot path. That closes a
-    /// per-call ~1s stall on a low-traffic node where the resolver's own cache
-    /// has gone cold between calls.
-    ///
-    /// Static-IP destinations carry no `address_str` and are skipped — a bare
-    /// `IP:port` next hop already short-circuits DNS. `host_port` must be the
-    /// normalized form produced by [`extract_address_from_uri`]; the match is
-    /// case-insensitive. Returns the destination's current address and its
-    /// configured transport, or `None` when no gateway hostname matches.
-    pub fn cached_address_for(&self, host_port: &str) -> Option<(SocketAddr, Transport)> {
-        self.hostname_destination_for(host_port)
-            .map(|(_, destination)| (destination.address(), destination.transport))
-    }
-
-    /// The group and destination a next-hop `host:port` belongs to, matched on
-    /// the configured **hostname**.
-    ///
-    /// Backs [`Self::cached_address_for`] and the credential lookup on an
-    /// outbound leg: a B-leg sent to a gateway that challenges needs to find
-    /// its way back to the credentials configured for that destination, and the
-    /// only thing it carries is where it is going.
-    ///
-    /// Static-IP destinations carry no `address_str` and are skipped, so this
-    /// does not match them — see [`Self::destination_for_address`] for the
-    /// address-keyed half.
-    pub fn hostname_destination_for(&self, host_port: &str) -> Option<(String, Arc<Destination>)> {
-        for group in self.groups.iter() {
-            for destination in group.value().all_destinations() {
-                if let Some(ref address_str) = destination.address_str {
-                    if address_str.eq_ignore_ascii_case(host_port) {
-                        return Some((group.key().clone(), Arc::clone(destination)));
-                    }
-                }
-                // A proxied destination is reached at the proxy, so its
-                // `address_str` names that; the next hop a leg carries is
-                // still the destination's own `uri`.
-                if destination.proxy.is_some()
-                    && destination.uri_host_port().eq_ignore_ascii_case(host_port)
-                {
-                    return Some((group.key().clone(), Arc::clone(destination)));
-                }
-            }
-        }
-        None
-    }
-
-    /// The group and destination that resolve to `address`.
-    ///
-    /// The complement of [`Self::hostname_destination_for`]: a destination
-    /// configured as a bare `IP:port` never has an `address_str`, and one
-    /// configured as a hostname is reached at whatever the prober last resolved
-    /// it to. Keyed on the resolved address so both are found.
-    pub fn destination_for_address(
-        &self,
-        address: SocketAddr,
-    ) -> Option<(String, Arc<Destination>)> {
-        for group in self.groups.iter() {
-            for destination in group.value().all_destinations() {
-                if destination.address() == address {
-                    return Some((group.key().clone(), Arc::clone(destination)));
-                }
-            }
-        }
-        None
-    }
-
-    /// The `verify_server` setting of the gateway destination a next hop
-    /// belongs to, matched the way an outbound leg finds its credentials: on
-    /// the configured hostname first (`host_port` as
-    /// [`extract_address_from_uri`] normalises it), then on the resolved
-    /// address, which is how a destination configured as a bare `IP:port` is
-    /// found. `None` when no destination matches or it sets nothing.
-    pub fn verify_server_for(&self, host_port: &str, address: SocketAddr) -> Option<bool> {
-        self.hostname_destination_for(host_port)
-            .or_else(|| self.destination_for_address(address))
-            .and_then(|(_, destination)| destination.verify_server)
     }
 
     /// Select a destination from a named group.

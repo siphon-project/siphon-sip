@@ -709,6 +709,26 @@ fn log_pool_send_failure(destination: SocketAddr, what: &str, error: &std::io::E
     }
 }
 
+/// Whether a TLS send pinned to `listener` goes out on the live connection the
+/// generic reuse below picks for `destination`: only when that connection
+/// belongs to `listener` (accepted on it, or opened from it) and the reuse
+/// path is taken at all (a TLS listener reads its channel, and the server need
+/// not be verified). A verified send keeps the pin, and the pool finds the
+/// listener's verified connection itself.
+fn listener_connection_reused(
+    state: &DispatcherState,
+    destination: SocketAddr,
+    listener: SocketAddr,
+    target: &RelayTarget,
+) -> bool {
+    !state.connection_pool.verifies(target.verify_server)
+        && state.listen_addrs.contains_key(&Transport::Tls)
+        && state
+            .stream_connections
+            .reuse_listener(destination, Transport::Tls)
+            == Some(listener)
+}
+
 pub(super) fn send_to_target(
     data: Bytes,
     target: &RelayTarget,
@@ -852,8 +872,12 @@ fn send_to_target_marked(
             // so this stays distinct from a default-source connection to the
             // same peer.  We bypass the generic `reuse` below because that
             // ignores the source — reusing a connection off the wrong interface
-            // would violate the operator's egress pin.
-            if let Some(listener) = send_source {
+            // would violate the operator's egress pin — unless the connection
+            // it would pick belongs to the pinned listener (see
+            // `listener_connection_reused`).
+            if let Some(listener) = send_source.filter(|listener| {
+                !listener_connection_reused(state, destination, *listener, target)
+            }) {
                 let pool = Arc::clone(&state.connection_pool);
                 let server_name = target.server_name.clone();
                 let data_clone = data;

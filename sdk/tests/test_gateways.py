@@ -38,6 +38,7 @@ def test_absent_optionals_are_omitted_not_null():
         "probe_from_user",
         "probe_from_domain",
         "probe_listener",
+        "listener",
         "inbound_max_concurrent_calls",
         "inbound_max_calls_per_second",
         "inbound_reject_code",
@@ -70,6 +71,7 @@ def test_round_trip_preserves_every_field():
         probe_from_user="edge",
         probe_from_domain="sbc.example.com",
         probe_listener="0.0.0.0:5068",
+        listener="0.0.0.0:5069",
         inbound_max_concurrent_calls=300,
         inbound_max_calls_per_second=30,
         inbound_reject_code=486,
@@ -157,3 +159,9 @@ def test_verify_server_rides_the_row_only_when_set():
         encoded = row(verify_server=verify).to_dict()
         assert encoded["verify_server"] is verify
         assert GatewayRow.from_dict(encoded).verify_server is verify
+
+
+def test_the_call_listener_uses_the_name_siphon_reads():
+    encoded = row(listener="0.0.0.0:5068").to_dict()
+    assert encoded["listener"] == "0.0.0.0:5068"
+    assert GatewayRow.from_dict({"group": "trunk", "uri": "sip:gw.example"}).listener is None

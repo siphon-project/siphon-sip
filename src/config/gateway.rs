@@ -144,8 +144,24 @@ pub struct GatewayGroupConfig {
     /// Unset, a probe leaves the default way and advertises the transport's
     /// identity. Every destination's transport must have a listener bound at
     /// this address; the load refuses one that does not.
+    /// Unset, the probes leave from [`listener`](Self::listener) when that is
+    /// set.
     #[serde(default)]
     pub probe_listener: Option<String>,
+    /// The listener every call toward the group leaves from and advertises, by
+    /// its bound address, as `probe_listener` names one.
+    ///
+    /// A B2BUA leg dialled to one of the group's destinations opens its
+    /// connection from this listener (a UDP leg writes to its socket) and names
+    /// its `advertise` in Via and Contact, and every request siphon later sends
+    /// on that dialog (ACK, BYE, re-INVITE, UPDATE, INFO, PRACK, REFER, NOTIFY)
+    /// does the same, a new connection to the callee's Contact included. A
+    /// request the proxy relays to one of the destinations leaves from it too,
+    /// and so does every request of a dialog the proxy Record-Routed through it.
+    /// For a peer that admits only one of siphon's identities. A script's
+    /// `send_socket=` wins over it. Checked like `probe_listener`.
+    #[serde(default)]
+    pub listener: Option<String>,
     /// Destinations in this group.
     pub destinations: Vec<GatewayDestConfig>,
     /// Source IP CIDR ranges whose senders count as members of this group for
@@ -232,25 +248,39 @@ impl GatewayGroupConfig {
     /// destination's transport must be bound there, or a probe would advertise
     /// a socket it does not leave from.
     pub fn validate_probe_listener(&self, listen: &super::ListenConfig) -> Result<(), String> {
-        let Some(spec) = self.probe_listener.as_deref() else {
-            return Ok(());
-        };
-        let field = format!("gateway.groups[{}].probe_listener", self.name);
-        let mut destinations = Vec::with_capacity(self.destinations.len());
-        for destination in &self.destinations {
-            destinations.push((
-                destination.uri.as_str(),
-                destination.outbound_transport(&field)?,
-            ));
+        for (key, spec) in [
+            ("probe_listener", self.probe_listener.as_deref()),
+            ("listener", self.listener.as_deref()),
+        ] {
+            let Some(spec) = spec else {
+                continue;
+            };
+            let field = format!("gateway.groups[{}].{key}", self.name);
+            let mut destinations = Vec::with_capacity(self.destinations.len());
+            for destination in &self.destinations {
+                destinations.push((
+                    destination.uri.as_str(),
+                    destination.outbound_transport(&field)?,
+                ));
+            }
+            check_probe_listener(&field, spec, destinations, listen)?;
         }
-        check_probe_listener(&field, spec, destinations, listen).map(|_| ())
+        Ok(())
     }
 
-    /// [`probe_listener`](Self::probe_listener) as an address, once validated.
+    /// Where the probes leave from, once validated:
+    /// [`probe_listener`](Self::probe_listener), else
+    /// [`listener`](Self::listener).
     pub fn probe_listener_addr(&self) -> Option<std::net::SocketAddr> {
         self.probe_listener
             .as_deref()
             .and_then(|spec| spec.parse().ok())
+            .or_else(|| self.listener_addr())
+    }
+
+    /// [`listener`](Self::listener) as an address, once validated.
+    pub fn listener_addr(&self) -> Option<std::net::SocketAddr> {
+        self.listener.as_deref().and_then(|spec| spec.parse().ok())
     }
 
     /// The group's inbound limit with the defaults filled in, or `None` when
@@ -555,10 +585,10 @@ fn default_lcr_cache_ttl_secs() -> u64 {
     300
 }
 
-/// Check a gateway group's `probe_listener` against the configured listeners:
-/// it must be an `<ip>:<port>` address, and a listener of every destination's
-/// transport must be bound there, or a probe would advertise a socket it does
-/// not leave from. `field` names the setting in the error (the YAML key, or a
+/// Check a gateway group's `probe_listener` or `listener` against the
+/// configured listeners: it must be an `<ip>:<port>` address, and a listener of
+/// every destination's transport must be bound there, or a request would
+/// advertise a socket it does not leave from. `field` names the setting in the error (the YAML key, or a
 /// gateway source group). Shared by `gateway.groups[]` and the gateway source,
 /// so both refuse the same listeners with the same words.
 pub fn check_probe_listener<'a>(
@@ -593,7 +623,7 @@ pub fn check_probe_listener<'a>(
         if !bound {
             return Err(format!(
                 "{field}: no {transport} listener is bound at {address}, and destination {uri} \
-                 is probed over {transport}"
+                 is reached over {transport}"
             ));
         }
     }

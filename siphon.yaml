@@ -134,7 +134,7 @@ listen:
   # advertise never borrows another listener's.  A new outbound connection
   # from the default source belongs to no listener and advertises the first
   # listener of that transport with an advertise (else advertised_address);
-  # pin it with send_socket= or a gateway group's probe_listener when the peer
+  # pin it with send_socket= or a gateway group's listener / probe_listener when the peer
   # must see a particular listener.
   #
   # TLS and WSS: advertise a DNS name the certificate carries.  A peer that
@@ -1997,11 +1997,18 @@ auth:
 #         failure_threshold: 3    # mark down after 3 consecutive failures
 #         from_user: "siphon"     # user part in From URI of OPTIONS probes
 #         from_domain: "sip.example.com"  # host part in From URI (default: local IP)
+#       # The listener every call toward this group leaves from (a B2BUA dial,
+#       # a proxy relay), by its bound address under listen:.  The dialog keeps
+#       # it: ACK, BYE, re-INVITE and the other in-dialog requests name the same
+#       # listener in Via (and Contact, B2BUA).  A send_socket= wins.  Probes use
+#       # it too unless probe_listener is set.  Every destination's transport
+#       # needs a listener bound here, or startup fails.  Unset: default egress.
+#       # listener: "192.0.2.10:15068"
 #       # The listener the probes leave from and advertise (Via, From, Contact),
 #       # by its bound address under listen:.  For a peer that only accepts one
 #       # of siphon's names.  Every destination's transport needs a listener
 #       # bound here, or startup fails.  Unset: default egress, the transport's
-#       # identity.
+#       # identity, or listener when that is set.
 #       # probe_listener: "192.0.2.10:15068"
 #       # Ceiling on the calls arriving FROM this group: from the addresses its
 #       # destinations resolve to plus source_networks, the same membership

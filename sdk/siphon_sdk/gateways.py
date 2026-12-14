@@ -137,6 +137,24 @@ class GatewayRow:
                    probe_listener="0.0.0.0:5068")
     """
 
+    listener: Optional[str] = None
+    """The listener every call toward the group leaves from, as ``"<ip>:<port>"``
+    exactly as it is bound under ``listen:``. Group-wide, like
+    ``gateway.groups[].listener``. Applies to B2BUA calls and to requests the
+    proxy relays to the group. The dialog keeps it, so the ``ACK``, ``BYE``,
+    re-``INVITE`` and other in-dialog requests carry the same ``Via`` (and, for
+    the B2BUA, ``Contact``) identity as the ``INVITE``, even when they go to the
+    far end's ``Contact`` over a new connection. Probes use it too unless
+    :attr:`probe_listener` names another. A listener of every destination's
+    transport must be bound there, or siphon refuses the group for that refresh
+    and keeps it as it was.
+
+    Example::
+
+        GatewayRow(group="trunk", uri="sip:trunk.example.com:5061;transport=tls",
+                   listener="0.0.0.0:5068")
+    """
+
     inbound_max_concurrent_calls: Optional[int] = None
     """Ceiling on the calls up at once **from** this group's sources: the
     addresses its destinations resolve to plus :attr:`source_networks`. Absent
@@ -219,6 +237,7 @@ class GatewayRow:
             "probe_from_user",
             "probe_from_domain",
             "probe_listener",
+            "listener",
             "inbound_max_concurrent_calls",
             "inbound_max_calls_per_second",
             "inbound_reject_code",
@@ -260,6 +279,7 @@ class GatewayRow:
             probe_from_user=data.get("probe_from_user"),
             probe_from_domain=data.get("probe_from_domain"),
             probe_listener=data.get("probe_listener"),
+            listener=data.get("listener"),
             inbound_max_concurrent_calls=data.get("inbound_max_concurrent_calls"),
             inbound_max_calls_per_second=data.get("inbound_max_calls_per_second"),
             inbound_reject_code=data.get("inbound_reject_code"),

@@ -1,0 +1,197 @@
+//! Finding the gateway group and destination a next hop belongs to: by the
+//! configured hostname, by the resolved address, and what that destination's
+//! group asks of a request sent to it (credentials, `verify_server`, the
+//! listener a call leaves from).
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+#[cfg(doc)]
+use super::extract_address_from_uri;
+use super::{Destination, DispatcherGroup, DispatcherManager};
+use crate::transport::Transport;
+use dashmap::DashMap;
+
+impl DispatcherManager {
+    /// The probe-maintained resolved address for a next-hop `host:port`, if it
+    /// belongs to a configured gateway **hostname** destination.
+    ///
+    /// The request datapath calls this before a blocking DNS resolve (see
+    /// `crate::dispatcher::resolve_candidates`): a gateway FQDN — a trunk
+    /// named by hostname — is re-resolved and
+    /// `set_address`'d by the health prober every cycle, so routing a call to it
+    /// can reuse that address with zero DNS on the hot path. That closes a
+    /// per-call ~1s stall on a low-traffic node where the resolver's own cache
+    /// has gone cold between calls.
+    ///
+    /// Static-IP destinations carry no `address_str` and are skipped — a bare
+    /// `IP:port` next hop already short-circuits DNS. `host_port` must be the
+    /// normalized form produced by [`extract_address_from_uri`]; the match is
+    /// case-insensitive. Returns the destination's current address and its
+    /// configured transport, or `None` when no gateway hostname matches.
+    pub fn cached_address_for(&self, host_port: &str) -> Option<(SocketAddr, Transport)> {
+        self.hostname_destination_for(host_port)
+            .map(|(_, destination)| (destination.address(), destination.transport))
+    }
+
+    /// The group and destination a next-hop `host:port` belongs to, matched on
+    /// the configured **hostname**.
+    ///
+    /// Backs [`Self::cached_address_for`] and the credential lookup on an
+    /// outbound leg: a B-leg sent to a gateway that challenges needs to find
+    /// its way back to the credentials configured for that destination, and the
+    /// only thing it carries is where it is going.
+    ///
+    /// Static-IP destinations carry no `address_str` and are skipped, so this
+    /// does not match them — see [`Self::destination_for_address`] for the
+    /// address-keyed half.
+    pub fn hostname_destination_for(&self, host_port: &str) -> Option<(String, Arc<Destination>)> {
+        for group in self.groups.iter() {
+            for destination in group.value().all_destinations() {
+                if let Some(ref address_str) = destination.address_str {
+                    if address_str.eq_ignore_ascii_case(host_port) {
+                        return Some((group.key().clone(), Arc::clone(destination)));
+                    }
+                }
+                // A proxied destination is reached at the proxy, so its
+                // `address_str` names that; the next hop a leg carries is
+                // still the destination's own `uri`.
+                if destination.proxy.is_some()
+                    && destination.uri_host_port().eq_ignore_ascii_case(host_port)
+                {
+                    return Some((group.key().clone(), Arc::clone(destination)));
+                }
+            }
+        }
+        None
+    }
+
+    /// The group and destination that resolve to `address`.
+    ///
+    /// The complement of [`Self::hostname_destination_for`]: a destination
+    /// configured as a bare `IP:port` never has an `address_str`, and one
+    /// configured as a hostname is reached at whatever the prober last resolved
+    /// it to. Keyed on the resolved address so both are found.
+    pub fn destination_for_address(
+        &self,
+        address: SocketAddr,
+    ) -> Option<(String, Arc<Destination>)> {
+        for group in self.groups.iter() {
+            for destination in group.value().all_destinations() {
+                if destination.address() == address {
+                    return Some((group.key().clone(), Arc::clone(destination)));
+                }
+            }
+        }
+        None
+    }
+
+    /// The `verify_server` setting of the gateway destination a next hop
+    /// belongs to, matched the way an outbound leg finds its credentials: on
+    /// the configured hostname first (`host_port` as
+    /// [`extract_address_from_uri`] normalises it), then on the resolved
+    /// address, which is how a destination configured as a bare `IP:port` is
+    /// found. `None` when no destination matches or it sets nothing.
+    pub fn verify_server_for(&self, host_port: &str, address: SocketAddr) -> Option<bool> {
+        self.hostname_destination_for(host_port)
+            .or_else(|| self.destination_for_address(address))
+            .and_then(|(_, destination)| destination.verify_server)
+    }
+
+    /// Every group's `listener`, once each. Empty on a node where no group
+    /// sets one.
+    pub fn call_listeners(&self) -> Arc<[SocketAddr]> {
+        Arc::clone(&self.call_listeners.snapshot.load().listeners)
+    }
+
+    /// Whether any group sets a `listener`.
+    pub fn has_call_listeners(&self) -> bool {
+        !self.call_listeners.snapshot.load().listeners.is_empty()
+    }
+
+    /// Whether `local` is a gateway group's `listener`.
+    pub fn is_call_listener(&self, local: SocketAddr) -> bool {
+        self.call_listeners
+            .snapshot
+            .load()
+            .listeners
+            .contains(&local)
+    }
+
+    /// The listener a call to the next hop `host_port` / `address` leaves
+    /// from: the `gateway.groups[].listener` of a group with one that has the
+    /// destination, matched as an outbound leg's credentials are (the
+    /// configured hostname first, then the resolved address). `None` when no
+    /// such group has it.
+    ///
+    /// Read on every unpinned proxy relay and B2BUA dial, so it reads the
+    /// snapshot of the groups with a listener and never walks the group map: a
+    /// node where no group sets one answers from one atomic load.
+    pub fn call_listener_for(&self, host_port: &str, address: SocketAddr) -> Option<SocketAddr> {
+        let snapshot = self.call_listeners.snapshot.load();
+        if snapshot.listeners.is_empty() {
+            return None;
+        }
+        let by_hostname = snapshot.groups.iter().find(|(_, destinations)| {
+            destinations.iter().any(|destination| {
+                destination
+                    .address_str
+                    .as_deref()
+                    .is_some_and(|configured| configured.eq_ignore_ascii_case(host_port))
+                    || (destination.proxy.is_some()
+                        && destination.uri_host_port().eq_ignore_ascii_case(host_port))
+            })
+        });
+        by_hostname
+            .or_else(|| {
+                snapshot.groups.iter().find(|(_, destinations)| {
+                    destinations
+                        .iter()
+                        .any(|destination| destination.address() == address)
+                })
+            })
+            .map(|(listener, _)| *listener)
+    }
+}
+
+/// The groups with a `listener` and their destinations, as one snapshot.
+#[derive(Default)]
+struct PinnedGroups {
+    /// Each such group's listener and destinations.
+    groups: Vec<(SocketAddr, Vec<Arc<Destination>>)>,
+    /// Their listeners, once each.
+    listeners: Arc<[SocketAddr]>,
+}
+
+/// The snapshot behind [`DispatcherManager::call_listener_for`], rebuilt
+/// whenever a group is added, replaced or removed. A destination's address
+/// moves in place (the prober's `set_address`), so the snapshot follows it.
+#[derive(Default)]
+pub(super) struct CallListeners {
+    snapshot: arc_swap::ArcSwap<PinnedGroups>,
+    /// Serialises rebuilds, so a slower one never overwrites a newer snapshot.
+    rebuild: std::sync::Mutex<()>,
+}
+
+impl CallListeners {
+    pub(super) fn rebuild(&self, groups: &DashMap<String, Arc<DispatcherGroup>>) {
+        let _serialised = self
+            .rebuild
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut pinned: Vec<(SocketAddr, Vec<Arc<Destination>>)> = Vec::new();
+        let mut listeners: Vec<SocketAddr> = Vec::new();
+        for group in groups.iter() {
+            if let Some(listener) = group.value().listener {
+                pinned.push((listener, group.value().all_destinations().to_vec()));
+                if !listeners.contains(&listener) {
+                    listeners.push(listener);
+                }
+            }
+        }
+        self.snapshot.store(Arc::new(PinnedGroups {
+            groups: pinned,
+            listeners: listeners.into(),
+        }));
+    }
+}

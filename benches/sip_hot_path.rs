@@ -545,6 +545,48 @@ fn bench_allow_methods(criterion: &mut Criterion) {
     benchmarks.finish();
 }
 
+/// The gateway group `listener` lookup every unpinned proxy relay and every
+/// B2BUA B-leg dial pays (`gateway.groups[].listener`). With no group setting
+/// one it is one atomic load; with one it matches the destination against the
+/// groups, by its address here (an IP-literal next hop).
+fn bench_call_listener(criterion: &mut Criterion) {
+    use siphon::gateway::{Algorithm, Destination, DispatcherGroup, DispatcherManager};
+    use siphon::transport::Transport;
+    use std::net::SocketAddr;
+
+    let trunk: SocketAddr = "198.51.100.7:5061".parse().expect("address");
+    let stranger: SocketAddr = "192.0.2.10:5061".parse().expect("address");
+    let listener: SocketAddr = "192.0.2.1:15068".parse().expect("address");
+    let group = |pinned: bool| {
+        let destination = Destination::new(
+            "sip:198.51.100.7:5061;transport=tls".to_string(),
+            trunk,
+            Transport::Tls,
+            1,
+            1,
+        );
+        DispatcherGroup::new("trunk".to_string(), Algorithm::Weighted, vec![destination])
+            .with_listener(pinned.then_some(listener))
+    };
+    let plain = DispatcherManager::new();
+    plain.add_group(group(false));
+    let pinned = DispatcherManager::new();
+    pinned.add_group(group(true));
+
+    let mut benchmarks = criterion.benchmark_group("call_listener");
+    benchmarks.bench_function("no_group_listener", |bencher| {
+        bencher.iter(|| black_box(plain.has_call_listeners()));
+    });
+    benchmarks.bench_function("group_hit", |bencher| {
+        bencher.iter(|| pinned.call_listener_for(black_box("198.51.100.7:5061"), black_box(trunk)));
+    });
+    benchmarks.bench_function("group_miss", |bencher| {
+        bencher
+            .iter(|| pinned.call_listener_for(black_box("192.0.2.10:5061"), black_box(stranger)));
+    });
+    benchmarks.finish();
+}
+
 /// A locally built response stamping `Server`, read the way the dispatcher
 /// reads it since `POST /admin/config/reload` made it swappable.
 ///
@@ -771,6 +813,7 @@ criterion_group!(
     bench_traffic_counters,
     bench_source_trust,
     bench_allow_methods,
+    bench_call_listener,
     bench_build_response,
     bench_security_filter
 );

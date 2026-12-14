@@ -94,6 +94,9 @@ pub(super) struct ScriptDecision {
     reply_headers: Vec<(crate::script::api::request::ReplyHeaderOp, String, String)>,
     reply_body: Option<(Vec<u8>, String)>,
     auth_user: Option<String>,
+    /// The self-Routes `loose_route()` consumed, top first. Read only on a
+    /// node where a gateway group sets a `listener`.
+    consumed_routes: Vec<String>,
     /// The registrar events the handlers' `save()` calls held back. Published
     /// once the reply is out; whatever path ends the request without that
     /// (a relay, a drop, an early return) drops it, and the drop publishes.
@@ -113,6 +116,7 @@ impl ScriptDecision {
             reply_headers: vec![],
             reply_body: None,
             auth_user: None,
+            consumed_routes: vec![],
             registrar_events: None,
         }
     }
@@ -148,7 +152,7 @@ impl ScriptDecision {
         }
     }
 
-    fn take_from(request: &mut PyRequest) -> Self {
+    fn take_from(request: &mut PyRequest, wants_routes: bool) -> Self {
         Self {
             action: request.action().clone(),
             record_routed: request.is_record_routed(),
@@ -162,6 +166,11 @@ impl ScriptDecision {
             // caller — or normalised the identity afterwards — is what reaches
             // the CDR. Reading it before would always be empty.
             auth_user: request.get_auth_user().map(String::from),
+            consumed_routes: if wants_routes {
+                request.consumed_routes().unwrap_or_default()
+            } else {
+                Vec::new()
+            },
             registrar_events: request.take_registrar_hold(),
         }
     }
@@ -206,6 +215,13 @@ pub(super) fn run_request_handlers(
 ) {
     let script = &scripted.script;
     let method = scripted.method.as_str();
+    // Only a node with a gateway group `listener` routes by the consumed
+    // self-Routes, so only that one copies them out of the request.
+    let wants_routes = scripted
+        .state
+        .gateway
+        .as_ref()
+        .is_some_and(|manager| manager.has_call_listeners());
     let step = Python::attach(move |python| {
         // Deferred sends: presence.notify() etc. queue messages until after
         // the reply is sent (RFC 3265 §3.1.6.2).
@@ -267,7 +283,7 @@ pub(super) fn run_request_handlers(
                 }
             }
         }
-        let decision = ScriptDecision::take_from(&mut py_request.borrow_mut(python));
+        let decision = ScriptDecision::take_from(&mut py_request.borrow_mut(python), wants_routes);
         HandlerStep::Decided(Box::new(decision))
     });
 
@@ -361,6 +377,7 @@ pub(super) fn finish_request(scripted: ScriptedRequest, decision: ScriptDecision
         reply_headers,
         reply_body,
         auth_user,
+        consumed_routes,
         registrar_events,
     } = decision;
     // Dropped wherever this function returns, which publishes what is still
@@ -479,7 +496,11 @@ pub(super) fn finish_request(scripted: ScriptedRequest, decision: ScriptDecision
                     state,
                 );
             }
-            let send_socket = state.resolve_send_socket(send_socket.as_deref());
+            // An in-dialog request through a gateway group's listener leaves
+            // from it (see `gateway_egress`).
+            let send_socket = state
+                .resolve_send_socket(send_socket.as_deref())
+                .or_else(|| super::gateway_egress::consumed_route_socket(state, &consumed_routes));
             // A registered phone's INVITE: its dialog is tracked from here,
             // with the identity the script authenticated.
             proxy_dialog_begin(&request_message, auth_user.as_deref(), &inbound, state);
