@@ -18,6 +18,10 @@ entry, but a working config keeps working.
 ### Fixed
 
 - Registrant: a source row's `hold_secs` now holds when it is shorter than the poll. A refresh that fell due once the hold had passed since the last good read went out on the strength of that read, because nothing had failed yet, so a node whose controller died could still refresh a trunk another node had taken over until the next poll failed. Such a refresh now waits and the source is read at once, one read for every trunk waiting: a good read lets it go, a failed read or timeout stands the trunk down without a REGISTER, and a read still out holds it back.
+### Fixed
+
+- Proxy: a retransmission egress refuses ends the branch at once. A request relayed to a UE's protected port whose security association pair was deleted before the request was answered (a reg-event NOTIFY after a network-initiated de-registration, its pair kept only for the NOTIFY's grace) had every retransmission refused at egress (TS 33.203 clause 7.1), each one logged as `failed to enqueue outbound message: sending on a closed channel` at ERROR, until Timer F answered the branch `408`. The refusal is now a transport error: the client transaction ends (RFC 3261 §17.1.4) and the branch is answered as a `503` (§16.9), forwarded upstream as `500`. A refusal is no longer reported as a closed channel, on the first send either. The dispatcher's sends go through its own IPsec manager's egress guard.
+- HEP: an outbound message is captured once egress has taken it. A request refused at egress was captured as sent.
 
 ## [1.23.2] — 2026-12-14
 
