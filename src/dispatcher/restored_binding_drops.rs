@@ -1,6 +1,7 @@
 //! The bindings a restart dropped for want of their security associations
-//! ([`crate::ipsec::IpsecManager::drop_restored_bindings_without_sa`]), handed
-//! to the script's `@ipsec.on_restored_binding_dropped`.
+//! ([`crate::ipsec::IpsecManager::drop_restored_bindings_without_sa`]),
+//! de-registered at the S-CSCF under `network_dereg` and handed to the
+//! script's `@ipsec.on_restored_binding_dropped`.
 //!
 //! The drop runs before the script engine exists, so its own de-registration
 //! events reach no handler; this hands the list over once the dispatcher (and
@@ -34,9 +35,11 @@ pub(super) fn spawn(state: &Arc<DispatcherState>) {
     tokio::spawn(deliver(Arc::clone(state), bindings));
 }
 
-/// Hand `bindings` to every `@ipsec.on_restored_binding_dropped` handler, one
-/// call per binding: `handler(aor, contact, owned_elsewhere)`.
+/// End each dropped binding's registration of record, then hand `bindings` to
+/// every `@ipsec.on_restored_binding_dropped` handler, one call per binding:
+/// `handler(aor, contact, owned_elsewhere)`.
 pub(super) async fn deliver(state: Arc<DispatcherState>, bindings: Vec<EvictedBinding>) {
+    de_register_upstream(&state, &bindings).await;
     if state
         .engine
         .state()
@@ -90,4 +93,41 @@ pub(super) async fn deliver(state: Arc<DispatcherState>, bindings: Vec<EvictedBi
         });
     })
     .await;
+}
+
+/// A dropped binding's UE has lost the access it registered over (its
+/// security associations died with the process), so under `network_dereg` a
+/// P-CSCF ends the registration of record as well, with a de-REGISTER on the
+/// UE's behalf over the Service-Route the AoR had (TS 24.229 clause 5.2.8),
+/// as liveness does for a binding it gives up on. The local state is already
+/// gone, so a later loss of the UE's bearer finds nothing to de-register, and
+/// without this the S-CSCF kept the registration until it expired.
+///
+/// Only for this node's P-CSCF cache bindings (a flow token): a binding
+/// another instance accepted is still served there. The de-REGISTER names the
+/// old contact, so it cannot end the registration the UE makes afterwards.
+async fn de_register_upstream(state: &DispatcherState, bindings: &[EvictedBinding]) {
+    if state.registrar_liveness.dereg_mode != crate::config::LivenessDeregMode::NetworkDereg {
+        return;
+    }
+    for binding in bindings {
+        if binding.owned_elsewhere || binding.contact.flow_token.is_none() {
+            continue;
+        }
+        let contact_uri = binding.contact.uri.to_string();
+        info!(
+            aor = %binding.aor.escape_debug(),
+            contact = %contact_uri.escape_debug(),
+            "IPsec: de-registering a binding the restart dropped at the S-CSCF"
+        );
+        super::liveness::send_network_dereg(
+            &state.uac_sender,
+            &state.dns_resolver,
+            &binding.aor,
+            &contact_uri,
+            binding.contact.auth_user.as_deref(),
+            &binding.service_routes,
+        )
+        .await;
+    }
 }

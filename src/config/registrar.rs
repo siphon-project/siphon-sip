@@ -138,7 +138,9 @@ pub enum LivenessDeregMode {
     /// Authoritative registrar (S-CSCF / single box): drop the binding locally
     /// and emit the `@registrar.on_change` cascade.  P-CSCF cache: additionally
     /// synthesize a de-REGISTER (`Expires: 0`) on the UE's behalf toward the
-    /// S-CSCF so the registrar of record also clears the binding.
+    /// S-CSCF so the registrar of record also clears the binding. The same
+    /// de-REGISTER goes for a binding a restart dropped because its IPsec
+    /// security associations died with the process.
     NetworkDereg,
     /// Drop local state only (binding + IPsec SA) and emit the local
     /// `on_change` event; never synthesize an upstream de-REGISTER.  Use on a

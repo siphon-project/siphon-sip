@@ -386,6 +386,16 @@ siphon:
   and counted in `siphon_ipsec_unprotected_sends_refused_total`. Responses are
   not barred, and a new SA pair on those ports lifts the bar.
 
+Once the dispatcher is up, a P-CSCF under `registrar.liveness.dereg_mode:
+network_dereg` (the default) also ends each dropped binding it accepted at the
+S-CSCF: a de-REGISTER (`Expires: 0`, `integrity-protected="yes"`) on the UE's
+behalf over the Service-Route the AoR had, as liveness sends for a binding it
+gives up on (TS 24.229 clause 5.2.8). Without it the registration of record
+outlived the access until it expired, and a later loss of the UE's bearer found
+no local binding to de-register. A binding another instance accepted is left to
+that instance, and `local_only` sends nothing. The de-REGISTER names the old
+contact, so it does not end the registration the UE makes afterwards.
+
 With the binding gone, a terminating request finds no contact and the liveness
 sweep has nothing to probe. Recovery is the specified one: the UE's next
 protected request goes unanswered, and it performs an initial registration
