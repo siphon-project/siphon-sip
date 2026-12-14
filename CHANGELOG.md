@@ -13,6 +13,8 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+## [1.23.2] — 2026-12-14
+
 ### Added
 
 - Gateway groups: `listener` (`gateway.groups[].listener`, or a `listener` column on a database or HTTP source row) names the listener every call toward the group leaves from, as `"<ip>:<port>"` bound under `listen:`. It applies to `call.dial`, control-plane dials, originates and requests the proxy relays to the group's destinations, and to the rest of each dialog: the proxy pins a request whose Record-Route it popped names that listener. A connection the listener already holds to the destination, the probe's included, carries the call, so a verified gateway costs one handshake. A `send_socket=` still wins. Probes use it unless `probe_listener` is set. Checked against `listen:` like `probe_listener`.
