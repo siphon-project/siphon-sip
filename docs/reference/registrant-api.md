@@ -347,6 +347,18 @@ the username must not appear in Redis at all.
   A change of `hold_secs` alone re-registers nothing. Entries from
   `registrant.entries` and scripts never have a hold.
 
+  **A hold shorter than the poll.** Between two polls no read has failed, so
+  the source is not known to be down. A refresh of a held trunk that falls due
+  once `hold_secs` have passed since the last successful read therefore does
+  not go on the strength of that old read: it waits, and siphon reads the
+  source at once instead of at the next poll. One read answers every trunk
+  waiting. If it succeeds, the refresh goes (within a tick of the loop,
+  5 seconds or 200 ms with `max_registers_per_sec`); if it fails or times out,
+  the trunk stands down as above. A read still out counts as no read, so a
+  hung source holds the refresh back until its `timeout_ms`. A healthy node
+  pays one extra read per refresh of a trunk whose hold has passed, never one
+  per hold period.
+
   **For controllers:** the anchor is siphon's last *successful read*, not your
   lease's last renewal. Serve `hold_secs` as the time remaining on the lease at
   serve time (lease expiry minus now, minus a small margin), not the full lease

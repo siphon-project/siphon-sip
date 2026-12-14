@@ -547,6 +547,8 @@ pub struct RegistrantEntry {
     /// The row's `hold_secs` (see [`hold`]). `None` for anything not created by
     /// a source, and for a row that serves none.
     pub hold_secs: Option<u32>,
+    /// When a refresh past the hold began waiting for a source read ([`hold`]).
+    pub(crate) awaiting_source_read: Option<tokio::time::Instant>,
 
     // --- IMS AKA (Phase 1) ---
     /// Authentication mode. `Digest` (default) keeps the carrier-trunk path
@@ -648,6 +650,7 @@ impl RegistrantEntry {
             origin: EntryOrigin::Script,
             source_fingerprint: None,
             hold_secs: None,
+            awaiting_source_read: None,
             auth_mode: AuthMode::Digest,
             aka: None,
             sqn_ms: [0u8; 6],
@@ -1444,6 +1447,7 @@ impl RegistrantManager {
             })
             .map(|entry| (entry.next_attempt, entry.aor.clone()))
             .collect();
+        self.hold_back_for_source_read(&mut due);
         due.sort();
         due.into_iter().map(|(_, aor)| aor).collect()
     }

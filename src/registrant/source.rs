@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use serde::{Deserialize, Serialize};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::auth::StoredSecret;
 use crate::source_health::{Backoff, SourceHealth};
@@ -788,6 +788,7 @@ pub async fn reconcile_once(
     if manager.is_shutting_down() {
         return Ok(ReconcileReport::default());
     }
+    manager.record_source_fetch_started();
     let rows = match source.fetch().await {
         Ok(rows) => rows,
         Err(error) => {
@@ -987,7 +988,14 @@ pub async fn reconcile_loop(
                 backoff.next_delay()
             }
         };
-        tokio::time::sleep(delay).await;
+        // A refresh past its hold asks for a read at once rather than at the
+        // next poll (see `hold`).
+        tokio::select! {
+            () = tokio::time::sleep(delay) => {}
+            () = manager.source_confirmation_requested() => {
+                debug!("registrant source: reading at once for a refresh past its hold");
+            }
+        }
         if manager.is_shutting_down() {
             info!("registrant shutting down: no longer following the configured source");
             return;
