@@ -123,6 +123,19 @@ pub struct TransferDial {
     pub format: Option<String>,
     /// Headers for the new leg's INVITE, injected after the header policy.
     pub headers: Vec<(String, String)>,
+    /// The host the server presents in its own Contact on the new leg, in
+    /// place of the address it advertises, for a peer that assigns the call to
+    /// a tenant or account by that host, as
+    /// [`DialTarget::contact_host`](crate::sip::DialTarget::contact_host) does
+    /// on a dial. Kept for the leg's dialog. A hostname or IP address and
+    /// nothing more; anything else is `bad_request`. Every contact a
+    /// [`TransferTarget::Aor`] rings presents it. Not for `accept_refer` with
+    /// `mode` `"transparent"`, which dials no leg.
+    pub contact_host: Option<String>,
+    /// The user part of that Contact, which is otherwise userless, for a peer
+    /// that keys the account on it. An RFC 3261 `user`; anything else is
+    /// `bad_request`.
+    pub contact_user: Option<String>,
 }
 
 impl TransferDial {
@@ -134,6 +147,8 @@ impl TransferDial {
             ("p_asserted_identity", &self.p_asserted_identity),
             ("number_policy", &self.number_policy),
             ("format", &self.format),
+            ("contact_host", &self.contact_host),
+            ("contact_user", &self.contact_user),
         ] {
             if let Some(value) = value {
                 args.insert(name.to_string(), json!(value));
@@ -460,6 +475,8 @@ mod tests {
             number_policy: None,
             format: None,
             headers: vec![("X-Account".to_string(), "main".to_string())],
+            contact_host: None,
+            contact_user: None,
         };
         assert_eq!(
             args_of(&dial),
@@ -488,5 +505,20 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(args_of(&inline), json!({ "format": "national" }));
+    }
+
+    /// The Contact host and user of the new leg go out under the names the
+    /// server reads, at the top level of the verb's arguments.
+    #[test]
+    fn a_transfer_names_the_contact_host_and_user_of_its_new_leg() {
+        let presenting = TransferDial {
+            contact_host: Some("tenant-a.example.com".to_string()),
+            contact_user: Some("trunk-7".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            args_of(&presenting),
+            json!({ "contact_host": "tenant-a.example.com", "contact_user": "trunk-7" })
+        );
     }
 }

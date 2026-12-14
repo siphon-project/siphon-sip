@@ -45,7 +45,11 @@ fn request_uri(message: &SipMessage) -> String {
 }
 
 /// `replace_peer` of the callee: the one INVITE `sent` holds, with where it went.
-fn replace_callee(call: &Established, dial: &ReplacementDial, next_hop: Option<&str>) -> Sent {
+pub(super) fn replace_callee(
+    call: &Established,
+    dial: &ReplacementDial,
+    next_hop: Option<&str>,
+) -> Sent {
     let _ = wire(&call.dispatcher);
     tokio::task::block_in_place(|| {
         b2bua_replace_peer_with_state(
@@ -65,7 +69,7 @@ fn replace_callee(call: &Established, dial: &ReplacementDial, next_hop: Option<&
 }
 
 /// B refers the call to C and the application holds the REFER for a decision.
-fn hold_refer(call: &Established) {
+pub(super) fn hold_refer(call: &Established) {
     let (bus, connection) = control_plane(&format!("transfer-route-{}", call.a_call_id));
     bus.register_channel(
         &format!("channel-{}", call.a_call_id),
@@ -97,7 +101,7 @@ fn hold_refer(call: &Established) {
 }
 
 /// Accept the held REFER with `mode` (`None`: the configured default).
-fn accept_held(
+pub(super) fn accept_held(
     call: &Established,
     mode: Option<ReferMode>,
     next_hop: Option<&str>,
@@ -119,7 +123,11 @@ fn accept_held(
 
 /// B refers the call to C, the application holds the REFER and accepts it in
 /// mode `terminate` with `dial`: the one INVITE that results.
-fn accept_refer(call: &Established, dial: &ReplacementDial, next_hop: Option<&str>) -> Sent {
+pub(super) fn accept_refer(
+    call: &Established,
+    dial: &ReplacementDial,
+    next_hop: Option<&str>,
+) -> Sent {
     hold_refer(call);
     assert_eq!(
         accept_held(call, Some(ReferMode::Terminate), next_hop, dial),
@@ -139,7 +147,7 @@ fn only_invite(sent: Vec<Sent>) -> Sent {
 }
 
 /// Run `place` for both ways a transfer is placed, on a call of its own each.
-fn each_verb(
+pub(super) fn each_verb(
     prefix: u32,
     check: impl Fn(&str, &Established, fn(&Established, &ReplacementDial, Option<&str>) -> Sent),
 ) {

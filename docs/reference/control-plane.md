@@ -296,12 +296,12 @@ what lets a refused verb be lined up against a capture, a CDR and HEP.
 | `hangup` | sip | `{reason?}` | BYE an answered call, or reject an unanswered one |
 | `drop` | sip | `{reason?, ban?}` | abandon an **unanswered** call with no final response and no CANCEL on the wire (the `100 Trying` siphon sent when the INVITE arrived has already gone) and release it; `ban: true` also scores the caller's source toward an auto-ban; refused (`invalid_state`) on an answered call, whose dialog is owed a BYE, and on an `originate {aor}` whose phones are still ringing, whose INVITEs are owed a CANCEL (`hangup`). See [dropping unsolicited traffic](#drop--abandon-a-call-without-answering-it) |
 | `refer` | sip | `{to, replaces?}` | in-dialog REFER on the A-leg |
-| `accept_refer` | sip | `{target?, next_hop?, mode?, timeout?, profile?, number_policy?, format?, from?, from_display?, p_asserted_identity?, privacy?, headers?}` | accept a pending inbound REFER (from a `TransferRequested` event) and run the transfer. `mode` is `terminate`, `transparent` or `controller`; with `controller` siphon answers `202` and dials nothing, the app carries the transfer out and reports with `complete_refer` within `timeout` seconds. `timeout` belongs to `controller` alone: with `terminate`, `transparent` or no `mode` it is `bad_request`. `target` is a URI, `{uri, route?}` or `{aor}` — see [inbound REFER](#an-inbound-refer-on-a-controlled-call) |
+| `accept_refer` | sip | `{target?, next_hop?, mode?, timeout?, profile?, number_policy?, format?, from?, from_display?, p_asserted_identity?, privacy?, headers?, contact_host?, contact_user?}` | accept a pending inbound REFER (from a `TransferRequested` event) and run the transfer. `mode` is `terminate`, `transparent` or `controller`; with `controller` siphon answers `202` and dials nothing, the app carries the transfer out and reports with `complete_refer` within `timeout` seconds. `timeout` belongs to `controller` alone: with `terminate`, `transparent` or no `mode` it is `bad_request`. `target` is a URI, `{uri, route?}` or `{aor}` — see [inbound REFER](#an-inbound-refer-on-a-controlled-call) |
 | `reject_refer` | sip | `{code?, reason?}` | reject a pending inbound REFER with a final non-2xx (default `603 Decline`) |
 | `complete_refer` | sip | `{code, reason?}` | report how a transfer accepted with `accept_refer {mode: "controller"}` went: siphon sends the referrer the sipfrag NOTIFY that ends its subscription, with this status (200-699, a 2xx for success). Report before releasing the referrer's leg — see [inbound REFER](#a-transfer-the-application-carries-out) |
 | `bridge` | sip | `{with, on_peer_hangup?, profile?}` | join this channel to another the app owns; the reply says the media was negotiated, `ChannelBridged` says the audio meets. `profile` names one media profile for the pair — see [`bridge`](#joining-two-legs-bridge) |
 | `unbridge` | sip | `{reason?}` | break a bridge — both legs stay answered, owned and held |
-| `replace_peer` | sip | `{target, next_hop?, replace_a_leg?, profile?, number_policy?, format?, timeout?, from?, from_display?, p_asserted_identity?, privacy?, headers?}` | swap one party of this answered call for a freshly dialed target, no REFER involved; the replaced leg stays up while the target rings, `PeerReplaced` says the swap landed. `target` is a URI, `{uri, route?}` or `{aor}` as for `accept_refer`: `route` is the route set the new leg's INVITE carries, topmost first |
+| `replace_peer` | sip | `{target, next_hop?, replace_a_leg?, profile?, number_policy?, format?, timeout?, from?, from_display?, p_asserted_identity?, privacy?, headers?, contact_host?, contact_user?}` | swap one party of this answered call for a freshly dialed target, no REFER involved; the replaced leg stays up while the target rings, `PeerReplaced` says the swap landed. `target` is a URI, `{uri, route?}` or `{aor}` as for `accept_refer`: `route` is the route set the new leg's INVITE carries, topmost first |
 | `adopt_peer` | sip | `{from: {call_actor_id, leg}}` | finish an attended transfer a handset made with a consultation call: take the other party of the call `from` names (as `replaces.local` reported it), re-INVITE it onto this channel's anchored media and, once it answers, put it where the referrer was. For a REFER accepted with `accept_refer {mode: "controller"}`; the reply is `{channel, adoption: "offering", peer_sip_call_id}` and `PeerReplaced` / `ReplaceFailed` carry the outcome, see [adopting the consultation call's party](#a-transfer-the-application-carries-out) |
 | `dial` | sip | `{targets, strategy?, timeout?, headers?, profile?, from?, from_display?, p_asserted_identity?, privacy?, on_answer?, ringback?, offer?}` (identity fields, `profile?` and `offer?` also per target, as is the called party `to?`) | ring B-legs while the caller stays **unanswered** and the app keeps the channel; refused (`invalid_state`) on an answered call with `error.details: {verb: "dial", reason: "already_answered", call_state}` — see [`dial`](#dial--ring-while-the-caller-waits). With `on_answer: "bridge"`, ring phones for a caller the app already **answered** and anchored, play `ringback` while they alert, and bridge the one that picks up — see [`on_answer`](#dial-on_answer-bridge--ring-phones-for-an-answered-caller) |
 | `cancel_dial` | sip | `{reason?}` | give up on the dial ringing for this channel's caller and leave the caller alone: the phones are CANCELled and the dial ends in `DialFailed` with code 487 — see [`cancel_dial`](#cancel_dial--stop-a-dial-and-keep-the-caller) |
@@ -2390,7 +2390,10 @@ served for one tenant per siphon.
 `contact_host` names the host for one leg: on a `dial` target (`{uri}` or
 `{aor}`, connecting or `on_answer: "bridge"`, every branch of a fork and every
 attempt of a sequential hunt), on a [`route`](#route) target, and on
-[`originate`](#placing-a-call-originate) (every phone of an `originate {aor}`).
+[`originate`](#placing-a-call-originate) (every phone of an `originate {aor}`),
+and on the new leg of a transfer (`replace_peer`, and `accept_refer` with mode
+`terminate`, on the verb or its target, the target's winning; every contact an
+`{aor}` target rings).
 It replaces the host and nothing else. The port, the `transport` parameter and
 the user part stay siphon's own (a user part is named separately, by
 [`contact_user`](#presenting-a-contact-user)), because they are what keep the peer's
@@ -2422,9 +2425,9 @@ scheme, a user part or a parameter included, is `bad_request` before anything
 is sent. A script's `call.set_contact_user()` composes with it: the user part
 rides on the target's host. A script's `call.set_contact_uri()` names the whole
 URI and wins, because a deployment that fronts siphon owns where in-dialog
-requests go; siphon logs a warning naming both. A transfer's new leg
-(`replace_peer`, `accept_refer`) presents the advertised host, and a
-`contact_host` on either verb or its target is `bad_request`.
+requests go; siphon logs a warning naming both. A transfer siphon relays
+(`accept_refer` with mode `transparent`) dials no leg, so a `contact_host` on
+it is `bad_request`.
 
 #### The caller's side
 
@@ -2502,8 +2505,9 @@ Precedence on a leg siphon places: a script's `call.set_contact_uri()` (the
 whole URI, the form a GRUU or an edge that fronts siphon takes) wins and siphon
 logs a warning naming the argument it did not apply; then the target's
 `contact_user`; then a script's `call.set_contact_user()`. A transfer's new leg
-(`replace_peer`, `accept_refer`) presents the advertised Contact with no user
-part, and a `contact_user` on either verb or its target is `bad_request`.
+(`replace_peer`, `accept_refer` with mode `terminate`) takes a `contact_user` as
+it takes a `contact_host`; one on a relayed transfer (mode `transparent`) is
+`bad_request`.
 
 ### Anchoring the media
 

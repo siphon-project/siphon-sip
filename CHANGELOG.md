@@ -13,6 +13,10 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Added
+
+- Control plane: `replace_peer` and `accept_refer` (mode `terminate`) take `contact_host` and `contact_user` for the transfer's new leg, on the verb or its target (the target's wins), as a `dial` target does. The leg's INVITE presents them in siphon's Contact and its dialog keeps them; every contact an `{aor}` target rings presents them. A peer that assigns an INVITE to a tenant by the Contact host can now take a transferred call. Both were `bad_request` before; on a relayed transfer (mode `transparent`) they still are. The Rust, Python and TypeScript control SDKs carry them (`TransferDial::contact_host` / `contact_user`, `contact_host=` / `contact_user=`, `contactHost` / `contactUser`).
+
 ## [1.23.3] — 2026-12-14
 
 ### Fixed

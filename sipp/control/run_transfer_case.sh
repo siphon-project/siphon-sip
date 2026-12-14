@@ -39,7 +39,8 @@ docker rm -f \
   sipp-control-transfer-controller-referrer-phone sipp-control-transfer-silent-target \
   sipp-control-transfer-callee-phone sipp-control-transfer-answering-contact \
   sipp-control-transfer-cancelled-contact sipp-control-transfer-busy-contact \
-  sipp-control-transfer-unavailable-contact >/dev/null 2>&1 || true
+  sipp-control-transfer-unavailable-contact sipp-control-transfer-contact-target \
+  >/dev/null 2>&1 || true
 
 # Only this run's lines count: the application outlives the case. The second
 # of waiting puts an earlier run's verdict outside the window `--since` opens.
@@ -151,6 +152,11 @@ case "$case_name" in
     distinct "each contact of the AoR was rung on a dialog of its own" "$answering" "$cancelled"
     same "PeerReplaced named the contact that answered" \
       "$answering" "$(fact target_sip_call_id)"
+    ;;
+  replace-contact-host)
+    same "PeerReplaced named the dialog the party was rung on" \
+      "$(wire_call_ids sipp-control-transfer-contact-target | sed -n 1p)" \
+      "$(fact target_sip_call_id)"
     ;;
 esac
 

@@ -742,6 +742,32 @@ describe("Call verbs map to the in-process-mirrored wire verbs", () => {
     ]);
   });
 
+  it("a transfer names the Contact host and user its new leg presents", async () => {
+    const transport = new RecordingTransport();
+    const call = makeCall(transport);
+    await call.acceptRefer({
+      mode: "terminate",
+      target: { aor: "sip:204@example.com" },
+      contactHost: "tenant-a.example.com",
+    });
+    await call.replacePeer("sip:204@198.51.100.7", {
+      contactHost: "tenant-a.example.com",
+      contactUser: "trunk-7",
+    });
+    expect(transport.calls.map((recorded) => recorded.args)).toEqual([
+      {
+        mode: "terminate",
+        target: { aor: "sip:204@example.com" },
+        contact_host: "tenant-a.example.com",
+      },
+      {
+        target: "sip:204@198.51.100.7",
+        contact_host: "tenant-a.example.com",
+        contact_user: "trunk-7",
+      },
+    ]);
+  });
+
   it("a transfer's URI target carries its route set, as a dial target does", async () => {
     const transport = new RecordingTransport();
     const call = makeCall(transport);
