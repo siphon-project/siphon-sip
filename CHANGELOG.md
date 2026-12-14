@@ -13,6 +13,8 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+## [1.23.3] — 2026-12-14
+
 ### Fixed
 
 - Registrant: a source row's `hold_secs` now holds when it is shorter than the poll. A refresh that fell due once the hold had passed since the last good read went out on the strength of that read, because nothing had failed yet, so a node whose controller died could still refresh a trunk another node had taken over until the next poll failed. Such a refresh now waits and the source is read at once, one read for every trunk waiting: a good read lets it go, a failed read or timeout stands the trunk down without a REGISTER, and a read still out holds it back.
