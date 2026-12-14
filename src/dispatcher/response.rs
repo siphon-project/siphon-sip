@@ -518,6 +518,7 @@ pub(super) fn handle_response(
                 final_response_sent,
                 record_routed,
                 failure_retargets,
+                upstream_order,
             ) = {
                 let session = match session_arc.read() {
                     Ok(s) => s,
@@ -543,6 +544,7 @@ pub(super) fn handle_response(
                     session.final_response_sent,
                     session.record_routed,
                     session.failure_retargets,
+                    Arc::clone(&session.upstream_order),
                 )
             };
 
@@ -1232,64 +1234,18 @@ pub(super) fn handle_response(
             // What the caller is sent moves the caller's dialog state.
             proxy_dialog_upstream(&message, status_code, state);
 
-            // Feed the response into the server transaction for caching
-            let server_event = if status_code < 200 {
-                if server_key.method == crate::sip::message::Method::Invite {
-                    Some(ServerEvent::Ist(IstEvent::TuProvisional(message.clone())))
-                } else {
-                    Some(ServerEvent::Nist(NistEvent::TuProvisional(message.clone())))
-                }
-            } else if status_code < 300 && server_key.method == crate::sip::message::Method::Invite
-            {
-                Some(ServerEvent::Ist(IstEvent::Tu2xx(message.clone())))
-            } else if server_key.method == crate::sip::message::Method::Invite {
-                Some(ServerEvent::Ist(IstEvent::TuNon2xxFinal(message.clone())))
-            } else {
-                Some(ServerEvent::Nist(NistEvent::TuFinal(message.clone())))
-            };
-
-            // Feed response to server transaction. If the transaction emits
-            // SendMessage, it handles delivery — we must not send again ourselves.
-            let mut sent_by_transaction = false;
-            if let Some(event) = server_event {
-                if let Ok(actions) = state
-                    .transaction_manager
-                    .process_server_event(&server_key, event)
-                {
-                    sent_by_transaction =
-                        actions.iter().any(|a| matches!(a, Action::SendMessage(_)));
-                    process_relayed_timer_actions(
-                        &actions,
-                        &server_key,
-                        Some(source_addr),
-                        Some(transport),
-                        Some(connection_id),
-                        Some(inbound_local_addr),
-                        state,
-                    );
-                }
-            }
-
-            // A retransmission of this 2xx goes out as this copy does.
+            // Upstream through the server transaction, one response of this
+            // call at a time (see `ProxySession::upstream_order`).
             let flow = (source_addr, transport, connection_id, inbound_local_addr);
-            remember_forwarded_answer(&message, status_code, &server_key, &branch, flow, state);
-
-            if !sent_by_transaction {
-                debug!(
-                    status = status_code,
-                    destination = %source_addr,
-                    branch = %branch,
-                    "forwarding response via session"
-                );
-                send_relayed_message_from(
-                    message,
-                    transport,
-                    source_addr,
-                    connection_id,
-                    Some(inbound_local_addr),
-                    state,
-                );
-            }
+            relay_upstream(
+                message,
+                status_code,
+                &server_key,
+                &branch,
+                flow,
+                &upstream_order,
+                state,
+            );
 
             // A 2xx to a REGISTER over a security association (TS 24.229 5.2.5.1).
             if (200..300).contains(&status_code) && server_key.method == Method::Register {
