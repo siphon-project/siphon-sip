@@ -175,6 +175,12 @@ pub fn b2bua_bridge_inbound_replaces(
         return;
     }
 
+    if let Some(why) = super::barred_transfer::takeover_refusal(state, &survivor) {
+        error!(call_id = %new_call_id, replaced_call = %replaced_call_id, "{label}: {why}");
+        refuse(488, "Not Acceptable Here", why);
+        return;
+    }
+
     // Media. Anchored: put the new party and the survivor on the new party's
     // engine call and answer the new party with the survivor's SDP, so the 200
     // can go out now instead of waiting for the survivor's re-INVITE to come
@@ -876,22 +882,6 @@ pub fn take_over_is_anchored_on(
             .is_some_and(|matched| anchored(&matched.call_id))
 }
 
-/// rtpengine `delete` for the OLD anchor of a siphon-terminated transfer: tears
-/// down the survivor↔referrer media once the survivor has been re-anchored to
-/// the target. A `call-not-found` is benign (the call may already be gone).
-pub fn b2bua_transfer_rtpengine_delete(state: &DispatcherState, cid_old: &str, from_tag: &str) {
-    let Some(backend) = state.rtpengine_set.as_ref() else {
-        return;
-    };
-    match crate::script::blocking::block_on_released(backend.delete(cid_old, from_tag)) {
-        Ok(()) => {}
-        Err(error) if error.is_call_not_found() => {}
-        Err(error) => {
-            warn!(rtpengine_call_id = %cid_old, "REFER terminate: rtpengine delete of old anchor failed: {error}");
-        }
-    }
-}
-
 /// Carry out an accepted REFER in `mode`.
 ///
 /// Transparent: the REFER is re-emitted on the far leg's own dialog and siphon
@@ -1357,7 +1347,13 @@ pub fn b2bua_complete_terminated_transfer(
     //     (post-promotion) A-leg Call-ID, and tear down the old anchor.
     //   Non-anchored: re-INVITE the survivor with the target's raw answer SDP.
     let mut streams_ended: Vec<&'static str> = Vec::new();
-    if !response.body.is_empty() {
+    // A survivor that bars session modification is never re-INVITEd: the
+    // target took the replaced party's place on the call's own engine call
+    // (see `barred_transfer`).
+    let barred = (survivor_on_a_leg, response_source, old_anchor.as_ref());
+    if !super::barred_transfer::completed_in_place(state, call_id, response, barred)
+        && !response.body.is_empty()
+    {
         // Whose policy pins each party of the new pair: the same reading the
         // survivor's offer was sent under when the target was dialled.
         let repaired = match (&old_anchor, &survivor_tag) {

@@ -320,6 +320,12 @@ pub enum BridgeError {
         /// The leg with no SDP.
         id: String,
     },
+    /// The leg bars re-INVITE and UPDATE, and a bridge re-anchors a leg only
+    /// by re-INVITEing it.
+    SessionModificationBarred {
+        /// The barred leg.
+        id: String,
+    },
     /// The configured media backend refused one of the bridge's media steps.
     Unsupported(String),
     /// The dispatcher is not running, or the media backend failed.
@@ -342,6 +348,9 @@ impl BridgeError {
             | BridgeError::NotBridged { .. }
             | BridgeError::Glare { .. }
             | BridgeError::NoMediaDescription { .. } => "invalid_state",
+            BridgeError::SessionModificationBarred { .. } => {
+                crate::b2bua::session_modification::SESSION_MODIFICATION_BARRED
+            }
             BridgeError::Unsupported(_) => "unsupported_verb",
             BridgeError::Unavailable(_) => "unavailable",
         }
@@ -369,6 +378,11 @@ impl fmt::Display for BridgeError {
             BridgeError::NotBridged { id } => {
                 write!(formatter, "leg '{id}' is not bridged")
             }
+            BridgeError::SessionModificationBarred { id } => write!(
+                formatter,
+                "{}: leg '{id}' bars re-INVITE and UPDATE, so it cannot be bridged",
+                crate::b2bua::session_modification::SESSION_MODIFICATION_BARRED
+            ),
             BridgeError::Glare { id } => write!(
                 formatter,
                 "leg '{id}' already has a re-INVITE outstanding (RFC 3261 §14.1) — retry once it settles"

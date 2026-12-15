@@ -136,6 +136,10 @@ pub struct TransferDial {
     /// that keys the account on it. An RFC 3261 `user`; anything else is
     /// `bad_request`.
     pub contact_user: Option<String>,
+    /// Whether siphon may send the new party a re-INVITE or UPDATE, as
+    /// [`DialTarget::session_modification`](crate::sip::DialTarget::session_modification)
+    /// on a dial; `None` leaves it to the gateway group the leg routes to.
+    pub session_modification: Option<crate::SessionModification>,
 }
 
 impl TransferDial {
@@ -156,6 +160,9 @@ impl TransferDial {
         }
         if let Some(privacy) = self.privacy {
             args.insert("privacy".to_string(), json!(privacy.as_str()));
+        }
+        if let Some(setting) = self.session_modification {
+            args.insert("session_modification".to_string(), json!(setting.as_str()));
         }
         if !self.headers.is_empty() {
             let headers: serde_json::Map<String, serde_json::Value> = self
@@ -477,11 +484,13 @@ mod tests {
             headers: vec![("X-Account".to_string(), "main".to_string())],
             contact_host: None,
             contact_user: None,
+            session_modification: Some(crate::SessionModification::Barred),
         };
         assert_eq!(
             args_of(&dial),
             json!({
                 "next_hop": "sip:edge.example.com",
+                "session_modification": "barred",
                 "from": "sip:+15550100000@trunk.example.com",
                 "from_display": "",
                 "p_asserted_identity": "sip:+15550100000@trunk.example.com",

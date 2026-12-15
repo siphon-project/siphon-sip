@@ -178,6 +178,7 @@ async fn a_route_verb_target_presents_its_contact_host() {
             contact_host: Some(TENANT_HOST.to_string()),
             contact_user: None,
             verify_server: None,
+            session_modification: None,
         }],
         &[],
         &dispatcher.state,

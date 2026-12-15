@@ -1265,6 +1265,17 @@ describe("originate args map to the names the server parses", () => {
     ).toEqual({ expires: 1800, min_se: 120, refresher: "b2bua" });
   });
 
+  it("sends a session timer turned off and a barred callee as the server reads them", () => {
+    const args = originateArgs(
+      "out-1",
+      "sip:1001@pbx.example",
+      { anchor: true },
+      { sessionTimer: "off", sessionModification: "barred" },
+    );
+    expect(args.session_timer).toEqual("off");
+    expect(args.session_modification).toEqual("barred");
+  });
+
   it("omits untouched options rather than sending undefined", () => {
     const args = originateArgs("out-1", "sip:1001@pbx.example", { anchor: true }, {});
     expect(Object.keys(args).sort()).toEqual(["channel", "media", "to"]);
@@ -1901,6 +1912,37 @@ describe("an anchored originate can offer early", () => {
       channel: "plain-1",
       to: "sip:1001@pbx.example",
       media: true,
+    });
+  });
+});
+
+describe("sessionModification bars re-INVITE and UPDATE toward a leg", () => {
+  it("a dial target sends session_modification on either form, and refuses another word", () => {
+    expect(
+      dialArgs([
+        { uri: "sip:+15550199@trunk.example", sessionModification: "barred" },
+        { aor: "sip:204@pbx.example", sessionModification: "allowed" },
+        { uri: "sip:1001@pbx.example" },
+      ]),
+    ).toEqual({
+      targets: [
+        { uri: "sip:+15550199@trunk.example", session_modification: "barred" },
+        { aor: "sip:204@pbx.example", session_modification: "allowed" },
+        "sip:1001@pbx.example",
+      ],
+    });
+    expect(() =>
+      dialArgs([{ uri: "sip:1001@pbx.example", sessionModification: "never" } as never]),
+    ).toThrow(/sessionModification/);
+  });
+
+  it("a route target sends session_modification", async () => {
+    const transport = new RecordingTransport({ channel: "ch1", state: "routing", targets: 1 });
+    const call = makeCall(transport);
+    await call.route([{ uri: "sip:+15550100@carrier.example", sessionModification: "barred" }]);
+    expect(transport.calls[0]?.args).toEqual({
+      targets: [{ uri: "sip:+15550100@carrier.example", session_modification: "barred" }],
+      strategy: "sequential",
     });
   });
 });

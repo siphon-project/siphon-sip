@@ -528,6 +528,8 @@ pub(super) fn parse_dial_target(
         profile: parse_profile("dial target", object.get("profile"))?,
         offer: parse_offer("dial target", object.get("offer"))?,
         verify_server: parse_verify_server(object)?,
+        session_modification: super::session_modification::parse_session_modification(object)
+            .map_err(|error| format!("target {error}"))?,
         ..Default::default()
     };
 
@@ -563,6 +565,7 @@ pub(super) fn parse_dial_target(
                     branch.profile.clone_from(&shaped.profile);
                     branch.offer = shaped.offer;
                     branch.verify_server = shaped.verify_server;
+                    branch.session_modification = shaped.session_modification;
                 }
                 Ok(branches)
             }
@@ -603,6 +606,7 @@ pub(super) fn parse_route_target(
             contact_host: None,
             contact_user: None,
             verify_server: None,
+            session_modification: None,
         });
     }
     let Some(object) = item.as_object() else {
@@ -641,6 +645,8 @@ pub(super) fn parse_route_target(
         contact_host,
         contact_user,
         verify_server: parse_verify_server(object)?,
+        session_modification: super::session_modification::parse_session_modification(object)
+            .map_err(|error| format!("target {error}"))?,
     })
 }
 

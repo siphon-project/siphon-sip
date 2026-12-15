@@ -108,7 +108,8 @@ impl PyB2buaControl {
     /// `session_timer={"expires": 1800, "min_se": 90, "refresher": "b2bua"}` runs
     /// an RFC 4028 session timer on the call over the `session_timer:` block,
     /// each key left out defaulting as in `call.session_timer()`. The INVITE asks
-    /// for it and the callee's 2xx says who refreshes.
+    /// for it and the callee's 2xx says who refreshes. `session_timer="off"`
+    /// runs none: no `Session-Expires` asked, so no refresh is ever sent.
     ///
     /// `route=["<sip:orig@scscf.example.com;lr>"]` pre-loads a route set (RFC 3261
     /// §8.1.2): the entries go out as the INVITE's Route headers, in order, and
@@ -161,12 +162,12 @@ impl PyB2buaControl {
         timeout: u32,
         body: Option<&Bound<'_, pyo3::types::PyAny>>,
         content_type: Option<&str>,
-        session_timer: Option<&Bound<'_, pyo3::types::PyDict>>,
+        session_timer: Option<&Bound<'_, pyo3::types::PyAny>>,
         route: Vec<String>,
     ) -> PyResult<String> {
         use pyo3::exceptions::PyValueError;
 
-        let session_timer = session_timer.map(session_timer_from_dict).transpose()?;
+        let session_timer = session_timer.map(session_timer_from).transpose()?;
         let route = super::route_entries::route_set_from(&route)?;
 
         // `sdp=` and `body=` are one slot with two spellings — `sdp=` is the
@@ -865,6 +866,28 @@ fn adopt_request(
         ))
 }
 
+/// `b2bua.originate(session_timer=...)`: `"off"` for no timer on the call,
+/// or a dict of `{expires, min_se, refresher}`.
+fn session_timer_from(
+    value: &Bound<'_, pyo3::types::PyAny>,
+) -> PyResult<crate::b2bua::session_timer::SessionTimerSetting> {
+    use crate::b2bua::session_timer::SessionTimerSetting;
+    use pyo3::exceptions::PyValueError;
+
+    if let Ok(name) = value.extract::<String>() {
+        if name == SessionTimerSetting::OFF {
+            return Ok(SessionTimerSetting::Off);
+        }
+        return Err(PyValueError::new_err(format!(
+            "b2bua.originate session_timer must be \"off\" or a dict, not {name:?}"
+        )));
+    }
+    let dict = value.cast::<pyo3::types::PyDict>().map_err(|_| {
+        PyValueError::new_err("b2bua.originate session_timer must be \"off\" or a dict")
+    })?;
+    session_timer_from_dict(dict).map(SessionTimerSetting::Run)
+}
+
 fn session_timer_from_dict(
     dict: &Bound<'_, pyo3::types::PyDict>,
 ) -> PyResult<crate::script::api::call::SessionTimerOverride> {
@@ -985,6 +1008,28 @@ mod tests {
                     refresher: SessionRefresher::Uas,
                 }
             );
+        });
+    }
+
+    #[test]
+    fn a_session_timer_of_off_runs_none_and_another_word_is_refused() {
+        use crate::b2bua::session_timer::SessionTimerSetting;
+        pyo3::Python::initialize();
+        Python::attach(|python| {
+            let off = pyo3::types::PyString::new(python, "off");
+            assert_eq!(
+                session_timer_from(off.as_any()).expect("off"),
+                SessionTimerSetting::Off
+            );
+            let word = pyo3::types::PyString::new(python, "never");
+            let error = session_timer_from(word.as_any()).expect_err("refused");
+            assert!(error.to_string().contains("\"off\""), "{error}");
+            let dict = PyDict::new(python);
+            dict.set_item("expires", 90).expect("a dict item");
+            assert!(matches!(
+                session_timer_from(dict.as_any()).expect("a timer"),
+                SessionTimerSetting::Run(_)
+            ));
         });
     }
 

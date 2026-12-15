@@ -30,13 +30,25 @@ pub fn session_timer_policy(state: &DispatcherState, call_id: &str) -> Option<Se
     session_timer_policy_for(state, per_call.as_ref())
 }
 
+/// Whether the script or the control plane turned the session timer of `call_id`
+/// off (`session_timer: "off"`): none asked, granted or relayed on any leg.
+fn session_timer_off(state: &DispatcherState, call_id: &str) -> bool {
+    state.call_actors.get_call(call_id).is_some_and(|call| {
+        call.session_timer_override
+            .as_ref()
+            .is_some_and(crate::b2bua::session_timer::SessionTimerSetting::is_off)
+    })
+}
+
 /// [`session_timer_policy`] for a call whose `call.session_timer()` is at hand.
 pub fn session_timer_policy_for(
     state: &DispatcherState,
-    per_call: Option<&crate::script::api::call::SessionTimerOverride>,
+    per_call: Option<&crate::b2bua::session_timer::SessionTimerSetting>,
 ) -> Option<SessionTimerPolicy> {
+    use crate::b2bua::session_timer::SessionTimerSetting;
     match per_call {
-        Some(per_call) => Some(SessionTimerPolicy {
+        Some(SessionTimerSetting::Off) => None,
+        Some(SessionTimerSetting::Run(per_call)) => Some(SessionTimerPolicy {
             session_expires: per_call.session_expires,
             min_se: per_call.min_se,
             preference: per_call.refresher,
@@ -59,7 +71,7 @@ pub fn session_timer_policy_for(
 /// running or the call is gone.
 pub(crate) fn b2bua_set_session_timer(
     internal_call_id: &str,
-    timer: crate::script::api::call::SessionTimerOverride,
+    timer: crate::b2bua::session_timer::SessionTimerSetting,
 ) {
     let Some(control) = B2BUA_CONTROL.get() else {
         return;
@@ -127,6 +139,14 @@ pub fn negotiate_uas_answer_session_timer(
             .call_actors
             .set_leg_peer_allows_update(call_id, true, allows_update(request));
     }
+    // A barred caller is granted no session timer, nor is any caller on a call
+    // whose timer is `"off"`, whatever it or the callee asked for (see
+    // `session_modification_bar`).
+    if leg_session_modification_barred(state, call_id, true) || session_timer_off(state, call_id) {
+        withdraw_session_timer(answer);
+        state.call_actors.set_leg_session_timer(call_id, true, None);
+        return;
+    }
     let Some(policy) = session_timer_policy(state, call_id) else {
         return;
     };
@@ -169,7 +189,7 @@ pub fn negotiate_uac_answer_session_timer(
     state
         .call_actors
         .set_leg_peer_allows_update(call_id, on_a_leg, allows_update(answer));
-    let Some(policy) = session_timer_policy(state, call_id) else {
+    let Some(policy) = session_timer_policy_on_leg(state, call_id, on_a_leg) else {
         return;
     };
     let requested = request
@@ -205,6 +225,9 @@ pub fn session_timer_headers_for_leg(
     let Some(leg) = state.call_actors.clone_leg(call_id, on_a_leg) else {
         return (Vec::new(), None);
     };
+    if bars_session_modification(state, &leg) {
+        return (Vec::new(), None);
+    }
     if let Some(timer) = &leg.dialog.session_timer {
         return (
             refresh_request_headers(&leg, on_a_leg, timer),
@@ -441,7 +464,7 @@ pub fn session_timer_on_response(
         .map(|in_flight| in_flight.session_expires);
 
     if (200..300).contains(&status_code) {
-        let policy = session_timer_policy(state, call_id);
+        let policy = session_timer_policy_on_leg(state, call_id, responder_on_a_leg);
         if current.is_none() && policy.is_none() {
             return;
         }
@@ -524,6 +547,12 @@ pub fn negotiate_relayed_session_timer(
     relayed_answer: &mut SipHeaders,
     state: &DispatcherState,
 ) {
+    if leg_session_modification_barred(state, call_id, originator_on_a_leg)
+        || session_timer_off(state, call_id)
+    {
+        withdraw_session_timer(relayed_answer);
+        return;
+    }
     let Some(policy) = session_timer_policy(state, call_id) else {
         return;
     };

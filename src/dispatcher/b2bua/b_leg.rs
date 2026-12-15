@@ -46,6 +46,25 @@ fn stamp_gateway_credentials(
     call.outbound_credentials = Some(credentials);
 }
 
+/// The credentials of the configured gateway an originate is aimed at, if any.
+///
+/// The originate twin of the stamp `b2bua_send_b_leg_invite` does for a dialled
+/// leg, and matched the same way: by configured hostname, then by resolved
+/// address.
+pub(super) fn originate_gateway_credentials(
+    routing_uri: &str,
+    destination: SocketAddr,
+) -> Option<Arc<crate::auth::StoredCredentials>> {
+    let manager = crate::script::api::gateway_manager()?;
+    let (group, credentials) = gateway_credentials_for(manager, routing_uri, destination)?;
+    debug!(
+        %group,
+        username = %credentials.username,
+        "originate: this gateway's configured credentials will answer its challenges"
+    );
+    Some(credentials)
+}
+
 /// The gateway group and credentials for the destination a leg is going to.
 ///
 /// Split out from [`stamp_gateway_credentials`] so the matching is testable
@@ -458,6 +477,7 @@ pub fn b2bua_dial_b_leg(
     // From-tag is always unique per B-leg regardless.
     let (
         per_call_override,
+        branch_session_modification,
         preserve_call_id,
         a_leg_call_id,
         a_leg_from_tag,
@@ -469,6 +489,7 @@ pub fn b2bua_dial_b_leg(
     ) = match state.call_actors.get_call(call_id) {
         Some(c) => (
             c.session_timer_override.clone(),
+            c.next_branch_session_modification,
             c.preserve_call_id,
             c.a_leg.dialog.call_id.clone(),
             c.a_leg.dialog.remote_tag.clone().unwrap_or_default(),
@@ -479,6 +500,7 @@ pub fn b2bua_dial_b_leg(
             c.script_shaped_headers.clone(),
         ),
         None => (
+            None,
             None,
             false,
             String::new(),
@@ -791,7 +813,20 @@ pub fn b2bua_dial_b_leg(
     // The refresher parameter is the configured preference as a UAC may state it
     // (RFC 4028 §7.1): `refresher=uac` where siphon would refresh, left out where
     // it would have the callee refresh.
-    if let Some(policy) = session_timer_policy_for(state, per_call_override.as_ref()) {
+    // A barred leg runs none, nor does a call whose timer is `"off"`, and what
+    // the caller's INVITE carried is taken off (see `session_modification_bar`).
+    let session_modification = branch_session_modification_for(
+        state,
+        branch_session_modification,
+        routing_uri,
+        destination,
+    );
+    let timer_off = per_call_override
+        .as_ref()
+        .is_some_and(crate::b2bua::session_timer::SessionTimerSetting::is_off);
+    if session_modification.is_barred() || timer_off {
+        withdraw_session_timer(&mut b_leg_invite.headers);
+    } else if let Some(policy) = session_timer_policy_for(state, per_call_override.as_ref()) {
         b_leg_invite
             .headers
             .set("Session-Expires", policy.uac_request_value());
@@ -862,6 +897,7 @@ pub fn b2bua_dial_b_leg(
         (flow.is_none() && !route_from_path && (!b_leg_route.is_empty() || next_hop.is_some()))
             .then_some((destination, outbound_transport));
     b_leg.dialog.local_contact = Some(b_contact_value);
+    b_leg.session_modification = Some(session_modification);
     // Store From/To URIs for mid-dialog requests (BYE, re-INVITE).
     // These must match the dialog-creating INVITE's From/To exactly.
     b_leg.dialog.local_from_uri = b_leg_invite.headers.from().cloned();

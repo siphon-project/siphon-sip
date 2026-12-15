@@ -20,7 +20,7 @@ use crate::dispatcher::*;
 #[derive(Default)]
 pub struct CallHandlerOutcome {
     pub action: CallAction,
-    pub timer_override: Option<crate::script::api::call::SessionTimerOverride>,
+    pub timer_override: Option<crate::b2bua::session_timer::SessionTimerSetting>,
     /// Outbound digest credentials for the B-leg 401/407 retry.
     pub credentials: Option<Arc<crate::auth::StoredCredentials>>,
     pub li_record: bool,

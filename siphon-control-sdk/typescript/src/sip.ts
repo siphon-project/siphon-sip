@@ -355,6 +355,13 @@ export interface TransferIdentity {
    * `bad_request`.
    */
   contactUser?: string;
+  /**
+   * Whether siphon may send this party a re-INVITE or UPDATE. `"barred"` is
+   * for a peer that fails the call on either: no session timer runs toward
+   * it and siphon answers the other party's re-offers itself. Left out, the
+   * gateway group the leg routes to decides.
+   */
+  sessionModification?: SessionModification;
 }
 
 function insertTransferIdentity(
@@ -372,6 +379,8 @@ function insertTransferIdentity(
   if (identity?.headers !== undefined) args.headers = identity.headers;
   if (identity?.contactHost !== undefined) args.contact_host = identity.contactHost;
   if (identity?.contactUser !== undefined) args.contact_user = identity.contactUser;
+  const sessionModification = sessionModificationToWire(identity?.sessionModification);
+  if (sessionModification !== undefined) args.session_modification = sessionModification;
 }
 
 /**
@@ -467,6 +476,13 @@ export interface RouteTargetObject {
    */
   contactUser?: string;
   /**
+   * Whether siphon may send this party a re-INVITE or UPDATE. `"barred"` is
+   * for a peer that fails the call on either: no session timer runs toward
+   * it and siphon answers the other party's re-offers itself. Left out, the
+   * gateway group the leg routes to decides.
+   */
+  sessionModification?: SessionModification;
+  /**
    * Verify (`true`) or not (`false`) the server certificate when this attempt
    * opens a new outbound TLS connection. See {@link DialTarget}'s
    * `verifyServer`.
@@ -542,7 +558,9 @@ function routeTargetToWire(target: RouteTarget): unknown {
   const contactHost = contactHostToWire(target.contactHost);
   const contactUser = contactUserToWire(target.contactUser);
   const verifyServer = verifyServerToWire(target.verifyServer);
+  const sessionModification = sessionModificationToWire(target.sessionModification);
   const object: Record<string, unknown> = { uri: target.uri };
+  if (sessionModification !== undefined) object.session_modification = sessionModification;
   if (target.nextHop !== undefined) {
     object.next_hop = target.nextHop;
   }
@@ -625,6 +643,17 @@ export type OriginateMedia =
  */
 export type SessionRefresher = "uac" | "uas" | "b2bua";
 
+/** Whether siphon may send a leg's party a re-INVITE or UPDATE. */
+export type SessionModification = "allowed" | "barred";
+
+function sessionModificationToWire(setting: unknown): SessionModification | undefined {
+  if (setting === undefined || setting === null) return undefined;
+  if (setting !== "allowed" && setting !== "barred") {
+    throw new TypeError('"sessionModification" is "allowed" or "barred"');
+  }
+  return setting;
+}
+
 /**
  * The RFC 4028 session timer siphon runs on an originated call, over its
  * `session_timer:` block. A field left out takes the server's default, as in the
@@ -663,9 +692,16 @@ export interface OriginateOptions {
   vars?: Record<string, string>;
   /**
    * The RFC 4028 session timer to run on the call; left out, the one the server
-   * has configured runs, if any.
+   * has configured runs, if any, and `"off"` runs none.
    */
-  sessionTimer?: SessionTimer;
+  sessionTimer?: SessionTimer | "off";
+  /**
+   * Whether siphon may send this party a re-INVITE or UPDATE. `"barred"` is
+   * for a peer that fails the call on either: no session timer runs toward
+   * it and siphon answers the other party's re-offers itself. Left out, the
+   * gateway group the leg routes to decides.
+   */
+  sessionModification?: SessionModification;
   /**
    * Host siphon presents in its own `Contact` on the call (on every leg of an
    * {@link SipClient.originateAor}), in place of the address it advertises,
@@ -796,7 +832,11 @@ function originateCommonArgs(
   if (options.vars !== undefined) args.vars = options.vars;
   if (options.contactHost !== undefined) args.contact_host = options.contactHost;
   if (options.contactUser !== undefined) args.contact_user = options.contactUser;
-  if (options.sessionTimer !== undefined) {
+  const sessionModification = sessionModificationToWire(options.sessionModification);
+  if (sessionModification !== undefined) args.session_modification = sessionModification;
+  if (options.sessionTimer === "off") {
+    args.session_timer = "off";
+  } else if (options.sessionTimer !== undefined) {
     const timer: Record<string, unknown> = {};
     const { expires, minSe, refresher } = options.sessionTimer;
     if (expires !== undefined) timer.expires = expires;
@@ -864,6 +904,12 @@ export type DialTarget =
        */
       contactUser?: string;
       /**
+       * Whether siphon may send this party a re-INVITE or UPDATE: `"barred"`
+       * for a peer that fails the call on either. Left out, the gateway group
+       * the branch routes to decides.
+       */
+      sessionModification?: SessionModification;
+      /**
        * Whether a sequential dial still moves on from this target once it has
        * rung (sent the far end's 101-199). Sent only when given; the server's
        * default is `true`, a hunt through phones moving on when one rings out
@@ -915,6 +961,12 @@ export type DialTarget =
       contactHost?: string;
       /** User part of siphon's own `Contact` on every branch the AoR expands to (see the URI form). */
       contactUser?: string;
+      /**
+       * Whether siphon may send this party a re-INVITE or UPDATE: `"barred"`
+       * for a peer that fails the call on either. Left out, the gateway group
+       * the branch routes to decides.
+       */
+      sessionModification?: SessionModification;
       /** `rerouteAfterProgress` for every branch the AoR expands to (see the URI form). */
       rerouteAfterProgress?: boolean;
       /** Media profile for every branch the AoR expands to (see the URI form). */
@@ -1175,6 +1227,9 @@ function dialTargetToWire(target: DialTarget): unknown {
     throw new TypeError('a dial target\'s "offer" is "early" or "delayed"');
   }
   const verifyServer = verifyServerToWire((target as { verifyServer?: unknown }).verifyServer);
+  const sessionModification = sessionModificationToWire(
+    (target as { sessionModification?: unknown }).sessionModification,
+  );
   if (to !== undefined && typeof to !== "string") {
     throw new TypeError('a dial target\'s "to" is a SIP URI string');
   }
@@ -1208,6 +1263,7 @@ function dialTargetToWire(target: DialTarget): unknown {
     if (profile !== undefined) object.profile = profile;
     if (offer !== undefined) object.offer = offer;
     if (verifyServer !== undefined) object.verify_server = verifyServer;
+    if (sessionModification !== undefined) object.session_modification = sessionModification;
     return object;
   }
   if (typeof uri !== "string") {
@@ -1224,11 +1280,13 @@ function dialTargetToWire(target: DialTarget): unknown {
     rerouteAfterProgress === undefined &&
     profile === undefined &&
     offer === undefined &&
-    verifyServer === undefined
+    verifyServer === undefined &&
+    sessionModification === undefined
   ) {
     return uri;
   }
   const object: Record<string, unknown> = { uri };
+  if (sessionModification !== undefined) object.session_modification = sessionModification;
   if (nextHop !== undefined) object.next_hop = nextHop;
   if (headers !== undefined) object.headers = headers;
   if (to !== undefined) object.to = to;

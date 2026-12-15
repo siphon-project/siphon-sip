@@ -1258,6 +1258,7 @@ fn place_leg(
             .filter(|_| target.offer == Some(DialOffer::Early)),
         verify_server: target.verify_server,
         media_flags: legs.media_flags.clone(),
+        session_modification: target.session_modification,
     };
     let prepared = match prepare_originate_routed(state, params, &route) {
         Ok(prepared) => prepared,

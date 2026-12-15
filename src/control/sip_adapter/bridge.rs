@@ -242,6 +242,14 @@ pub(super) fn bridge_error(error: crate::b2bua::bridge::BridgeError) -> ControlR
         | BridgeError::NoMediaDescription { .. } => {
             ControlResult::error(ControlErrorCode::InvalidState, message)
         }
+        BridgeError::SessionModificationBarred { .. } => ControlResult::error_with_details(
+            ControlErrorCode::InvalidState,
+            message,
+            serde_json::json!({
+                "verb": "bridge",
+                "reason": crate::b2bua::session_modification::SESSION_MODIFICATION_BARRED,
+            }),
+        ),
         // The configured media backend cannot express this bridge.
         BridgeError::Unsupported(_) => {
             ControlResult::error(ControlErrorCode::UnsupportedVerb, message)

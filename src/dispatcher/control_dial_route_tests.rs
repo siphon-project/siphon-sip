@@ -165,6 +165,7 @@ async fn a_route_verb_target_with_a_route_set_is_sent_through_it() {
             contact_host: None,
             contact_user: None,
             verify_server: None,
+            session_modification: None,
         }],
         &[],
         &dispatcher.state,

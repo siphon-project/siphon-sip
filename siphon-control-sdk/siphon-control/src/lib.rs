@@ -423,7 +423,10 @@ impl ControlClient {
     /// `timeout`, `on_lost` and `vars` shape the call as on the server.
     /// `session_timer={"expires": 1800, "min_se": 90, "refresher": "b2bua"}` runs an
     /// RFC 4028 session timer on it, each key left out taking the server's
-    /// default; left out entirely, the configured timer runs.
+    /// default; left out entirely, the configured timer runs, and
+    /// `session_timer="off"` runs none. `session_modification="barred"` never
+    /// sends the callee a re-INVITE or UPDATE, for a peer that fails the call
+    /// on either (`"allowed"` permits them; left out, its gateway group decides).
     /// `contact_host="tenant-a.example.com"` presents that host in siphon's own
     /// Contact on the call (on every leg with `aor=`) in place of the address
     /// siphon advertises, for a peer that identifies the tenant or account by
@@ -483,6 +486,7 @@ impl ControlClient {
         contact_user=None,
         media_flags=None,
         offer=None,
+        session_modification=None,
     ))]
     fn originate<'py>(
         &self,
@@ -513,6 +517,7 @@ impl ControlClient {
         contact_user: Option<String>,
         media_flags: Option<Bound<'py, PyAny>>,
         offer: Option<String>,
+        session_modification: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let destination = match (to, aor) {
             (Some(to), None) if strategy.is_none() && total_timeout.is_none() => {
@@ -565,6 +570,7 @@ impl ControlClient {
                 .transpose()?,
             contact_host,
             contact_user,
+            session_modification: crate::args::session_modification_named(session_modification)?,
         };
         let inner = Arc::clone(&self.inner);
         pyo3_async_runtimes::tokio::future_into_py(py, async move {

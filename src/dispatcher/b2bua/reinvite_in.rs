@@ -244,6 +244,26 @@ pub fn handle_b2bua_reinvite(
         return;
     }
 
+    // The other party's session may not be modified: siphon answers the offer
+    // itself and it goes no further (see `session_modification_bar`).
+    if leg_session_modification_barred(state, &call_id, !from_a_leg) {
+        let offerer = Offerer {
+            from_a_leg,
+            b_leg_branch: winner_b_leg.as_ref().map(|leg| leg.branch.as_str()),
+        };
+        answer_offer_toward_barred_leg(
+            &inbound,
+            &message,
+            &call_id,
+            offerer,
+            false,
+            in_force,
+            "re-INVITE",
+            state,
+        );
+        return;
+    }
+
     // Glare prevention (RFC 3261 §14.1):
     //  (a) Don't forward a re-INVITE if the target hasn't ACKed the initial
     //      INVITE yet — the offer/answer from the initial transaction is

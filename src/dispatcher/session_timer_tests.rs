@@ -1135,11 +1135,13 @@ async fn a_per_call_session_timer_runs_without_a_configured_one() {
     let dispatcher = timer_dispatcher(None);
     let call_id = ringing_call_from(&dispatcher, &[("Supported", "timer")]);
     if let Some(mut call) = dispatcher.state.call_actors.get_call_mut(&call_id) {
-        call.session_timer_override = Some(crate::script::api::call::SessionTimerOverride {
-            session_expires: 1800,
-            min_se: 90,
-            refresher: crate::config::SessionRefresher::B2bua,
-        });
+        call.session_timer_override = Some(crate::b2bua::session_timer::SessionTimerSetting::Run(
+            crate::script::api::call::SessionTimerOverride {
+                session_expires: 1800,
+                min_se: 90,
+                refresher: crate::config::SessionRefresher::B2bua,
+            },
+        ));
     }
 
     let answer = callee_answers(

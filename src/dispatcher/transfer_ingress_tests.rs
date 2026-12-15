@@ -159,7 +159,11 @@ fn sent_on(engine: &NativeTestEngine, name: &str, engine_call_id: &str) -> Nativ
 
 /// The phone at `address` answers `invite` 200, tagged `to_tag`, with an SDP
 /// that names [`SIGNALLED`].
-fn answer_naming_another_address(invite: &SipMessage, address: &str, to_tag: &str) -> SipMessage {
+pub(super) fn answer_naming_another_address(
+    invite: &SipMessage,
+    address: &str,
+    to_tag: &str,
+) -> SipMessage {
     let body = sdp_naming(SIGNALLED);
     let mut raw = String::from("SIP/2.0 200 OK\r\n");
     for via in invite.headers.get_all("Via").cloned().unwrap_or_default() {

@@ -118,6 +118,21 @@ pub(super) fn parse_transfer_dial(
     };
     let contact_host = contact_part(super::routing::parse_contact_host)?;
     let contact_user = contact_part(super::routing::parse_contact_user)?;
+    // Whether the new party may be sent a re-INVITE or UPDATE, on the verb or
+    // its target as the Contact parts are.
+    let session_modification = {
+        let on_target = match args.get("target").and_then(|target| target.as_object()) {
+            Some(target) => super::session_modification::parse_session_modification(target)
+                .map_err(|error| bad(format!("{verb} args.target {error}")))?,
+            None => None,
+        };
+        let on_verb = match args.as_object() {
+            Some(object) => super::session_modification::parse_session_modification(object)
+                .map_err(|error| bad(format!("{verb} args.{error}")))?,
+            None => None,
+        };
+        on_target.or(on_verb)
+    };
     let shaping = crate::dispatcher::DialShaping {
         profile: None,
         from: super::string_arg(args, "from"),
@@ -153,6 +168,7 @@ pub(super) fn parse_transfer_dial(
             headers,
             contact_host: contact_host.clone(),
             contact_user: contact_user.clone(),
+            session_modification,
             ..Default::default()
         },
     };
@@ -205,6 +221,7 @@ pub(super) fn parse_transfer_dial(
             // `{aor}` does.
             dial.contact_host = contact_host;
             dial.contact_user = contact_user;
+            dial.session_modification = session_modification;
             Ok(TransferDial {
                 target: Some(target),
                 dial,

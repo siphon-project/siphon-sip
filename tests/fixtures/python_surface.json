@@ -386,7 +386,7 @@
       "session_timer": {
         "doc": "Run an RFC 4028 session timer on this call, over the `session_timer:` block.",
         "kind": "method_descriptor",
-        "sig": "($self, expires=1800, min_se=90, refresher=\"b2bua\")"
+        "sig": "($self, expires=None, min_se=90, refresher=\"b2bua\")"
       },
       "set_body": {
         "doc": "Replace the body of the captured A-leg INVITE.",

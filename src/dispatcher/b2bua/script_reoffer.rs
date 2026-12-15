@@ -40,6 +40,9 @@ pub enum ReofferRefusal {
     NoSession,
     /// The script's `multipart/*` body could not take the SDP part.
     BadBody(String),
+    /// The party's leg bars session modification: it fails the call on any
+    /// re-INVITE or UPDATE (see `session_modification_bar`).
+    SessionModificationBarred,
 }
 
 impl std::fmt::Display for ReofferRefusal {
@@ -55,6 +58,11 @@ impl std::fmt::Display for ReofferRefusal {
                 "invalid_state: no offer given and no session in force toward the party"
             ),
             Self::BadBody(why) => write!(formatter, "bad_request: {why}"),
+            Self::SessionModificationBarred => write!(
+                formatter,
+                "{}: the party's leg bars re-INVITE and UPDATE",
+                crate::b2bua::session_modification::SESSION_MODIFICATION_BARRED
+            ),
         }
     }
 }
@@ -253,6 +261,9 @@ pub fn reoffer_leg_with(
         })?;
     if !leg.initial_acked {
         return Err(ReofferRefusal::NotEstablished);
+    }
+    if bars_session_modification(state, &leg) {
+        return Err(ReofferRefusal::SessionModificationBarred);
     }
     let script_sdp = sdp.filter(|sdp| !sdp.is_empty());
     let session_in_force = script_sdp.is_none();

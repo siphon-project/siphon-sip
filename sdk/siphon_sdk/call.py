@@ -1748,8 +1748,8 @@ class Call:
             extras={"replaces": replaces},
         ))
 
-    def session_timer(self, expires: int = 1800, min_se: int = 90,
-                      refresher: str = "b2bua") -> None:
+    def session_timer(self, expires: Union[int, str, None] = None,
+                      min_se: int = 90, refresher: str = "b2bua") -> None:
         """Run an RFC 4028 session timer on this call, overriding ``session_timer:``.
 
         siphon negotiates a session timer on each dialog of the call: the
@@ -1768,8 +1768,16 @@ class Call:
         interval gets no timer when ``refresher`` is ``"uac"``: it cannot
         refresh, and siphon was not asked to.
 
+        ``call.session_timer("off")`` runs no session timer at all, whatever
+        the ``session_timer:`` block says: no ``Session-Expires`` is asked of
+        the callee, granted to the caller or relayed, so no refresh is ever
+        sent. For a peer that fails the call on a re-INVITE or UPDATE; a leg
+        that bars session modification (``session_modification: barred``)
+        runs none on its own dialog anyway.
+
         Args:
-            expires: Session interval in seconds (default 1800).
+            expires: Session interval in seconds (default 1800), or ``"off"``
+                for no session timer.
             min_se: Smallest session interval accepted, in seconds (default 90).
             refresher: Who siphon would have refresh each dialog, where the
                 negotiation leaves it the choice: ``"uac"`` (the UAC of each
@@ -1781,7 +1789,7 @@ class Call:
 
         Raises:
             ValueError: ``refresher`` is not one of ``"uac"``, ``"uas"`` or
-                ``"b2bua"``.
+                ``"b2bua"``, or ``expires`` is a word other than ``"off"``.
 
         Example::
 
@@ -1796,14 +1804,22 @@ class Call:
                 call.session_timer(1800, min_se=90, refresher="uac")
                 call.answer(200, "OK", body=sdp, content_type="application/sdp")
         """
+        if isinstance(expires, str):
+            if expires != "off":
+                raise ValueError(
+                    f'session_timer expires must be seconds or "off", not {expires!r}'
+                )
+            self._actions.append(Action(kind="session_timer",
+                                        extras={"expires": "off"}))
+            return
         if refresher.lower() not in ("uac", "uas", "b2bua"):
             raise ValueError(
                 f'refresher must be "uac", "uas" or "b2bua", not {refresher!r}'
             )
         self._actions.append(Action(
             kind="session_timer",
-            extras={"expires": expires, "min_se": min_se,
-                    "refresher": refresher.lower()},
+            extras={"expires": 1800 if expires is None else expires,
+                    "min_se": min_se, "refresher": refresher.lower()},
         ))
 
     def keep_call_id(self) -> None:

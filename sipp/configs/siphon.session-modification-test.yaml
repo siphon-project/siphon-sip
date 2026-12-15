@@ -1,0 +1,41 @@
+# siphon config for the barred-session-modification SIPp test
+# (scripts/b2bua_session_modification_test.sh). The callee, on 127.0.0.2, is a
+# peer that fails the call on any re-INVITE or UPDATE: its gateway group bars
+# session modification. A 90 s session timer is configured, so an unbarred
+# callee would be refreshed 45 s in.
+
+listen:
+  udp:
+    - "127.0.0.1:5060"
+
+domain:
+  local:
+    - "127.0.0.1"
+
+advertised_address: "127.0.0.1"
+
+script:
+  path: "scripts/b2bua_session_modification.py"
+
+session_timer:
+  enabled: true
+  session_expires: 90
+  min_se: 90
+  refresher: b2bua
+
+gateway:
+  groups:
+    - name: "barred-peer"
+      algorithm: weighted
+      session_modification: barred
+      probe:
+        enabled: false
+      source_networks:
+        - "127.0.0.2/32"
+      destinations:
+        - uri: "sip:127.0.0.2:5074"
+          address: "127.0.0.2:5074"
+          weight: 1
+
+log:
+  level: info

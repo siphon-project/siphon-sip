@@ -14,6 +14,7 @@ mod call_adopt;
 mod call_contact;
 mod call_failure_response;
 mod call_media;
+mod call_session_timer;
 mod call_take_over;
 pub mod cdr;
 pub(crate) mod conference_roster;

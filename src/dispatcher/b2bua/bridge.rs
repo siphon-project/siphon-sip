@@ -51,6 +51,9 @@ pub struct BridgeLegSnapshot {
     pub already_bridged: bool,
     /// A colleague is being moved onto or off the call (`adopt_peer`).
     pub adopting: bool,
+    /// The leg bars re-INVITE and UPDATE (see `session_modification_bar`),
+    /// which is how a bridge re-anchors it.
+    pub session_modification_barred: bool,
     /// Whether siphon placed this call (it then never sees an inbound ACK).
     pub originated: bool,
     /// Whether the initial INVITE's ACK has arrived (RFC 3261 §14.1).
@@ -95,6 +98,7 @@ pub fn bridge_leg_snapshot(
     let call_state = call.state.clone();
     let already_bridged = call.bridge.is_some();
     let adopting = call.peer_adoption.is_some();
+    let session_modification_barred = bars_session_modification(state, &call.a_leg);
     let originated = call.originated;
     let initial_acked = call.a_leg.initial_acked;
     let last_sdp = call.a_leg.last_sdp.clone().unwrap_or_default();
@@ -148,6 +152,7 @@ pub fn bridge_leg_snapshot(
         call_state,
         already_bridged,
         adopting,
+        session_modification_barred,
         originated,
         initial_acked,
         last_sdp,
@@ -200,6 +205,11 @@ pub fn bridge_leg_validate(
     }
     if leg.already_bridged {
         return Err(BridgeError::AlreadyBridged {
+            id: leg.sip_call_id.clone(),
+        });
+    }
+    if leg.session_modification_barred {
+        return Err(BridgeError::SessionModificationBarred {
             id: leg.sip_call_id.clone(),
         });
     }

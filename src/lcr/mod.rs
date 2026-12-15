@@ -382,6 +382,11 @@ pub struct Route {
     /// gateway takes the gateway destination's own `verify_server`.
     #[serde(skip)]
     pub verify_server: Option<bool>,
+    /// Whether siphon may modify the session on this attempt's leg, when a
+    /// controller `route` or sequential `dial` target named it
+    /// (`session_modification`). Not part of the LCR API.
+    #[serde(skip)]
+    pub session_modification: Option<crate::b2bua::session_modification::SessionModification>,
 }
 
 impl Route {

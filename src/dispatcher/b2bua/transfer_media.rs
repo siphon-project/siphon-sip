@@ -296,6 +296,22 @@ pub fn b2bua_transfer_rtpengine_answer(
     }
 }
 
+/// rtpengine `delete` for the OLD anchor of a siphon-terminated transfer: tears
+/// down the survivor↔referrer media once the survivor has been re-anchored to
+/// the target. A `call-not-found` is benign (the call may already be gone).
+pub fn b2bua_transfer_rtpengine_delete(state: &DispatcherState, cid_old: &str, from_tag: &str) {
+    let Some(backend) = state.rtpengine_set.as_ref() else {
+        return;
+    };
+    match crate::script::blocking::block_on_released(backend.delete(cid_old, from_tag)) {
+        Ok(()) => {}
+        Err(error) if error.is_call_not_found() => {}
+        Err(error) => {
+            warn!(rtpengine_call_id = %cid_old, "REFER terminate: rtpengine delete of old anchor failed: {error}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

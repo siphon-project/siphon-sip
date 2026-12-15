@@ -512,28 +512,30 @@ pub fn b2bua_advance_route_with_numbers(
             crate::sip::privacy::present_calling_identity(&mut own, from.clone());
             own
         });
-        let sent = b2bua_send_b_leg_invite(
-            call_id,
-            &target,
-            next_hop.as_deref(),
-            None,
-            &route.route,
-            send_socket.as_ref(),
-            None,
-            presented.as_ref().unwrap_or(original_request),
-            carrier_number_policy.as_deref(),
-            retarget.as_deref(),
-            route.caller_id.as_deref(),
-            caller_id_presentation,
-            route.from_host.as_deref(),
-            route.presented_to.as_deref(),
-            route.contact_host.as_deref(),
-            route.contact_user.as_deref(),
-            route.verify_server,
-            &extra_headers,
-            !route.route.is_empty() && !route.named_route,
-            state,
-        );
+        let sent = dial_branch_with(call_id, route.session_modification, state, || {
+            b2bua_send_b_leg_invite(
+                call_id,
+                &target,
+                next_hop.as_deref(),
+                None,
+                &route.route,
+                send_socket.as_ref(),
+                None,
+                presented.as_ref().unwrap_or(original_request),
+                carrier_number_policy.as_deref(),
+                retarget.as_deref(),
+                route.caller_id.as_deref(),
+                caller_id_presentation,
+                route.from_host.as_deref(),
+                route.presented_to.as_deref(),
+                route.contact_host.as_deref(),
+                route.contact_user.as_deref(),
+                route.verify_server,
+                &extra_headers,
+                !route.route.is_empty() && !route.named_route,
+                state,
+            )
+        });
         if !sent {
             // The INVITE never left the box (unresolvable destination, dead
             // egress). Arming the answer deadline here would sit on the caller

@@ -1246,30 +1246,32 @@ fn dial_parallel(
             .as_deref()
             .map(calling_number_of)
             .filter(|number| !number.is_empty());
-        if b2bua_send_b_leg_invite(
-            call_id,
-            &target.uri,
-            target.next_hop.as_deref(),
-            target.flow.as_ref(),
-            &target.route,
-            None,
-            None,
-            branch_template.as_ref().unwrap_or(template),
-            None,
-            None,
-            caller_id.as_deref(),
-            branch.privacy,
-            branch_from
-                .as_ref()
-                .and_then(|shaped| shaped.host.as_deref()),
-            branch_to.as_deref(),
-            target.contact_host.as_deref(),
-            target.contact_user.as_deref(),
-            target.verify_server,
-            &headers,
-            target.aor.is_some(), // an AoR's route set is its binding's Path
-            state,
-        ) {
+        if dial_branch_with(call_id, target.session_modification, state, || {
+            b2bua_send_b_leg_invite(
+                call_id,
+                &target.uri,
+                target.next_hop.as_deref(),
+                target.flow.as_ref(),
+                &target.route,
+                None,
+                None,
+                branch_template.as_ref().unwrap_or(template),
+                None,
+                None,
+                caller_id.as_deref(),
+                branch.privacy,
+                branch_from
+                    .as_ref()
+                    .and_then(|shaped| shaped.host.as_deref()),
+                branch_to.as_deref(),
+                target.contact_host.as_deref(),
+                target.contact_user.as_deref(),
+                target.verify_server,
+                &headers,
+                target.aor.is_some(), // an AoR's route set is its binding's Path
+                state,
+            )
+        }) {
             sent += 1;
         }
     }
@@ -1348,6 +1350,7 @@ fn sequential_dial_routes(
                 // The media profile its attempt is offered (see `dial_media`).
                 media_profile: target.profile,
                 verify_server: target.verify_server,
+                session_modification: target.session_modification,
                 ..Default::default()
             }
         })
@@ -1513,6 +1516,7 @@ mod tests {
             contact_host: None,
             contact_user: None,
             verify_server: None,
+            session_modification: None,
         }
     }
 

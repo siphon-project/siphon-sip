@@ -30,3 +30,15 @@ class TestCallSessionTimer:
         with pytest.raises(ValueError, match="refresher"):
             call.session_timer(1800, refresher="sometimes")
         assert call._actions == []
+
+    def test_off_runs_no_timer(self):
+        call = Call()
+        call.session_timer("off")
+        assert call._actions[0].kind == "session_timer"
+        assert call._actions[0].extras == {"expires": "off"}
+
+    def test_another_word_is_refused(self):
+        call = Call()
+        with pytest.raises(ValueError, match='"off"'):
+            call.session_timer("never")
+        assert call._actions == []

@@ -3564,6 +3564,26 @@ jobs:
       - name: A hold the script answers, a resume it relays
         run: scripts/b2bua_reoffer_test.sh
 
+  sipp-b2bua-session-modification:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - uses: ./.github/actions/bundle-python
+
+      - name: Install SIPp
+        run: sudo apt-get update && sudo apt-get install -y sip-tester
+
+      - name: Build siphon
+        run: cargo build --bin siphon
+
+      - name: No re-INVITE or UPDATE reaches a barred callee
+        run: scripts/b2bua_session_modification_test.sh
+
   # ── Fuzz testing (nightly) ─────────────────────────────────────────────
   fuzz:
     runs-on: ubuntu-24.04
