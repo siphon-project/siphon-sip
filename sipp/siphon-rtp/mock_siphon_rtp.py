@@ -104,10 +104,6 @@ def local_offer_sdp(port: int) -> str:
     )
 
 
-# What `node_info` lists. siphon asks before a verb an older engine lacks.
-FEATURES = ["offer_local"]
-
-
 # call-id -> {"port": int, "codec": str}. Guarded by `CALLS_LOCK` because the
 # server is threaded (one thread per control connection).
 CALLS: dict = {}
@@ -154,7 +150,7 @@ def primary_codec(sdp: str) -> str:
 # that needs a capability an older engine lacks, so listing one here is what
 # lets that verb through; a verb whose feature is missing is refused by siphon
 # before the wire, the way it is against an older engine.
-FEATURES = ["relay", "record_live_sources"]
+FEATURES = ["relay", "record_live_sources", "offer_local"]
 
 
 def node_info() -> dict:
@@ -203,19 +199,6 @@ def handle_command(command: dict, connection) -> dict:
         global CONTROLLER_ID
         CONTROLLER_ID = command.get("controller_id")
         return {"result": "ok"}
-    if verb == "node_info":
-        return {
-            "result": "node_info",
-            "node": {
-                "node_id": "mock",
-                "version": "0.30.0",
-                "media_addresses": [MOCK_MEDIA_IP],
-                "codecs": ["PCMU"],
-                "features": FEATURES,
-                "max_sessions": 0,
-                "draining": False,
-            },
-        }
     if verb == "offer_local":
         # The engine's own offer for an INVITE siphon sends with SDP and no
         # party to offer from. The call stays pending until `answer` completes
