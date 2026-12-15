@@ -145,6 +145,19 @@ fn relay_refresh_offer(
     }
 
     let other_on_a_leg = !refreshed_on_a_leg;
+    // A party that bars session modification is never sent the offer: siphon
+    // answers it here and the refresh completes without that party.
+    if leg_session_modification_barred(state, call_id, other_on_a_leg) {
+        match answer_refresh_offer_here(call_id, refreshed_on_a_leg, &offer, response_source, state)
+        {
+            Some(answer) => ack_refresh_with_answer(call_id, refresh_branch, answer, state),
+            None => {
+                warn!(call_id = %call_id, "B2BUA: the offer a refresh drew cannot be answered beside a party that bars session modification; ending the call");
+                end_call(call_id, state);
+            }
+        }
+        return;
+    }
     let Some(relayed_offer) =
         offer_toward_other_party(call_id, refreshed_on_a_leg, offer, response_source, state)
     else {
@@ -271,13 +284,34 @@ pub fn complete_refresh_offer_relay(
     };
     let answer = sdp_in_body(message_content_type(message), &message.body)
         .filter(|_| (200..300).contains(&status_code));
-    let Some(mut answer) = answer else {
+    let Some(answer) = answer else {
         warn!(
             call_id = %call_id,
             status = status_code,
             "B2BUA: the other party did not answer the offer a refresh drew; ending the call"
         );
         end_call(call_id, state);
+        return;
+    };
+    ack_refresh_with_answer(call_id, &relay.refresh_branch, answer, state);
+}
+
+/// Put `answer` in the ACK held for the refresh on `refresh_branch`, with siphon's
+/// identity toward the refreshed dialog, and send it. The refresh is then done,
+/// and the refreshed dialog's session timer is set from the 2xx that drew the
+/// offer (RFC 4028 §7.2).
+fn ack_refresh_with_answer(
+    call_id: &str,
+    refresh_branch: &str,
+    mut answer: Vec<u8>,
+    state: &DispatcherState,
+) {
+    let Some(relay) = state.call_actors.get_call(call_id).and_then(|call| {
+        call.refresh_offer_relays
+            .iter()
+            .find(|relay| !relay.sent && relay.refresh_branch == refresh_branch)
+            .cloned()
+    }) else {
         return;
     };
     let Some(refreshed) = state
@@ -328,6 +362,67 @@ pub fn complete_refresh_offer_relay(
         None,
         state,
     );
+}
+
+/// siphon's own answer to `offer`, the refreshed party's, when the other party
+/// bars session modification and cannot be asked for one.
+///
+/// The offer goes to the media engine in place, under the refreshed party's tag,
+/// so the barred party keeps the ports it was signalled. The answer is the
+/// session in force toward the refreshed party (the engine's description of it
+/// where the call is anchored, else the barred party's own description) answering
+/// the offer: a stream the session never had is rejected (RFC 3264 §6). `None`
+/// when there is no such session or the engine refuses the offer.
+fn answer_refresh_offer_here(
+    call_id: &str,
+    refreshed_on_a_leg: bool,
+    offer: &[u8],
+    response_source: SocketAddr,
+    state: &DispatcherState,
+) -> Option<Vec<u8>> {
+    let (a_leg_call_id, refreshed, other) = {
+        let call = state.call_actors.get_call(call_id)?;
+        let winner = call
+            .winner
+            .and_then(|index| call.b_legs.get(index))?
+            .clone();
+        let (refreshed, other) = if refreshed_on_a_leg {
+            (call.a_leg.clone(), winner)
+        } else {
+            (winner, call.a_leg.clone())
+        };
+        (call.a_leg.dialog.call_id.clone(), refreshed, other)
+    };
+    let in_force = match super::reinvite_in::reoffer_in_place_through_media_engine(
+        state,
+        &a_leg_call_id,
+        refreshed_on_a_leg,
+        response_source.ip(),
+        &refreshed.dialog.call_id,
+        offer,
+    ) {
+        ReofferOutcome::Rewritten(_) => refreshed.dialog.last_sent_sdp,
+        ReofferOutcome::NotAnchored => refreshed.dialog.last_sent_sdp.or(other.last_sdp),
+        ReofferOutcome::NoOfferTag => return None,
+        ReofferOutcome::Failed(error) => {
+            warn!(call_id = %call_id, %error, "B2BUA: the media engine cannot take a refresh's offer in place");
+            return None;
+        }
+    }?;
+    let parse = |sdp: &[u8]| crate::media::sdp::SdpBody::parse(&String::from_utf8_lossy(sdp));
+    // siphon answers for a media path that runs both ways: the direction is the
+    // offer's to restrict (RFC 3264 §6.1).
+    let description = crate::b2bua::bridge::set_media_direction(
+        &in_force,
+        crate::b2bua::bridge::MediaDirection::SendRecv,
+    );
+    let answer = crate::media::answer::answer_from(&parse(offer), &parse(&description))
+        .map_err(|why| warn!(call_id = %call_id, why, "B2BUA: the session in force does not answer a refresh's offer"))
+        .ok()?;
+    state
+        .call_actors
+        .set_leg_last_sdp(call_id, refreshed_on_a_leg, offer);
+    Some(answer.to_string().into_bytes())
 }
 
 /// The ACK still held for a refresh 2xx on `dialog_leg`'s dialog, completed with

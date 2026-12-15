@@ -173,6 +173,35 @@ fn answer_direction(
     }
 }
 
+/// Whether `answer` can stand as the answer to `offer` (RFC 3264 §6): as many
+/// media streams, of the same kinds, and every format a stream of the answer
+/// names offered in that stream, as the same codec. A stream the answer
+/// rejects (port 0), and one that is not RTP, are not held to it.
+pub fn answers_the_offer(answer: &[u8], offer: &[u8]) -> bool {
+    let answer = SdpBody::parse(&String::from_utf8_lossy(answer));
+    let offer = SdpBody::parse(&String::from_utf8_lossy(offer));
+    answer.media_sections.len() == offer.media_sections.len()
+        && answer
+            .media_sections
+            .iter()
+            .zip(&offer.media_sections)
+            .all(|(answered, offered)| {
+                answered
+                    .media_type
+                    .eq_ignore_ascii_case(&offered.media_type)
+                    && (answered.port == 0
+                        || !answered.is_rtp()
+                        || answered.formats.iter().all(|format| {
+                            offered.formats.contains(format)
+                                && match (answered.codec_of(format), offered.codec_of(format)) {
+                                    (Some(mine), Some(theirs)) => mine.eq_ignore_ascii_case(theirs),
+                                    (None, None) => true,
+                                    _ => false,
+                                }
+                        }))
+            })
+}
+
 /// `description`, one party's session description, as the answer to `offer`.
 /// `Err` says why it cannot be one.
 pub fn answer_from(offer: &SdpBody, description: &SdpBody) -> Result<SdpBody, &'static str> {

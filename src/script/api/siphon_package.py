@@ -221,6 +221,7 @@ class _B2buaNamespace:
         content_type=None,
         session_timer=None,
         route=None,
+        session_modification=None,
     ):
         """Place an outbound call siphon owns, with no inbound INVITE behind it.
 
@@ -282,12 +283,16 @@ class _B2buaNamespace:
                 ``"multipart/mixed;boundary=…"``). Defaults to
                 ``"application/sdp"``, which makes ``body`` identical to ``sdp``.
             session_timer: the RFC 4028 session timer to run on the call, a dict
-                with ``expires``, ``min_se`` and ``refresher``; ``None`` runs the
-                configured one, if any.
+                with ``expires``, ``min_se`` and ``refresher``, or ``"off"`` for
+                none on either leg; ``None`` runs the configured one, if any.
             route: a pre-loaded route set (RFC 3261 §8.1.2), e.g.
                 ``["<sip:orig@scscf.example.com;lr>"]``: the INVITE's Route
                 headers, also on its CANCEL and the ACK of a failure. With no
                 ``next_hop`` the INVITE goes to the topmost entry.
+            session_modification: ``"barred"`` for a callee that fails the call
+                on any re-INVITE or UPDATE: siphon sends it none and runs no
+                session timer toward it. ``"allowed"`` permits them; ``None``
+                lets the gateway group the leg faces decide.
 
         Returns:
             str: the new leg's SIP Call-ID.
@@ -329,6 +334,7 @@ class _B2buaNamespace:
             content_type=content_type,
             session_timer=session_timer,
             route=route if route is not None else [],
+            session_modification=session_modification,
         )
 
     def bridge(self, call_id, with_call_id, on_peer_hangup="hangup"):

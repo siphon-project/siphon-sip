@@ -215,6 +215,7 @@ impl Sequence {
                     None,
                     None,
                     None,
+                    None,
                     &[],
                     false,
                     &sequence.dispatcher.state,

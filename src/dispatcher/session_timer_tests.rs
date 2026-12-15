@@ -848,7 +848,7 @@ async fn with_no_session_in_force_a_refresh_is_a_bodyless_update_where_allowed()
 }
 
 /// The offer the callee's 2xx brings back to siphon's offerless refresh.
-const CALLEE_REFRESH_OFFER: &str = concat!(
+pub(super) const CALLEE_REFRESH_OFFER: &str = concat!(
     "v=0\r\n",
     "o=callee 7 7 IN IP4 198.51.100.20\r\n",
     "s=-\r\n",
@@ -875,7 +875,7 @@ const CALLER_REFRESH_ANSWER: &str = concat!(
 /// A call where siphon refreshes the callee's dialog and holds no session
 /// description on it, toward a callee that allows no UPDATE: the refresh is a
 /// re-INVITE without an offer. Returns the call and that refresh.
-fn call_with_offerless_refresh_out(dispatcher: &TestDispatcher) -> (String, SipMessage) {
+pub(super) fn call_with_offerless_refresh_out(dispatcher: &TestDispatcher) -> (String, SipMessage) {
     let call_id = ringing_call_from(dispatcher, &[]);
     callee_answers(
         dispatcher,
@@ -892,7 +892,7 @@ fn call_with_offerless_refresh_out(dispatcher: &TestDispatcher) -> (String, SipM
 
 /// The callee answers `request`, one siphon sent it, with `status_code`, through
 /// the dispatcher's response entry. Returns what siphon put on the wire.
-fn callee_responds(
+pub(super) fn callee_responds(
     dispatcher: &TestDispatcher,
     call_id: &str,
     request: &SipMessage,
@@ -959,7 +959,11 @@ fn caller_responds(
 }
 
 /// The session description siphon has in force on one leg's dialog.
-fn in_force(dispatcher: &TestDispatcher, call_id: &str, on_a_leg: bool) -> Option<Vec<u8>> {
+pub(super) fn in_force(
+    dispatcher: &TestDispatcher,
+    call_id: &str,
+    on_a_leg: bool,
+) -> Option<Vec<u8>> {
     dispatcher
         .state
         .call_actors

@@ -60,6 +60,10 @@ pub enum CallAction {
         /// `flow` is set (the flow already pins the egress listener).
         send_socket: Option<String>,
         timeout: u32,
+        /// `session_modification="barred"`: the callee fails the call on any
+        /// re-INVITE or UPDATE, so siphon sends it none and runs no session
+        /// timer toward it. `None` leaves it to the gateway the callee is in.
+        session_modification: Option<crate::b2bua::session_modification::SessionModification>,
     },
     /// Fork to multiple targets.
     ///
@@ -1700,7 +1704,14 @@ impl PyCall {
     ///         copy=["X-Operator-Tag"],
     ///         strip=["History-Info"],
     ///     )
-    #[pyo3(signature = (uri, timeout=30, max_duration=None, next_hop=None, flow=None, header_policy=None, copy=Vec::new(), strip=Vec::new(), translate=Vec::new(), route=Vec::new(), send_socket=None, auth_passthrough=false, number_policy=None, format=None))]
+    ///
+    /// `session_modification="barred"` is for a callee that fails the call on
+    /// any re-INVITE or UPDATE: siphon sends it none, asks it for no session
+    /// timer, and answers the caller's holds and re-offers itself.
+    /// `"allowed"` overrides a barring gateway; `None` (the default) leaves it
+    /// to `gateway.groups[].session_modification`. Another word is a
+    /// `ValueError`.
+    #[pyo3(signature = (uri, timeout=30, max_duration=None, next_hop=None, flow=None, header_policy=None, copy=Vec::new(), strip=Vec::new(), translate=Vec::new(), route=Vec::new(), send_socket=None, auth_passthrough=false, number_policy=None, format=None, session_modification=None))]
     #[allow(clippy::too_many_arguments)]
     fn dial(
         &mut self,
@@ -1718,8 +1729,13 @@ impl PyCall {
         auth_passthrough: bool,
         number_policy: Option<&str>,
         format: Option<&str>,
+        session_modification: Option<&str>,
     ) -> PyResult<()> {
         super::request::validate_send_socket(send_socket.as_deref())?;
+        let session_modification = session_modification
+            .map(crate::b2bua::session_modification::SessionModification::named)
+            .transpose()
+            .map_err(pyo3::exceptions::PyValueError::new_err)?;
         super::call_media::refuse_dial_behind_early_answer(&self.id, false)?;
         let route = super::route_entries::route_set_from(&route)?;
         self.max_duration_secs = max_duration.or(self.max_duration_secs);
@@ -1744,6 +1760,7 @@ impl PyCall {
             route,
             send_socket,
             timeout,
+            session_modification,
         };
         if auth_passthrough {
             self.auth_passthrough_flag = true;
@@ -2693,6 +2710,11 @@ impl PyCall {
     /// `ValueError`; a REFER that is no longer awaiting a decision raises
     /// `RuntimeError`.
     ///
+    /// A `"terminate"` transfer whose surviving party bars session modification
+    /// on a call whose media is not anchored raises `ValueError` starting
+    /// `session_modification_barred`: that party's media could follow the
+    /// target only by a re-INVITE to it, so nothing is dialled.
+    ///
     ///   @b2bua.on_refer
     ///   async def on_refer(call):
     ///       call.accept_refer(mode="script")       # 202 + NOTIFY 100 now
@@ -2753,6 +2775,14 @@ impl PyCall {
         // re-resolves once it has the triggered INVITE to apply it to.
         let number_shape = super::numbers::NumberShape::from_args(number_policy, format)?;
         let _ = super::numbers::resolve_dial_shape(number_shape.as_ref())?;
+        // A transfer siphon would dial toward a survivor whose media it cannot
+        // move without a re-INVITE is refused now, not after the 202.
+        if let Some(reason) = crate::dispatcher::b2bua_accept_refer_refusal(&self.id, mode) {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "{}: {reason}",
+                crate::b2bua::session_modification::SESSION_MODIFICATION_BARRED
+            )));
+        }
         self.action = CallAction::AcceptRefer {
             target,
             next_hop,
@@ -3594,6 +3624,7 @@ mod tests {
             false,
             None,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -3605,6 +3636,7 @@ mod tests {
                 route: vec![],
                 send_socket: None,
                 timeout: 30,
+                session_modification: None,
             }
         );
         // No policy kwargs → no input captured (existing scripts pay zero cost)
@@ -3633,6 +3665,7 @@ mod tests {
             vec!["<sip:scscf.ims.mnc01.mcc001.3gppnetwork.org:6060;lr>".to_string()],
             None,
             false,
+            None,
             None,
             None,
         )
@@ -3667,6 +3700,7 @@ mod tests {
                 route.into_iter().map(str::to_string).collect(),
                 None,
                 false,
+                None,
                 None,
                 None,
             )
@@ -3743,6 +3777,7 @@ mod tests {
             false,
             None,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -3754,6 +3789,7 @@ mod tests {
                 route: vec![],
                 send_socket: None,
                 timeout: 30,
+                session_modification: None,
             }
         );
     }
@@ -3780,6 +3816,7 @@ mod tests {
             vec![],
             None,
             false,
+            None,
             None,
             None,
         )
@@ -3821,6 +3858,7 @@ mod tests {
             vec![],
             Some("udp:10.0.0.1:5060".to_string()),
             false,
+            None,
             None,
             None,
         )
@@ -3866,6 +3904,7 @@ mod tests {
             false,
             None,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(call.max_duration_secs(), Some(3600));
@@ -3889,6 +3928,7 @@ mod tests {
                 vec![],
                 None,
                 false,
+                None,
                 None,
                 None,
             )
@@ -3915,6 +3955,7 @@ mod tests {
             vec![],
             None,
             false,
+            None,
             None,
             None,
         )
@@ -4000,6 +4041,7 @@ mod tests {
             vec![],
             Some("not-a-socket".to_string()),
             false,
+            None,
             None,
             None,
         );
@@ -4272,6 +4314,7 @@ mod tests {
             true,
             None,
             None,
+            None,
         )
         .unwrap();
         assert!(call.auth_passthrough(), "auth_passthrough flag must be set");
@@ -4315,6 +4358,7 @@ mod tests {
             vec![],
             None,
             true,
+            None,
             None,
             None,
         )
@@ -4361,6 +4405,7 @@ mod tests {
             vec![],
             None,
             false,
+            None,
             None,
             None,
         )

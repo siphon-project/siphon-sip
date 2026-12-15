@@ -24,7 +24,7 @@
 
 use std::net::IpAddr;
 
-use super::dialog_state_events_tests::{header, inbound, register, tag_of, wire};
+use super::dialog_state_events_tests::{header, inbound, register, tag_of, wire, Sent};
 use super::dialog_state_transfer_tests::{
     establish, hang_up, host_of, in_dialog, invite, place, respond, response_to_phone,
     sent_invite_to, Established,
@@ -461,6 +461,15 @@ async fn a_replaces_takeover_pins_the_newcomer_and_the_survivor_by_their_own_pol
 /// carrying `Replaces`. Returns the fresh engine call-id, the newcomer's own
 /// Call-ID.
 pub(super) fn takeover(call: &Established, prefix: u32, newcomer: &str) -> String {
+    takeover_sent(call, prefix, newcomer).0
+}
+
+/// [`takeover`], with everything siphon sent for it.
+pub(super) fn takeover_sent(
+    call: &Established,
+    prefix: u32,
+    newcomer: &str,
+) -> (String, Vec<Sent>) {
     let aor = format!("sip:{}@example.com", prefix + 4);
     register(&aor, newcomer);
     let siphon_tag = tag_of(&header(&call.to_b, "From"));
@@ -479,8 +488,9 @@ pub(super) fn takeover(call: &Established, prefix: u32, newcomer: &str) -> Strin
             ),
         ),
     );
-    let _ = response_to_phone(&wire(&call.dispatcher), newcomer, 200);
-    newcomer_call_id
+    let sent = wire(&call.dispatcher);
+    let _ = response_to_phone(&sent, newcomer, 200);
+    (newcomer_call_id, sent)
 }
 
 /// The positive control for all of the above: parties whose profile asks for

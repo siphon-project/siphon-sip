@@ -518,7 +518,7 @@ impl ReplacementPlan<'_> {
             };
             // The new party's session modification, barred or allowed as the
             // transfer named it, else its gateway's default.
-            dial_branch_with(call_id, dial.session_modification, self.state, || b2bua_dial_b_leg(
+            b2bua_dial_b_leg(
                 call_id,
                 target_uri,
                 self.next_hop,
@@ -545,11 +545,12 @@ impl ReplacementPlan<'_> {
                 // Its own server verification comes from where it routes (a
                 // gateway's `verify_server`), else `tls.verify_server`.
                 None,
+                dial.session_modification,
                 shaped.headers.as_slice(),
                 // A registered contact's route set is its binding's Path.
                 dial.is_registered_contact(),
                 self.state,
-            ))
+            )
         });
         // The leg is read back by the branch its INVITE went out on, never as
         // "the last one added": a sibling, or a re-INVITE's tracking leg, may

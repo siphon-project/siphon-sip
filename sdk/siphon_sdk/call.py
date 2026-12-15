@@ -24,6 +24,16 @@ from siphon_sdk.lcr import Route
 _UNSET_LOCAL_TAG: Any = object()
 
 
+def _check_session_modification(session_modification: Optional[str]) -> None:
+    """Refuse a ``session_modification`` other than ``"allowed"``, ``"barred"``
+    or ``None``, as siphon does."""
+    if session_modification not in (None, "allowed", "barred"):
+        raise ValueError(
+            'session_modification must be "allowed" or "barred", '
+            f"not {session_modification!r}"
+        )
+
+
 def _validate_replaces(replaces: Optional[dict]) -> None:
     """Validate an attended-transfer ``replaces`` dict (RFC 3891).
 
@@ -1035,6 +1045,7 @@ class Call:
         auth_passthrough: bool = False,
         number_policy: Optional[str] = None,
         format: Optional[str] = None,
+        session_modification: Optional[str] = None,
     ) -> None:
         """Dial a single B-leg target.
 
@@ -1163,6 +1174,13 @@ class Call:
                 Defaults to ``b2bua.default_number_policy`` from ``siphon.yaml``
                 when unset (no normalization if that is also unset).  Use
                 :meth:`rewrite_identities` for imperative per-identity control.
+            session_modification: ``"barred"`` for a callee that fails the
+                call on any re-INVITE or UPDATE: siphon sends it none, asks it
+                for no session timer, and answers the caller's holds and
+                re-offers itself.  ``"allowed"`` overrides a barring gateway;
+                ``None`` (the default) leaves it to
+                ``gateway.groups[].session_modification``.  Another word raises
+                ``ValueError``.
 
         Example::
 
@@ -1196,6 +1214,7 @@ class Call:
             )
         """
         _validate_send_socket(send_socket)
+        _check_session_modification(session_modification)
         if max_duration is not None:
             self._max_duration_secs = max_duration
         uri = self._normalize_dial_targets([uri], number_policy, format)[0]
@@ -1215,6 +1234,7 @@ class Call:
                 "route": route_set,
                 "send_socket": send_socket,
                 "auth_passthrough": auth_passthrough,
+                "session_modification": session_modification,
             },
         ))
 
@@ -1595,8 +1615,12 @@ class Call:
         Raises:
             ValueError: if ``mode`` is not one of ``None``, ``"terminate"``,
                 or ``"transparent"``; if ``number_policy`` names a policy that
-                is not configured; if ``format`` is not a known format; or if
-                both ``number_policy`` and ``format`` are given.
+                is not configured; if ``format`` is not a known format; if
+                both ``number_policy`` and ``format`` are given; or (siphon
+                only, the mock cannot know) with ``session_modification_barred``
+                when a ``"terminate"`` transfer's surviving party bars session
+                modification on a call whose media is not anchored, since its
+                media could follow the target only by a re-INVITE to it.
 
         Example::
 

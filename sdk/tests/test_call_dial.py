@@ -246,3 +246,16 @@ class TestLooseRouteEntry:
         assert request.get_header("Route") == (
             "<sip:first.example.com;lr>, <sip:second.example.com;lr>"
         )
+
+
+class TestDialSessionModification:
+    def test_dial_session_modification(self):
+        # A callee that fails the call on any re-INVITE or UPDATE.
+        call = Call()
+        call.dial("sip:bob@10.0.0.2:5060", session_modification="barred")
+        assert call._actions[0].extras["session_modification"] == "barred"
+        call = Call()
+        call.dial("sip:bob@10.0.0.2:5060")
+        assert call._actions[0].extras["session_modification"] is None
+        with pytest.raises(ValueError, match="session_modification"):
+            Call().dial("sip:bob@10.0.0.2:5060", session_modification="never")

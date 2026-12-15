@@ -254,6 +254,7 @@ pub(super) fn replace_error(error: crate::b2bua::transfer::ReplaceError) -> Cont
         ReplaceError::Unroutable { .. } => {
             ControlResult::error(ControlErrorCode::BadRequest, message)
         }
+        ReplaceError::SessionModificationBarred { .. } => barred_refusal("replace_peer", message),
         ReplaceError::Unavailable(_) => {
             ControlResult::error(ControlErrorCode::Unavailable, message)
         }
@@ -477,8 +478,32 @@ pub(super) fn accept_refer(channel: &ChannelRef, args: &serde_json::Value) -> Co
             "no pending transfer for this call",
         ),
         // No `mode` named, and `b2bua.default_refer_mode` is transparent.
-        Err(_) => transparent_dial_refusal("the configured default_refer_mode \"transparent\""),
+        Err(crate::dispatcher::AcceptReferRefusal::TransparentDial) => {
+            transparent_dial_refusal("the configured default_refer_mode \"transparent\"")
+        }
+        Err(crate::dispatcher::AcceptReferRefusal::SessionModificationBarred(reason)) => {
+            barred_refusal(
+                "accept_refer",
+                format!(
+                    "{}: {reason}",
+                    crate::b2bua::session_modification::SESSION_MODIFICATION_BARRED
+                ),
+            )
+        }
     }
+}
+
+/// A transfer refused because the surviving party bars session modification and
+/// its media could follow the target only by a re-INVITE to it.
+fn barred_refusal(verb: &str, message: String) -> ControlResult {
+    ControlResult::error_with_details(
+        ControlErrorCode::InvalidState,
+        message,
+        serde_json::json!({
+            "verb": verb,
+            "reason": crate::b2bua::session_modification::SESSION_MODIFICATION_BARRED,
+        }),
+    )
 }
 
 /// An accept naming a leg to dial where the transfer relays the REFER and dials

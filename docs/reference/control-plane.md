@@ -2803,5 +2803,9 @@ the group admits). On such a leg no session timer runs, the other party's
 re-offers and holds are answered by siphon, `hold` stays on the media engine, and
 a transfer moves the new party onto the leg's engine call in place.
 `bridge` and `adopt_peer` toward it are refused with `reason` /
-`token` `session_modification_barred`. `session_timer: "off"` on `originate`
-runs no session timer on the call at all.
+`token` `session_modification_barred`. On a call the media engine does not
+anchor, a move in place is impossible: `replace_peer` and `accept_refer` (mode
+`terminate`) that would have to re-INVITE a barred survivor are refused up front
+with `invalid_state`, `error.details: {verb, reason: "session_modification_barred"}`,
+and nothing is dialled (the REFER stays held for another answer).
+`session_timer: "off"` on `originate` runs no session timer on the call at all.

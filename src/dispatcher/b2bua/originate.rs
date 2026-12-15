@@ -240,22 +240,32 @@ pub fn prepare_originate(
     prepare_originate_routed(state, params, &OriginateRoute::default())
 }
 
-/// [`b2bua_originate`] with a pre-loaded route set (RFC 3261 §8.1.2): `route`
-/// is carried as the INVITE's Route headers, and its CANCEL and the ACK of a
+/// [`b2bua_originate`] placed as `route` says: its route set (RFC 3261
+/// §8.1.2) is carried as the INVITE's Route headers, and its CANCEL and the ACK of a
 /// failure copy them (§9.1, §17.1.1.3). With no `next_hop` the INVITE goes to
 /// the topmost entry (§16.6 step 6). What an application server needs to hand
 /// a request it originates to its S-CSCF with the session case in the Route
-/// entry (TS 24.229 §5.7.3), which steering the INVITE there cannot say.
+/// entry (TS 24.229 §5.7.3), which steering the INVITE there cannot say. Its
+/// `session_modification` bars or allows re-INVITEs and UPDATEs toward the
+/// callee (`b2bua.originate(session_modification=…)`).
 pub fn b2bua_originate_with_route(
     params: OriginateParams,
-    route: Vec<String>,
+    (route, session_modification): (
+        Vec<String>,
+        Option<crate::b2bua::session_modification::SessionModification>,
+    ),
 ) -> Result<PreparedOriginate, OriginateError> {
+    let route = OriginateRoute {
+        route,
+        session_modification,
+        ..OriginateRoute::default()
+    };
     let Some(control) = B2BUA_CONTROL.get() else {
         return Err(OriginateError::Unavailable(
             "b2bua is not running — nothing to originate from".to_string(),
         ));
     };
-    dial_in_process(prepare_originate_with_route(&control.state, params, route)?)
+    dial_in_process(prepare_originate_routed(&control.state, params, &route)?)
 }
 
 /// Dial an originate staged for the in-process `b2bua.originate()` surface.
@@ -277,6 +287,7 @@ fn dial_in_process(prepared: PreparedOriginate) -> Result<PreparedOriginate, Ori
 
 /// [`prepare_originate`] with a pre-loaded route set, on the dispatcher the
 /// caller already holds (see [`b2bua_originate_with_route`]).
+#[cfg(test)]
 pub fn prepare_originate_with_route(
     state: &DispatcherState,
     params: OriginateParams,

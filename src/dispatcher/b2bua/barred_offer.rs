@@ -83,6 +83,7 @@ pub fn answer_offer_toward_barred_leg(
     if response.status_code().is_some_and(|code| code >= 300) {
         restore_offerer_sdp(call_id, offerer, in_force, state);
     }
+    expect_answer_in_ack(message, &response, call_id, offerer.from_a_leg, state);
     notify_reoffer_response(call_id, hook.facts, &response, true, state);
 }
 
@@ -135,4 +136,38 @@ fn move_offerer_in_place(
             false
         }
     }
+}
+
+/// An offerless re-INVITE siphon answered `200` with the session in force has
+/// made that session an offer (RFC 3261 §14.1), and the offerer's ACK carries
+/// the answer (RFC 3264 §4): the exchange is held until it comes, and the ACK
+/// takes it to the media engine in place, under the offerer's tag
+/// ([`super::refresh_answer::complete_refresh_answer`]). The barred party is
+/// never asked.
+fn expect_answer_in_ack(
+    message: &SipMessage,
+    response: &SipMessage,
+    call_id: &str,
+    from_a_leg: bool,
+    state: &DispatcherState,
+) {
+    let offered_here = message.method() == Some(&Method::Invite)
+        && description_given(message).is_none()
+        && response.status_code() == Some(200)
+        && !response.body.is_empty();
+    if !offered_here {
+        return;
+    }
+    let Some(cseq) = super::refresh_answer::cseq_number(message) else {
+        return;
+    };
+    state.call_actors.expect_refresh_answer(
+        call_id,
+        crate::b2bua::actor::PendingRefreshAnswer::new(
+            cseq,
+            super::refresh_answer::top_via_branch(message).unwrap_or_default(),
+            response.clone(),
+        )
+        .on_leg(from_a_leg),
+    );
 }

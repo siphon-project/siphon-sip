@@ -99,6 +99,7 @@ pub use adopt_replaced::*;
 pub use adopt_resume::*;
 pub use b_leg::*;
 pub use barred_offer::*;
+pub(crate) use barred_transfer::b2bua_accept_refer_refusal;
 pub use bridge::*;
 pub use bridge_relay::*;
 pub use builders::*;

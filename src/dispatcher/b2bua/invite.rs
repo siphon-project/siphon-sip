@@ -526,6 +526,15 @@ pub fn handle_b2bua_invite(inbound: InboundMessage, message: SipMessage, state: 
         state,
     );
 
+    // A barred caller may not require the session timer (`session_modification_bar`).
+    let barred = state
+        .gateway
+        .as_ref()
+        .is_some_and(|gateway| gateway.bars_session_modification(inbound.remote_addr.ip()));
+    if refuse_required_timer_from_barred_party(&inbound, &message, barred, state) {
+        return;
+    }
+
     // Create the call in the manager
     let mut a_leg = Leg::new_a_leg(
         sip_call_id.clone(),
@@ -1139,6 +1148,7 @@ pub fn apply_routing_action(
             route,
             send_socket,
             timeout,
+            session_modification,
         } => {
             debug!(
                 call_id = %call_id,
@@ -1172,6 +1182,7 @@ pub fn apply_routing_action(
                 None,
                 None,
                 None,
+                session_modification,
                 &[],
                 false,
                 state,
@@ -1226,6 +1237,7 @@ pub fn apply_routing_action(
                     send_socket.as_ref(),
                     None,
                     &message_guard,
+                    None,
                     None,
                     None,
                     None,

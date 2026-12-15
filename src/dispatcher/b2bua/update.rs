@@ -89,6 +89,11 @@ pub fn handle_b2bua_update(inbound: InboundMessage, message: SipMessage, state: 
     if refuse_too_brief_refresh(&call_id, &inbound, &message, state) {
         return;
     }
+    // A barred party may not require the session timer (`session_modification_bar`).
+    let barred = leg_session_modification_barred(state, &call_id, from_a_leg);
+    if refuse_required_timer_from_barred_party(&inbound, &message, barred, state) {
+        return;
+    }
 
     // An offer that crosses a colleague being moved onto or off this call
     // (`adopt_peer`) would renegotiate the media under it: glare (RFC 3311 §5.2).

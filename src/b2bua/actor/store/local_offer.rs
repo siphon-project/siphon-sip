@@ -90,11 +90,15 @@ impl CallActorStore {
     /// an offer (RFC 3261 §14.1): its ACK carries the answer. The caller's leg
     /// is held on the pending re-INVITE guard, the one a re-INVITE of the other
     /// party and an offer of siphon's own toward the caller read, until
-    /// [`Self::finish_refresh_answer`].
+    /// [`Self::finish_refresh_answer`]. An exchange on the winning callee's
+    /// dialog holds that leg instead.
     pub fn expect_refresh_answer(&self, call_id: &str, pending: PendingRefreshAnswer) {
         if let Some(mut call) = self.get_call_mut(call_id) {
+            let on_a_leg = pending.on_a_leg;
             call.pending_refresh_answer = Some(pending);
-            call.a_leg.pending_reinvite = true;
+            if let Some(leg) = refresh_leg(&mut call, on_a_leg) {
+                leg.pending_reinvite = true;
+            }
         }
     }
 
@@ -104,10 +108,14 @@ impl CallActorStore {
     }
 
     /// Claim the answer an ACK of CSeq `cseq` brings to such an offer, once.
-    pub fn claim_refresh_answer(&self, call_id: &str, cseq: u32) -> bool {
+    /// `on_a_leg` names the dialog the ACK came in on, which has to be the
+    /// exchange's.
+    pub fn claim_refresh_answer(&self, call_id: &str, cseq: u32, on_a_leg: bool) -> bool {
         self.get_call_mut(call_id).is_some_and(|mut call| {
             match call.pending_refresh_answer.as_mut() {
-                Some(pending) if pending.cseq == cseq && !pending.claimed => {
+                Some(pending)
+                    if pending.cseq == cseq && pending.on_a_leg == on_a_leg && !pending.claimed =>
+                {
                     pending.claimed = true;
                     true
                 }
@@ -120,8 +128,22 @@ impl CallActorStore {
     /// outstanding, and the guard is released.
     pub fn finish_refresh_answer(&self, call_id: &str) {
         if let Some(mut call) = self.get_call_mut(call_id) {
-            call.pending_refresh_answer = None;
-            call.a_leg.pending_reinvite = false;
+            let Some(pending) = call.pending_refresh_answer.take() else {
+                return;
+            };
+            if let Some(leg) = refresh_leg(&mut call, pending.on_a_leg) {
+                leg.pending_reinvite = false;
+            }
         }
     }
+}
+
+/// The leg whose dialog an offerless refresh exchange runs on: the caller's
+/// (`on_a_leg`) or the winning callee's.
+fn refresh_leg(call: &mut CallActor, on_a_leg: bool) -> Option<&mut Leg> {
+    if on_a_leg {
+        return Some(&mut call.a_leg);
+    }
+    let winner = call.winner?;
+    call.b_legs.get_mut(winner)
 }

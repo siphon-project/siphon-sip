@@ -935,3 +935,39 @@ async fn a_gateway_allow_methods_change_is_restart_required_and_an_invalid_one_r
         "{error}"
     );
 }
+
+/// `gateway.groups[].session_modification` is read when the groups are built at
+/// startup, and the gateway section has no runtime applier: a reload that flips
+/// it reports it as waiting for a restart, every time until one, and leaves the
+/// running groups as they are.
+#[tokio::test]
+async fn a_gateway_session_modification_change_needs_a_restart() {
+    let gateway = |setting: &str| {
+        format!(
+            concat!(
+                "gateway:\n",
+                "  groups:\n",
+                "    - name: \"trunk\"\n",
+                "{}",
+                "      destinations:\n",
+                "        - uri: \"sip:198.51.100.7:5060\"\n",
+            ),
+            setting
+        )
+    };
+    let fixture = Fixture::new(&document(SERVER_A, &gateway("")));
+    fixture.rewrite(&document(
+        SERVER_A,
+        &gateway("      session_modification: barred\n"),
+    ));
+    for _ in 0..2 {
+        let report = fixture
+            .reloader
+            .reload()
+            .await
+            .expect("the reload validates");
+        assert_eq!(status(&report, "gateway"), SectionStatus::RestartRequired);
+        assert_eq!(report.restart_required, ["gateway"]);
+        assert_eq!(status(&report, "server"), SectionStatus::Unchanged);
+    }
+}

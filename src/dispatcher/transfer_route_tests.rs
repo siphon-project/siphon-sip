@@ -106,7 +106,7 @@ pub(super) fn accept_held(
     mode: Option<ReferMode>,
     next_hop: Option<&str>,
     dial: &ReplacementDial,
-) -> Result<bool, TransparentDialRefused> {
+) -> Result<bool, AcceptReferRefusal> {
     tokio::task::block_in_place(|| {
         b2bua_accept_refer_with_state(
             &call.dispatcher.state,
@@ -303,7 +303,7 @@ async fn a_dial_shaping_argument_is_refused_when_the_default_mode_is_transparent
     for dial in &shaped {
         assert_eq!(
             accept_held(&call, None, None, dial),
-            Err(TransparentDialRefused),
+            Err(AcceptReferRefusal::TransparentDial),
             "{dial:?}"
         );
     }

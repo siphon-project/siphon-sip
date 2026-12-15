@@ -55,6 +55,11 @@ impl BarringGroups {
         self.barring.store(Arc::new(barring));
     }
 
+    /// Whether no group bars session modification.
+    fn is_empty(&self) -> bool {
+        self.barring.load().is_empty()
+    }
+
     fn bars(&self, peer: IpAddr) -> bool {
         let barring = self.barring.load();
         !barring.is_empty() && barring.iter().any(|group| group.contains_source(peer))
@@ -77,6 +82,11 @@ impl DispatcherManager {
         routing_uri: &str,
         destination: std::net::SocketAddr,
     ) -> bool {
+        // With no barring group neither the named group nor membership can
+        // bar: one atomic load, and no scan of every group's destinations.
+        if self.barring.is_empty() {
+            return false;
+        }
         let host_port = super::extract_address_from_uri(routing_uri);
         let named = self
             .hostname_destination_for(&host_port)

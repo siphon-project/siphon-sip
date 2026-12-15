@@ -47,6 +47,7 @@ fn dial(
         route: route.iter().map(|entry| entry.to_string()).collect(),
         send_socket: None,
         timeout: 30,
+        session_modification: None,
     };
     run(sequence, action);
 }

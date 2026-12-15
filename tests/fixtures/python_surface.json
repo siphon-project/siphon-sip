@@ -119,7 +119,7 @@
       "originate": {
         "doc": "Imperatively send an outbound REFER on a live B2BUA call by SIP Call-ID.",
         "kind": "method_descriptor",
-        "sig": "($self, to, from_uri=None, from_display=None, to_display=None, next_hop=None, p_asserted_identity=None, privacy=None, headers=None, sdp=None, media=False, profile=None, ws_uri=None, timeout=30, body=None, content_type=None, session_timer=None, route=...)"
+        "sig": "($self, to, from_uri=None, from_display=None, to_display=None, next_hop=None, p_asserted_identity=None, privacy=None, headers=None, sdp=None, media=False, profile=None, ws_uri=None, timeout=30, body=None, content_type=None, session_timer=None, route=..., session_modification=None)"
       },
       "refer": {
         "kind": "method_descriptor",
@@ -248,7 +248,7 @@
       "dial": {
         "doc": "Dial a single target (simple B-leg).",
         "kind": "method_descriptor",
-        "sig": "($self, uri, timeout=30, max_duration=None, next_hop=None, flow=None, header_policy=None, copy=..., strip=..., translate=..., route=..., send_socket=None, auth_passthrough=False, number_policy=None, format=None)"
+        "sig": "($self, uri, timeout=30, max_duration=None, next_hop=None, flow=None, header_policy=None, copy=..., strip=..., translate=..., route=..., send_socket=None, auth_passthrough=False, number_policy=None, format=None, session_modification=None)"
       },
       "failure_response": {
         "doc": "In ``@b2bua.on_failure``: the dialled leg's own final response that",

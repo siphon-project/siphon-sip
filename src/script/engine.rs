@@ -3161,6 +3161,7 @@ def new_call(call):
                     route: vec![],
                     send_socket: None,
                     timeout: 30,
+                    session_modification: None,
                 }
             );
         });

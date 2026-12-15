@@ -71,19 +71,218 @@ pub(crate) fn survivor_offer(
     }
 }
 
-/// Why a dialog takeover (an INVITE with `Replaces` adopted onto the call) is
-/// refused: the surviving party bars session modification, and a takeover moves
-/// its media only by re-INVITEing it. `None` when it does not bar it.
+/// Why a transfer siphon dials, replacing the peer of the party on the A-leg
+/// (`survivor_on_a_leg`) or the B-leg of `call_id`, is refused when it is asked
+/// for: that party bars session modification and its media cannot follow a new
+/// peer without a re-INVITE to it, because the call's media is not anchored on
+/// the media engine or the party's session is not known ([`survivor_offer`]
+/// would find it `Unmovable`). Asked before anything is answered or dialled, so
+/// no transfer fails partway. `None` lets the transfer go ahead.
+pub(crate) fn unmovable_survivor(
+    state: &DispatcherState,
+    call_id: &str,
+    survivor_on_a_leg: bool,
+) -> Option<String> {
+    let survivor = state.call_actors.clone_leg(call_id, survivor_on_a_leg)?;
+    if !bars_session_modification(state, &survivor) {
+        return None;
+    }
+    if survivor.last_sdp.is_none() {
+        return Some("the surviving party's session description is not known".to_string());
+    }
+    let anchor_key = state
+        .call_actors
+        .get_call(call_id)
+        .map(|call| call.a_leg.dialog.call_id.clone())?;
+    let anchored = state.rtpengine_set.is_some()
+        && state.rtpengine_profiles.is_some()
+        && state
+            .rtpengine_sessions
+            .as_ref()
+            .is_some_and(|sessions| sessions.get(&anchor_key).is_some());
+    (!anchored).then(|| {
+        "the call's media is not anchored on the media engine, so the surviving party's media \
+         can follow a new peer only by a re-INVITE to it"
+            .to_string()
+    })
+}
+
+/// [`unmovable_survivor`] for the REFER held on `call_id` (a script's
+/// `on_refer` running, or a controller deciding), accepted in `mode`: only a
+/// transfer siphon dials (`terminate`) replaces the survivor's peer.
+pub(crate) fn held_refer_refusal(
+    state: &DispatcherState,
+    call_id: &str,
+    mode: crate::script::api::call::ReferMode,
+) -> Option<String> {
+    if mode != crate::script::api::call::ReferMode::Terminate {
+        return None;
+    }
+    let referrer_on_a_leg = state
+        .pending_inbound_refer
+        .entries
+        .get(call_id)
+        .and_then(|held| {
+            let call = state.call_actors.get_call(call_id)?;
+            held.referrer_on_a_leg(&call)
+        })?;
+    unmovable_survivor(state, call_id, !referrer_on_a_leg)
+}
+
+/// [`held_refer_refusal`] for a script's `call.accept_refer()` on the running
+/// dispatcher, before it accepts: `mode` as the script named it.
+pub(crate) fn b2bua_accept_refer_refusal(
+    call_id: &str,
+    mode: Option<crate::script::api::call::ReferMode>,
+) -> Option<String> {
+    let control = B2BUA_CONTROL.get()?;
+    let mode = super::refer_outbound::effective_refer_mode(&control.state, mode);
+    held_refer_refusal(&control.state, call_id, mode)
+}
+
+/// Refuse a REFER accepted for a siphon-terminated transfer from the party on
+/// the A-leg (`from_a_leg`) or the B-leg when [`unmovable_survivor`] refuses
+/// it: `603 Decline`, nothing dialled. `true` means it was refused.
+pub(crate) fn refuse_unmovable_refer(
+    inbound: &InboundMessage,
+    message: &SipMessage,
+    call_id: &str,
+    from_a_leg: bool,
+    state: &DispatcherState,
+) -> bool {
+    let Some(reason) = unmovable_survivor(state, call_id, !from_a_leg) else {
+        return false;
+    };
+    error!(
+        call_id = %call_id,
+        reason = crate::b2bua::session_modification::SESSION_MODIFICATION_BARRED,
+        "B2BUA REFER (terminate): refused, nothing dialled: {reason}"
+    );
+    b2bua_refer_send_final(inbound, message, 603, "Decline", state);
+    true
+}
+
+/// An INVITE with `Replaces` taking over the dialog of the peer of `survivor`,
+/// a party that bars session modification: the newcomer takes the replaced
+/// party's place on the call's own engine call, and `survivor` is sent nothing.
 ///
-/// A transfer siphon dials itself moves the target onto the survivor's engine
-/// call in place instead ([`survivor_offer`]); a takeover answers the newcomer
-/// from a fresh engine call before the survivor is touched, which has no such
-/// path yet.
-pub(crate) fn takeover_refusal(state: &DispatcherState, survivor: &Leg) -> Option<&'static str> {
-    bars_session_modification(state, survivor).then_some(
-        "the surviving party bars session modification, and taking its peer's dialog over \
-         would need a re-INVITE to it",
-    )
+/// The newcomer's offer is given to the engine in place under the replaced
+/// party's tag, which points that side's media at the newcomer and keeps every
+/// port the survivor was signalled; the engine's answer to it, from the
+/// survivor's session, is the newcomer's 200. The engine call lives on under
+/// the newcomer's Call-ID, which holds the A-leg slot once it is adopted, its
+/// sides named by party as they were.
+///
+/// `anchors` are the call's media session before the takeover, with the key it
+/// is stored under, and whether the script anchored the taking-over INVITE on
+/// an engine call of its own. Only the call's own session can take the
+/// newcomer in place: an unanchored call, or a newcomer already on another
+/// engine call, could join the survivor only by a re-INVITE to it, and is
+/// refused `488`.
+pub(crate) fn take_over_in_place(
+    inbound: &InboundMessage,
+    invite: &SipMessage,
+    new_call_id: &str,
+    pending: &crate::b2bua::actor::PendingReplaces,
+    survivor: &Leg,
+    (old_anchor, own_anchored): (
+        Option<&(String, crate::rtpengine::session::MediaSession)>,
+        bool,
+    ),
+    state: &DispatcherState,
+) {
+    let replaced_on_a_leg = pending.replaced_on_a_leg;
+    let refuse = |why: &str| {
+        error!(call_id = %new_call_id, replaced_call = %pending.replaced_call_id, "{}: {why}", pending.source.label());
+        super::refuse_takeover(
+            inbound,
+            invite,
+            new_call_id,
+            &pending.replaced_call_id,
+            pending.source.label(),
+            (488, "Not Acceptable Here", why),
+            state,
+        );
+    };
+    let Some((old_key, session)) = old_anchor.filter(|_| !own_anchored) else {
+        refuse(
+            "the surviving party bars session modification, and only the call's own engine call \
+             can take a newcomer without a re-INVITE to it",
+        );
+        return;
+    };
+    let (Some(survivor_tag), Some(replaced_tag), Some(survivor_sdp), Some(replaced)) = (
+        session.offer_tag(!replaced_on_a_leg),
+        session.offer_tag(replaced_on_a_leg),
+        survivor.last_sdp.as_deref(),
+        state
+            .call_actors
+            .clone_leg(&pending.replaced_call_id, replaced_on_a_leg),
+    ) else {
+        refuse("the media engine session names no tag, or no session, for one of the parties");
+        return;
+    };
+    let moved = reoffer_in_place_through_media_engine(
+        state,
+        old_key,
+        replaced_on_a_leg,
+        inbound.remote_addr.ip(),
+        &replaced.dialog.call_id,
+        &invite.body,
+    );
+    if !matches!(moved, ReofferOutcome::Rewritten(_)) {
+        refuse("the media engine did not take the newcomer's offer in place");
+        return;
+    }
+    let Some(answer) = b2bua_transfer_rtpengine_answer(
+        state,
+        session.rtpengine_id(),
+        replaced_tag,
+        survivor_tag,
+        survivor_sdp,
+        &survivor.dialog.call_id,
+        &session.party_shape(replaced_on_a_leg),
+        Some(&PartyIngress {
+            source: survivor.transport.remote_addr.ip(),
+            policy: session.party_ingress(!replaced_on_a_leg),
+        }),
+        Vec::new(),
+    ) else {
+        refuse("the media engine did not answer the newcomer from the surviving party's session");
+        return;
+    };
+    if !super::adopt_and_answer(inbound, invite, new_call_id, pending, answer, state) {
+        return;
+    }
+    let new_key = state
+        .call_actors
+        .get_call(&pending.replaced_call_id)
+        .map(|call| call.a_leg.dialog.call_id.clone());
+    if let (Some(store), Some(new_key)) = (state.rtpengine_sessions.as_ref(), new_key) {
+        // The newcomer holds the A-leg slot now, so its side is the session's
+        // `from_tag`; each side keeps the shape and policy it had.
+        let sides = crate::rtpengine::session::BridgeSides {
+            anchor: session.party_shape(replaced_on_a_leg),
+            peer: session.party_shape(!replaced_on_a_leg),
+            anchor_ingress: session.party_ingress(replaced_on_a_leg),
+            peer_ingress: session.party_ingress(!replaced_on_a_leg),
+        };
+        store.remove_followed(old_key, &new_key);
+        store.insert(crate::rtpengine::session::MediaSession {
+            call_id: new_key.clone(),
+            rtpengine_call_id: session.rtpengine_id().to_string(),
+            from_tag: replaced_tag.to_string(),
+            to_tag: Some(survivor_tag.to_string()),
+            bridge_sides: Some(sides),
+            ..session.clone()
+        });
+    }
+    info!(
+        call_id = %pending.replaced_call_id,
+        "{}: the newcomer took the replaced party's place on the engine call; the surviving \
+         party, which bars session modification, keeps its media unchanged",
+        pending.source.label()
+    );
 }
 
 /// [`complete_in_place`] when the surviving party, on the A-leg

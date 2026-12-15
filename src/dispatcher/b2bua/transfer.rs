@@ -175,9 +175,17 @@ pub fn b2bua_bridge_inbound_replaces(
         return;
     }
 
-    if let Some(why) = super::barred_transfer::takeover_refusal(state, &survivor) {
-        error!(call_id = %new_call_id, replaced_call = %replaced_call_id, "{label}: {why}");
-        refuse(488, "Not Acceptable Here", why);
+    if bars_session_modification(state, &survivor) {
+        let anchors = (old_anchor.as_ref(), own_anchor.is_some());
+        super::barred_transfer::take_over_in_place(
+            inbound,
+            invite,
+            new_call_id,
+            pending,
+            &survivor,
+            anchors,
+            state,
+        );
         return;
     }
 
@@ -289,7 +297,7 @@ pub fn b2bua_bridge_inbound_replaces(
     // (`complete_deferred_takeover`).
     if pair_profile.is_none()
         && pending.reinvite_survivor
-        && !answers_the_offer(&survivor_sdp, &invite.body)
+        && !crate::media::answer::answers_the_offer(&survivor_sdp, &invite.body)
     {
         defer_until_the_survivor_answers(
             inbound,
@@ -376,40 +384,11 @@ fn takeover_unhonoured_tags(
     unsupported
 }
 
-/// Whether `answer` can stand as the answer to `offer` (RFC 3264 §6): as many
-/// media streams, of the same kinds, and every format a stream of the answer
-/// names offered in that stream, as the same codec. A stream the answer
-/// rejects (port 0), and one that is not RTP, are not held to it.
-fn answers_the_offer(answer: &[u8], offer: &[u8]) -> bool {
-    let answer = crate::media::sdp::SdpBody::parse(&String::from_utf8_lossy(answer));
-    let offer = crate::media::sdp::SdpBody::parse(&String::from_utf8_lossy(offer));
-    answer.media_sections.len() == offer.media_sections.len()
-        && answer
-            .media_sections
-            .iter()
-            .zip(&offer.media_sections)
-            .all(|(answered, offered)| {
-                answered
-                    .media_type
-                    .eq_ignore_ascii_case(&offered.media_type)
-                    && (answered.port == 0
-                        || !answered.is_rtp()
-                        || answered.formats.iter().all(|format| {
-                            offered.formats.contains(format)
-                                && match (answered.codec_of(format), offered.codec_of(format)) {
-                                    (Some(mine), Some(theirs)) => mine.eq_ignore_ascii_case(theirs),
-                                    (None, None) => true,
-                                    _ => false,
-                                }
-                        }))
-            })
-}
-
 /// Move the new party onto the call it takes over, answer it `200` with
 /// `sdp_for_new_party`, and end the replaced party's dialog (RFC 3891 §3).
 /// `false` when the new party was refused instead (it, or the call, went
 /// away), and the caller stops there.
-fn adopt_and_answer(
+pub(super) fn adopt_and_answer(
     inbound: &InboundMessage,
     invite: &SipMessage,
     new_call_id: &str,
@@ -670,7 +649,7 @@ pub fn complete_deferred_takeover(
 /// Refuse a takeover on the newcomer's INVITE transaction and drop the call
 /// that INVITE opened: `(code, reason, why)` is the status, its phrase and the
 /// log line's explanation.
-fn refuse_takeover(
+pub(super) fn refuse_takeover(
     inbound: &InboundMessage,
     invite: &SipMessage,
     new_call_id: &str,
@@ -955,6 +934,11 @@ pub fn b2bua_refer_accept(
             );
         }
         ReferMode::Terminate => {
+            if super::barred_transfer::refuse_unmovable_refer(
+                &inbound, &message, call_id, from_a_leg, state,
+            ) {
+                return;
+            }
             let attended = replaces.is_some();
             info!(
                 call_id = %call_id,

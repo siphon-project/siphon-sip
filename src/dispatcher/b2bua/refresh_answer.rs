@@ -173,11 +173,23 @@ pub(super) fn cseq_number(message: &SipMessage) -> Option<u32> {
 ///
 /// An ACK with no answer, or an engine that refuses it, ends the call with a
 /// BYE, as on the initial delayed offer.
-pub(super) fn complete_refresh_answer(call_id: &str, ack: &SipMessage, state: &DispatcherState) {
+///
+/// `on_a_leg` names the dialog the ACK came in on: the caller's, or the winning
+/// callee's for a refresh siphon answered beside a caller that bars session
+/// modification.
+pub(super) fn complete_refresh_answer(
+    call_id: &str,
+    ack: &SipMessage,
+    on_a_leg: bool,
+    state: &DispatcherState,
+) {
     let Some(cseq) = cseq_number(ack) else {
         return;
     };
-    if !state.call_actors.claim_refresh_answer(call_id, cseq) {
+    if !state
+        .call_actors
+        .claim_refresh_answer(call_id, cseq, on_a_leg)
+    {
         return;
     }
     let Some(answer) = sdp_in_body(message_content_type(ack), &ack.body) else {
@@ -185,24 +197,28 @@ pub(super) fn complete_refresh_answer(call_id: &str, ack: &SipMessage, state: &D
         b2bua_terminate_call_inner(call_id, Some(NO_ANSWER_IN_ACK_REASON), "b2bua", state);
         return;
     };
-    let Some((a_leg_call_id, source)) = state.call_actors.get_call(call_id).map(|call| {
-        (
-            call.a_leg.dialog.call_id.clone(),
-            call.a_leg.transport.remote_addr.ip(),
-        )
-    }) else {
+    let Some(a_leg_call_id) = state
+        .call_actors
+        .get_call(call_id)
+        .map(|call| call.a_leg.dialog.call_id.clone())
+    else {
+        return;
+    };
+    let Some(answerer) = state.call_actors.clone_leg(call_id, on_a_leg) else {
         return;
     };
     match super::reinvite_in::reoffer_in_place_through_media_engine(
         state,
         &a_leg_call_id,
-        true,
-        source,
-        &a_leg_call_id,
+        on_a_leg,
+        answerer.transport.remote_addr.ip(),
+        &answerer.dialog.call_id,
         &answer,
     ) {
         ReofferOutcome::Rewritten(_) | ReofferOutcome::NotAnchored => {
-            state.call_actors.set_leg_last_sdp(call_id, true, &answer);
+            state
+                .call_actors
+                .set_leg_last_sdp(call_id, on_a_leg, &answer);
             state.call_actors.finish_refresh_answer(call_id);
         }
         ReofferOutcome::NoOfferTag => {

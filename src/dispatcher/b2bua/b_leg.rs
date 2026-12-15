@@ -148,6 +148,7 @@ pub fn b2bua_send_b_leg_invite(
     branch_contact_host: Option<&str>,
     branch_contact_user: Option<&str>,
     verify_server: Option<bool>,
+    session_modification: Option<crate::b2bua::session_modification::SessionModification>,
     extra_headers: &[(String, String)],
     route_from_path: bool,
     state: &DispatcherState,
@@ -170,6 +171,7 @@ pub fn b2bua_send_b_leg_invite(
         branch_contact_host,
         branch_contact_user,
         verify_server,
+        session_modification,
         extra_headers,
         route_from_path,
         state,
@@ -240,6 +242,12 @@ pub fn b2bua_dial_b_leg(
     // controller `dial` target's `verify_server`. Wins over the gateway the
     // branch routes to and over `tls.verify_server`; `None` leaves it to them.
     verify_server: Option<bool>,
+    // The session modification this branch alone was named (a controller or
+    // script target's `session_modification`); `None` leaves it to the
+    // gateway group the branch faces ([`branch_session_modification_for`]).
+    // A parameter, not call state, so two dials on one call never see each
+    // other's.
+    session_modification: Option<crate::b2bua::session_modification::SessionModification>,
     extra_headers: &[(String, String)],
     // Whether `b_leg_route` is a registered binding's Path rather than a route
     // set a controller or script named. A registered peer's leg is reached at the
@@ -477,7 +485,6 @@ pub fn b2bua_dial_b_leg(
     // From-tag is always unique per B-leg regardless.
     let (
         per_call_override,
-        branch_session_modification,
         preserve_call_id,
         a_leg_call_id,
         a_leg_from_tag,
@@ -489,7 +496,6 @@ pub fn b2bua_dial_b_leg(
     ) = match state.call_actors.get_call(call_id) {
         Some(c) => (
             c.session_timer_override.clone(),
-            c.next_branch_session_modification,
             c.preserve_call_id,
             c.a_leg.dialog.call_id.clone(),
             c.a_leg.dialog.remote_tag.clone().unwrap_or_default(),
@@ -500,7 +506,6 @@ pub fn b2bua_dial_b_leg(
             c.script_shaped_headers.clone(),
         ),
         None => (
-            None,
             None,
             false,
             String::new(),
@@ -815,12 +820,8 @@ pub fn b2bua_dial_b_leg(
     // it would have the callee refresh.
     // A barred leg runs none, nor does a call whose timer is `"off"`, and what
     // the caller's INVITE carried is taken off (see `session_modification_bar`).
-    let session_modification = branch_session_modification_for(
-        state,
-        branch_session_modification,
-        routing_uri,
-        destination,
-    );
+    let session_modification =
+        branch_session_modification_for(state, session_modification, routing_uri, destination);
     let timer_off = per_call_override
         .as_ref()
         .is_some_and(crate::b2bua::session_timer::SessionTimerSetting::is_off);

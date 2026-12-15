@@ -66,25 +66,6 @@ pub fn originated_session_modification(
     (setting, timer_off)
 }
 
-/// Send one branch of a dial with `named` as its session modification, which
-/// the B-leg builder reads off the call ([`branch_session_modification_for`]).
-/// The call actor is not held across `send`.
-pub fn dial_branch_with<Sent>(
-    call_id: &str,
-    named: Option<SessionModification>,
-    state: &DispatcherState,
-    send: impl FnOnce() -> Sent,
-) -> Sent {
-    if let Some(mut call) = state.call_actors.get_call_mut(call_id) {
-        call.next_branch_session_modification = named;
-    }
-    let sent = send();
-    if let Some(mut call) = state.call_actors.get_call_mut(call_id) {
-        call.next_branch_session_modification = None;
-    }
-    sent
-}
-
 /// [`bars_session_modification`] for the A-leg (`on_a_leg`) or the winning
 /// B-leg of `call_id`. `false` for a call or leg that is gone.
 pub fn leg_session_modification_barred(
@@ -164,6 +145,52 @@ pub fn refuse_barred_session_modification(
         method = method.as_str(),
         tracking_target,
         "B2BUA: not modifying the session of a barred leg"
+    );
+    true
+}
+
+/// Refuse `message`, a request from a barred party (`barred`), that `Require`s
+/// the session timer: `420 Bad Extension` with `Unsupported: timer`. `true`
+/// means it was refused and goes no further.
+///
+/// RFC 4028 §9 Table 2 lets a UAS that takes a session timer neither override
+/// a refresher the UAC named nor drop the timer from its 2xx, so a UAC naming
+/// `refresher=uas` would make siphon owe the barred party a refresh, the one
+/// request the bar forbids. Toward a barred leg siphon is therefore a UA
+/// without the extension: it lists no `timer` in its own `Supported`
+/// ([`withdraw_session_timer`]), answers a request that only supports the
+/// timer with no `Session-Expires` (the party then refreshes on its own if it
+/// wants one, RFC 4028 §7.2), and refuses one that requires it as RFC 3261
+/// §8.2.2.3 says a UAS refuses a `Require` it does not support. Taking the
+/// refresher role is the alternative §9 offers, and is exactly what the bar
+/// rules out.
+pub fn refuse_required_timer_from_barred_party(
+    inbound: &InboundMessage,
+    message: &SipMessage,
+    barred: bool,
+    state: &DispatcherState,
+) -> bool {
+    let requires_timer = crate::dispatcher::identity::required_option_tags(&message.headers)
+        .iter()
+        .any(|tag| tag.eq_ignore_ascii_case("timer"));
+    if !barred || !requires_timer {
+        return false;
+    }
+    info!(
+        method = message.method().map(Method::as_str).unwrap_or_default(),
+        "B2BUA: a barred party requires the session timer: 420"
+    );
+    let server = state.identity.load().server.as_deref().map(str::to_string);
+    let mut response = build_response(message, 420, "Bad Extension", server.as_deref(), &[]);
+    response.headers.set("Unsupported", "timer".to_string());
+    stamp_uas_to_tag(&mut response, &crate::b2bua::actor::generate_tag());
+    send_message_from(
+        response,
+        inbound.transport,
+        inbound.remote_addr,
+        inbound.connection_id,
+        Some(inbound.local_addr),
+        state,
     );
     true
 }

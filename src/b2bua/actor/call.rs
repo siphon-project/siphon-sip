@@ -263,12 +263,6 @@ pub struct CallActor {
     /// Per-call session timer override from Python script. The session timers
     /// themselves are per dialog, on each leg ([`Dialog::session_timer`]).
     pub session_timer_override: Option<crate::b2bua::session_timer::SessionTimerSetting>,
-    /// The session modification a controller named for the branch being dialled
-    /// next (`session_modification` on a `dial` / `route` target), which the
-    /// B-leg builder stamps on the leg and shapes its INVITE by. Set just before
-    /// each branch goes out and taken by it.
-    pub next_branch_session_modification:
-        Option<crate::b2bua::session_modification::SessionModification>,
     /// Active transfer context (REFER handling).
     pub transfer: Option<crate::b2bua::transfer::TransferContext>,
     /// Set when this call's own INVITE carried a `Replaces` naming a dialog
@@ -597,7 +591,6 @@ impl CallActor {
             invite_handler_cancelled: None,
             a_leg_local_addr: None,
             session_timer_override: None,
-            next_branch_session_modification: None,
             transfer: None,
             pending_replaces: None,
             deferred_takeover: None,

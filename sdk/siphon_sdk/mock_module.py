@@ -1772,6 +1772,7 @@ class MockB2bua:
         content_type: Optional[str] = None,
         session_timer: Union[dict, str, None] = None,
         route: Optional[list] = None,
+        session_modification: Optional[str] = None,
     ) -> str:
         """Place an outbound call siphon owns, with no inbound INVITE behind it.
 
@@ -1843,6 +1844,12 @@ class MockB2bua:
                 refreshes the dialog or ends the call at expiry. ``"off"`` runs
                 none: no ``Session-Expires`` is asked, so no refresh is ever
                 sent. ``None`` runs the configured timer, if any.
+            session_modification: ``"barred"`` for a callee that fails the
+                call on any re-INVITE or UPDATE: siphon sends it none and asks
+                it for no session timer. ``"allowed"`` overrides a barring
+                gateway; ``None`` leaves it to
+                ``gateway.groups[].session_modification``. Another word raises
+                ``ValueError``.
             route: a pre-loaded route set (RFC 3261 §8.1.2), e.g.
                 ``["<sip:orig@scscf.example.com;lr>"]``: the INVITE's Route
                 headers, in order, copied onto its CANCEL and the ACK of a
@@ -1915,6 +1922,9 @@ class MockB2bua:
                 f"got '{privacy}'"
             )
 
+        from siphon_sdk.call import _check_session_modification
+
+        _check_session_modification(session_modification)
         timer = None
         if isinstance(session_timer, str):
             if session_timer != "off":
@@ -1947,6 +1957,7 @@ class MockB2bua:
         self.originates.append({
             "call_id": call_id,
             "session_timer": timer,
+            "session_modification": session_modification,
             "to": to,
             "from_uri": from_uri,
             "from_display": from_display,
