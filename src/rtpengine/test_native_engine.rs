@@ -48,6 +48,7 @@ use super::MediaBackend;
 
 mod answer_local;
 mod data_channel;
+mod live_source;
 mod offer_local;
 mod recorded;
 mod renumber;
@@ -56,6 +57,7 @@ mod siprec;
 mod split;
 pub(crate) use answer_local::NATIVE_ENGINE_ANSWER;
 pub(crate) use data_channel::OPENED_STREAM_ID;
+pub(crate) use live_source::NATIVE_ENGINE_RECORD_LIVE_SOURCES;
 use offer_local::OfferLocalModel;
 pub(crate) use offer_local::{
     NATIVE_ENGINE_ANSWER_REFUSALS, NATIVE_ENGINE_DATA_OFFER, NATIVE_ENGINE_LOCAL_OFFER,
@@ -122,6 +124,8 @@ pub(crate) struct NativeCommand {
     /// The `repeat_times` a `play_media` carried, as it is on the wire: a
     /// count, or `inf`. `None` when the command named none.
     pub(crate) repeat: Option<String>,
+    /// The `label` an `add_recording_source` carried.
+    pub(crate) label: Option<String>,
     /// The profile's `transport_protocol` on an `answer_local`, `offer`,
     /// `answer` or `reoffer`.
     pub(crate) transport_protocol: Option<String>,
@@ -779,6 +783,9 @@ fn recording_command(command: &Command) -> (Option<Recorded>, Option<String>, bo
             false,
             true,
         ),
+        command @ (Command::AddRecordingSource { .. } | Command::RemoveRecordingSource { .. }) => {
+            (live_source::recorded(command), None, false, true)
+        }
         Command::DetachWsTee { call_id, from_tag } => (
             Some(Recorded::new("detach_ws_tee", call_id, from_tag)),
             None,
@@ -794,6 +801,12 @@ fn recording_command(command: &Command) -> (Option<Recorded>, Option<String>, bo
         ),
         _ => (None, None, false, false),
     }
+}
+
+/// The engine's refusal of a command on a call or room it cannot take: a
+/// seat into a full room, a recording source it does not hold.
+fn call_refusal(command: &Command, scope: &Option<String>, live: &LiveCalls) -> Option<String> {
+    seat_refusal(command).or_else(|| live_source::refusal(command, scope, live))
 }
 
 /// The engine's refusal of a `conference_seat` into a full room: one whose id
@@ -821,7 +834,8 @@ async fn held_answer(command: &Command, gates: &mut [tokio::sync::watch::Receive
         Command::AnswerLocal { .. }
         | Command::OfferLocal { .. }
         | Command::Offer { .. }
-        | Command::Answer { .. } => answers_open,
+        | Command::Answer { .. }
+        | Command::AddRecordingSource { .. } => answers_open,
         Command::Delete { .. } => deletes_open,
         Command::AttachX3 { .. } => attaches_open,
         _ => return,
@@ -944,6 +958,15 @@ impl NativeTestEngine {
         NativeTestEngine::start_with_features(&features).await
     }
 
+    /// [`NativeTestEngine::start`] for a siphon-rtp 1.4.0, which lists
+    /// `record_live_sources`: it takes `add_recording_source` /
+    /// `remove_recording_source` on a recording it runs.
+    pub(crate) async fn start_with_live_sources() -> NativeTestEngine {
+        let mut features = NATIVE_ENGINE_FEATURES.to_vec();
+        features.push(NATIVE_ENGINE_RECORD_LIVE_SOURCES);
+        NativeTestEngine::start_with_features(&features).await
+    }
+
     /// [`NativeTestEngine::start`] for an engine whose `node_info` lists
     /// `features`: one from before a verb leaves the verb's feature out.
     pub(crate) async fn start_with_features(features: &[&str]) -> NativeTestEngine {
@@ -1014,7 +1037,7 @@ impl NativeTestEngine {
                         let refusal = grown_call
                             .as_ref()
                             .and_then(|grown| grown.refusal.clone())
-                            .or_else(|| seat_refusal(&request.command))
+                            .or_else(|| call_refusal(&request.command, &scope, &held))
                             .or_else(|| x3.refusal(&request.command, &scope, &local, &grown))
                             .or_else(|| split.refusal(&request.command, &scope))
                             .or_else(|| offer_local.refusal(&request.command, &scope));
@@ -1345,7 +1368,9 @@ impl NativeTestEngine {
         }
     }
 
-    /// Hold every `answer_local` answer until [`release_answers`](Self::release_answers).
+    /// Hold every answer to an `answer_local`, `offer_local`, `offer`,
+    /// `answer` or `add_recording_source` until
+    /// [`release_answers`](Self::release_answers).
     pub(crate) fn hold_answers(&self) {
         self.gates[0].send_replace(false);
     }

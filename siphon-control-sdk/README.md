@@ -64,7 +64,7 @@ package's README lists them under its own names.
 - **Media:** `play` (a file, a media-DB id, inline bytes, a `tone` or a `url`;
   `repeat` is a total play count, or `"inf"` to play until stopped;
   `gain_decibels` plays louder or quieter), `stop`, `dtmf`, `hold` / `unhold`, `stream_start` / `stream_stop`,
-  `record_start` / `record_stop`.
+  `record_start` / `record_stop`, `record_add_source` / `record_remove_source`.
 - **Headers and variables:** `set_header` / `get_header` / `remove_header`,
   `set_var` / `get_var`.
 

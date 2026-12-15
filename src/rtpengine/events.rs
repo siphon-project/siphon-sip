@@ -34,6 +34,9 @@ pub enum RtpEngineEvent {
     /// rtpengine NG backend does not currently surface this.
     /// A runtime recording finished and its file is closed.
     RecordingFinished(RecordingFinished),
+    /// A call added to a running recording (`record_add_source`) came off it;
+    /// the recording goes on. `siphon-rtp` native backend only.
+    RecordingSourceRemoved(RecordingSourceRemoved),
     MediaTimeout {
         call_id: String,
         from_tag: String,
@@ -141,6 +144,7 @@ impl RtpEngineEvent {
         match self {
             Self::Dtmf(event) => Some(&mut event.call_id),
             Self::RecordingFinished(event) => Some(&mut event.call_id),
+            Self::RecordingSourceRemoved(event) => Some(&mut event.call_id),
             Self::MediaTimeout { call_id, .. } => Some(call_id),
             Self::CallSummary(event) => Some(&mut event.call_id),
             Self::Text(event) => Some(&mut event.call_id),
@@ -1123,6 +1127,25 @@ pub struct RecordingFinished {
     /// Audio actually written, in milliseconds. Zero for a recording that
     /// aborted before anything reached the file.
     pub duration_ms: u64,
+}
+
+/// A call added to a running recording came off it, and the recording goes on
+/// ([`RtpEngineEvent::RecordingSourceRemoved`]). Not sent when the recording
+/// itself ends: [`RecordingFinished`] covers its sources.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordingSourceRemoved {
+    /// The recording's own engine call.
+    pub call_id: String,
+    pub from_tag: String,
+    pub recording_id: String,
+    /// The engine call of the source that came off.
+    pub source_call_id: String,
+    /// What the add labelled the source with: siphon puts the source's control
+    /// channel id there, so the event names it without a map of its own.
+    pub label: Option<String>,
+    /// `requested`, `source_ended`, `source_released`, or `unknown` for a
+    /// reason this build does not know.
+    pub reason: &'static str,
 }
 
 /// Which audio a recording captures.

@@ -245,6 +245,14 @@ export const SipVerb = {
   /** Stop one recording by id, or every recording on the call. */
   RecordStop: "record_stop",
   /**
+   * Sum another channel of this app into a recording running on this one
+   * (siphon-rtp 1.4.0+). The recording never ends because of the source;
+   * `RecordingSourceRemoved` says when it comes off.
+   */
+  RecordAddSource: "record_add_source",
+  /** Take a source `record_add_source` added off its recording, which goes on. */
+  RecordRemoveSource: "record_remove_source",
+  /**
    * Accept a recording session (a channel whose `StasisStart` has
    * `kind: "siprec"`): siphon answers the recording client 200 and records each
    * stream. {@link SipVerb.Reject} refuses one; neither within the handoff
@@ -275,6 +283,7 @@ export type SipEventKind =
   | "PeerReplaced"
   | "ReplaceFailed"
   | "PlayFinished"
+  | "RecordingSourceRemoved"
   | "WsTeeStarted"
   | "WsTeeEnded"
   | "WsBridgeStarted"
@@ -776,6 +785,23 @@ export interface PlayFinishedPayload {
   /** Whether the prompt drained naturally — the only reason it was heard in full. */
   completed: boolean;
   played_ms?: number | null;
+}
+
+/**
+ * The `payload` of a `RecordingSourceRemoved` event: a source came off a
+ * recording that goes on.
+ */
+export interface RecordingSourceRemovedPayload {
+  /** The recording the source was summed into. */
+  recording_id: string;
+  /** The channel `record_add_source` named as the source. */
+  source_channel?: string | null;
+  /**
+   * `requested` (`record_remove_source`), `source_ended` (the source's call
+   * ended), `source_released` (its media moved where the recording cannot
+   * follow: a bridge, a takeover, a conference seat), or `unknown`.
+   */
+  reason: string;
 }
 
 /**

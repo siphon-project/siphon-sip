@@ -18,6 +18,10 @@ The dialled user selects the case, and the case is echoed into the handover's
   record@   — answer-first handover with NO ws_uri: the engine terminates the
               leg and nothing streams anywhere, which is the voicemail-box shape.
               The app records the call, stops it, and waits for the closed file.
+  record-source@ — answer-first handover like record@. The app records the
+              call, originates a consult from the same connection and sums it
+              into the running recording, takes it off and puts it back, then
+              hangs the consult up: the recording goes on, and says so.
   early@    — deferred handover; the app opens early media anchored on the engine,
               plays into it, then answers — the 200 must repeat the 183's SDP.
   deadline@ — deferred handover to an app that deliberately never acts, so the
@@ -111,6 +115,13 @@ def route(call):
             answer=True,
             profile="voice_ai",
             vars={"case": "record"},
+        )
+    elif user == "record-source":
+        call.handover(
+            PER_CALL_CONNECT_APP,
+            answer=True,
+            profile="voice_ai",
+            vars={"case": "record-source"},
         )
     elif user == "early":
         call.handover(
