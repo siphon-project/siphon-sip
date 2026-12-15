@@ -530,6 +530,7 @@ pub fn b2bua_advance_route_with_numbers(
             route.contact_host.as_deref(),
             route.contact_user.as_deref(),
             route.verify_server,
+            route.session_modification,
             &extra_headers,
             !route.route.is_empty() && !route.named_route,
             state,

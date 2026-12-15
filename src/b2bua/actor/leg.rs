@@ -523,6 +523,13 @@ pub struct Leg {
     /// `@b2bua.on_reoffer_answered` is shown it with its final response. Set
     /// only while a script has that hook, and taken by the final response.
     pub reoffer: Option<std::sync::Arc<crate::b2bua::reoffer::ReofferFacts>>,
+    /// Whether siphon may send this leg's party a re-INVITE or an UPDATE, as a
+    /// controller set it (`session_modification` on `dial`, `originate`,
+    /// `accept_refer`, `replace_peer`). `None` leaves it to
+    /// the gateway group that admits the party
+    /// (`gateway.groups[].session_modification`), and allows it without one.
+    /// See `dispatcher::b2bua::session_modification_bar`.
+    pub session_modification: Option<crate::b2bua::session_modification::SessionModification>,
 }
 impl Leg {
     /// Create a new A-leg from an inbound INVITE.
@@ -562,6 +569,7 @@ impl Leg {
             reoffer: None,
             session_refresh_request: None,
             request_source: None,
+            session_modification: None,
         }
     }
 
@@ -625,6 +633,7 @@ impl Leg {
             reoffer: None,
             session_refresh_request: None,
             request_source: None,
+            session_modification: None,
         }
     }
 

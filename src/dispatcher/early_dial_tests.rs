@@ -148,6 +148,7 @@ impl Sequence {
             route: Vec::new(),
             send_socket: None,
             timeout: 30,
+            session_modification: None,
         };
         tokio::task::block_in_place(|| {
             apply_routing_action(

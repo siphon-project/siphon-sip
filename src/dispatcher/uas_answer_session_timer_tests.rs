@@ -62,11 +62,13 @@ async fn a_per_call_timer_the_caller_refreshes_is_required_and_ends_the_call_unr
     let dispatcher = timer_dispatcher(None);
     let call_id = caller_call(&dispatcher);
     if let Some(mut call) = dispatcher.state.call_actors.get_call_mut(&call_id) {
-        call.session_timer_override = Some(SessionTimerOverride {
-            session_expires: 1800,
-            min_se: 90,
-            refresher: crate::config::SessionRefresher::Uac,
-        });
+        call.session_timer_override = Some(crate::b2bua::session_timer::SessionTimerSetting::Run(
+            SessionTimerOverride {
+                session_expires: 1800,
+                min_se: 90,
+                refresher: crate::config::SessionRefresher::Uac,
+            },
+        ));
     }
 
     let _ = wire(&dispatcher);

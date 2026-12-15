@@ -616,9 +616,15 @@ async fn originate_dispatches_through_apply_as_a_module_level_verb() {
 
 #[test]
 fn parse_session_timer_reads_absent_as_none_and_defaults_each_key_left_out() {
-    use crate::b2bua::session_timer::SessionTimerOverride;
+    use crate::b2bua::session_timer::{SessionTimerOverride, SessionTimerSetting};
     use crate::config::SessionRefresher;
 
+    // "off" runs no timer at all; another word is refused.
+    assert_eq!(
+        parse_session_timer(Some(&serde_json::json!("off"))),
+        Ok(Some(SessionTimerSetting::Off))
+    );
+    assert!(parse_session_timer(Some(&serde_json::json!("never"))).is_err());
     // Absent or null runs the configured timer, if any: no override.
     assert_eq!(parse_session_timer(None), Ok(None));
     assert_eq!(
@@ -628,21 +634,21 @@ fn parse_session_timer_reads_absent_as_none_and_defaults_each_key_left_out() {
     // Keys left out default as in call.session_timer().
     assert_eq!(
         parse_session_timer(Some(&serde_json::json!({}))),
-        Ok(Some(SessionTimerOverride {
+        Ok(Some(SessionTimerSetting::Run(SessionTimerOverride {
             session_expires: 1800,
             min_se: 90,
             refresher: SessionRefresher::B2bua,
-        }))
+        })))
     );
     assert_eq!(
         parse_session_timer(Some(&serde_json::json!({
             "expires": 900, "min_se": 120, "refresher": "UAS"
         }))),
-        Ok(Some(SessionTimerOverride {
+        Ok(Some(SessionTimerSetting::Run(SessionTimerOverride {
             session_expires: 900,
             min_se: 120,
             refresher: SessionRefresher::Uas,
-        }))
+        })))
     );
 }
 

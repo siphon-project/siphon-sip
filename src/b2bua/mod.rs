@@ -24,6 +24,7 @@ pub mod header_policy;
 pub mod inflight;
 pub mod reoffer;
 pub mod retransmit;
+pub mod session_modification;
 pub mod session_timer;
 pub mod transfer;
 pub mod uas_headers;

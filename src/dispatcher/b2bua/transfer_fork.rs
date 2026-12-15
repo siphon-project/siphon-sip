@@ -46,6 +46,9 @@ struct ReplacementPlan<'a> {
     /// The media profile the surviving pair is anchored with, when the call
     /// is anchored at all.
     anchored_profile: Option<String>,
+    /// How each target is offered the survivor's media: in place of the
+    /// replaced party when the survivor bars session modification.
+    survivor_offer: super::barred_transfer::SurvivorOffer,
     /// The A-leg INVITE the new legs are built from.
     template: Option<SipMessage>,
     /// The headers the referral itself owes each INVITE.
@@ -190,6 +193,11 @@ pub fn b2bua_start_leg_replacement(
             .unwrap_or_default(),
         survivor_ingress,
         anchored_profile: anchored_profile(call_id, media_profile, anchor.as_ref(), state),
+        survivor_offer: survivor
+            .as_ref()
+            .map_or(super::barred_transfer::SurvivorOffer::Renegotiated, |leg| {
+                super::barred_transfer::survivor_offer(state, call_id, !replaced_on_a_leg, leg)
+            }),
         template,
         triggered,
         several: targets.len() > 1,
@@ -467,7 +475,21 @@ impl ReplacementPlan<'_> {
         };
 
         let fresh_cid = crate::b2bua::actor::generate_call_id();
-        let (target_offer_sdp, media) = self.offer(&fresh_cid);
+        let (target_offer_sdp, media) = match &self.survivor_offer {
+            super::barred_transfer::SurvivorOffer::Renegotiated => self.offer(&fresh_cid),
+            // The target takes the replaced party's ports on the call's own
+            // engine call, which is never a target's to release.
+            super::barred_transfer::SurvivorOffer::InPlace(offer) => (Some(offer.clone()), None),
+            super::barred_transfer::SurvivorOffer::Unmovable(why) => {
+                error!(
+                    call_id = %call_id,
+                    target = %target_uri,
+                    "leg replacement: the surviving party bars session modification and {why}; \
+                     nothing dialled"
+                );
+                return None;
+            }
+        };
         // Several targets must not share a Call-ID: a call that preserves the
         // caller's would put every one of them on it.
         let forced_cid = (media.is_some() || self.several).then_some(fresh_cid.as_str());
@@ -494,6 +516,8 @@ impl ReplacementPlan<'_> {
                     return None;
                 }
             };
+            // The new party's session modification, barred or allowed as the
+            // transfer named it, else its gateway's default.
             b2bua_dial_b_leg(
                 call_id,
                 target_uri,
@@ -521,6 +545,7 @@ impl ReplacementPlan<'_> {
                 // Its own server verification comes from where it routes (a
                 // gateway's `verify_server`), else `tls.verify_server`.
                 None,
+                dial.session_modification,
                 shaped.headers.as_slice(),
                 // A registered contact's route set is its binding's Path.
                 dial.is_registered_contact(),

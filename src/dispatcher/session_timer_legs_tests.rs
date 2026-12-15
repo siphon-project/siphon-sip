@@ -209,11 +209,13 @@ async fn a_per_call_session_timer_reaches_an_answer_siphon_gives_itself() {
     let dispatcher = timer_dispatcher(None);
     let call_id = caller_call(&dispatcher);
     if let Some(mut call) = dispatcher.state.call_actors.get_call_mut(&call_id) {
-        call.session_timer_override = Some(SessionTimerOverride {
-            session_expires: 1800,
-            min_se: 90,
-            refresher: crate::config::SessionRefresher::B2bua,
-        });
+        call.session_timer_override = Some(crate::b2bua::session_timer::SessionTimerSetting::Run(
+            SessionTimerOverride {
+                session_expires: 1800,
+                min_se: 90,
+                refresher: crate::config::SessionRefresher::B2bua,
+            },
+        ));
     }
 
     let answer = siphon_answers(
@@ -418,7 +420,7 @@ fn originate(
             body: originate_offer().into_bytes(),
             content_type: "application/sdp".to_string(),
         },
-        session_timer,
+        session_timer: session_timer.map(crate::b2bua::session_timer::SessionTimerSetting::Run),
     };
     prepare_originate(&dispatcher.state, params).expect("the originate stages")
 }

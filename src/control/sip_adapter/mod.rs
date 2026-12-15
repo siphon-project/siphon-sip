@@ -27,6 +27,7 @@ mod media_flags_tests;
 mod originate;
 mod record_source;
 mod routing;
+mod session_modification;
 mod split;
 #[cfg(test)]
 mod split_tests;

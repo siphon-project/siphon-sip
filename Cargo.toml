@@ -290,6 +290,10 @@ name = "li_outbound_tap"    # lawful intercept: the tap on every frame siphon se
 harness = false
 
 [[bench]]
+name = "gateway_session_modification"    # the gateway session_modification lookup on every INVITE and dialled branch
+harness = false
+
+[[bench]]
 name = "dispatch_await"     # an async handler call through the script handle: 0/1/4 awaits, direct dispatch off vs on
 harness = false
 

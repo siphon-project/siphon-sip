@@ -38,6 +38,10 @@ pub struct ReplacementDial {
     pub contact_host: Option<String>,
     /// User part of that `Contact` ([`DialTarget::contact_user`]).
     pub contact_user: Option<String>,
+    /// Whether the new party may be sent a re-INVITE or UPDATE
+    /// ([`DialTarget::session_modification`]); `None` takes its gateway
+    /// group's default.
+    pub session_modification: Option<crate::b2bua::session_modification::SessionModification>,
     /// The further contacts of the same AoR, each rung alongside the target on
     /// an INVITE of its own. The first to answer is kept and the rest are
     /// CANCELled (RFC 3261 §16.7), and they share the identity and headers
@@ -100,6 +104,7 @@ impl ReplacementDial {
                 headers,
                 contact_host: None,
                 contact_user: None,
+                session_modification: None,
                 also: Vec::new(),
             },
         )
@@ -141,6 +146,7 @@ impl ReplacementDial {
                     headers: self.headers.clone(),
                     contact_host: self.contact_host.clone(),
                     contact_user: self.contact_user.clone(),
+                    session_modification: self.session_modification,
                     also: Vec::new(),
                 },
             )
@@ -162,6 +168,7 @@ impl ReplacementDial {
             || self.shaping.privacy.is_some()
             || self.contact_host.is_some()
             || self.contact_user.is_some()
+            || self.session_modification.is_some()
     }
 
     /// Whether the target is a registered contact, dialled exactly as it

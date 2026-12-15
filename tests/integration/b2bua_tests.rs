@@ -979,16 +979,22 @@ fn session_timer_per_call_override_on_call_actor_store() {
 
     // Store override on the call
     if let Some(mut call_ref) = store.get_call_mut(&call_id) {
-        call_ref.session_timer_override = Some(SessionTimerOverride {
-            session_expires: 3600,
-            min_se: 120,
-            refresher: SessionRefresher::Uas,
-        });
+        call_ref.session_timer_override = Some(
+            siphon::b2bua::session_timer::SessionTimerSetting::Run(SessionTimerOverride {
+                session_expires: 3600,
+                min_se: 120,
+                refresher: SessionRefresher::Uas,
+            }),
+        );
     }
 
     // Verify override persists
     let call_ref = store.get_call(&call_id).unwrap();
-    let stored = call_ref.session_timer_override.as_ref().unwrap();
+    let stored = call_ref
+        .session_timer_override
+        .as_ref()
+        .and_then(|setting| setting.timer())
+        .unwrap();
     assert_eq!(stored.session_expires, 3600);
     assert_eq!(stored.min_se, 120);
     assert_eq!(stored.refresher, SessionRefresher::Uas);

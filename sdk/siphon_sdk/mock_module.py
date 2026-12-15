@@ -1770,8 +1770,9 @@ class MockB2bua:
         timeout: int = 30,
         body: Optional[Union[str, bytes]] = None,
         content_type: Optional[str] = None,
-        session_timer: Optional[dict] = None,
+        session_timer: Union[dict, str, None] = None,
         route: Optional[list] = None,
+        session_modification: Optional[str] = None,
     ) -> str:
         """Place an outbound call siphon owns, with no inbound INVITE behind it.
 
@@ -1840,8 +1841,15 @@ class MockB2bua:
                 ``min_se`` and ``refresher``, each defaulting as in
                 ``call.session_timer()`` (1800, 90, ``"b2bua"``). The INVITE asks
                 for it, the callee's 2xx decides who refreshes, and siphon
-                refreshes the dialog or ends the call at expiry. ``None`` runs the
-                configured timer, if any.
+                refreshes the dialog or ends the call at expiry. ``"off"`` runs
+                none: no ``Session-Expires`` is asked, so no refresh is ever
+                sent. ``None`` runs the configured timer, if any.
+            session_modification: ``"barred"`` for a callee that fails the
+                call on any re-INVITE or UPDATE: siphon sends it none and asks
+                it for no session timer. ``"allowed"`` overrides a barring
+                gateway; ``None`` leaves it to
+                ``gateway.groups[].session_modification``. Another word raises
+                ``ValueError``.
             route: a pre-loaded route set (RFC 3261 §8.1.2), e.g.
                 ``["<sip:orig@scscf.example.com;lr>"]``: the INVITE's Route
                 headers, in order, copied onto its CANCEL and the ACK of a
@@ -1914,8 +1922,18 @@ class MockB2bua:
                 f"got '{privacy}'"
             )
 
+        from siphon_sdk.call import _check_session_modification
+
+        _check_session_modification(session_modification)
         timer = None
-        if session_timer is not None:
+        if isinstance(session_timer, str):
+            if session_timer != "off":
+                raise ValueError(
+                    'b2bua.originate session_timer= must be "off" or a dict, '
+                    f"not {session_timer!r}"
+                )
+            timer = "off"
+        elif session_timer is not None:
             unknown = set(session_timer) - {"expires", "min_se", "refresher"}
             if unknown:
                 raise ValueError(
@@ -1939,6 +1957,7 @@ class MockB2bua:
         self.originates.append({
             "call_id": call_id,
             "session_timer": timer,
+            "session_modification": session_modification,
             "to": to,
             "from_uri": from_uri,
             "from_display": from_display,

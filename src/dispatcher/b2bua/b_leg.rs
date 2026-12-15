@@ -46,6 +46,25 @@ fn stamp_gateway_credentials(
     call.outbound_credentials = Some(credentials);
 }
 
+/// The credentials of the configured gateway an originate is aimed at, if any.
+///
+/// The originate twin of the stamp `b2bua_send_b_leg_invite` does for a dialled
+/// leg, and matched the same way: by configured hostname, then by resolved
+/// address.
+pub(super) fn originate_gateway_credentials(
+    routing_uri: &str,
+    destination: SocketAddr,
+) -> Option<Arc<crate::auth::StoredCredentials>> {
+    let manager = crate::script::api::gateway_manager()?;
+    let (group, credentials) = gateway_credentials_for(manager, routing_uri, destination)?;
+    debug!(
+        %group,
+        username = %credentials.username,
+        "originate: this gateway's configured credentials will answer its challenges"
+    );
+    Some(credentials)
+}
+
 /// The gateway group and credentials for the destination a leg is going to.
 ///
 /// Split out from [`stamp_gateway_credentials`] so the matching is testable
@@ -129,6 +148,7 @@ pub fn b2bua_send_b_leg_invite(
     branch_contact_host: Option<&str>,
     branch_contact_user: Option<&str>,
     verify_server: Option<bool>,
+    session_modification: Option<crate::b2bua::session_modification::SessionModification>,
     extra_headers: &[(String, String)],
     route_from_path: bool,
     state: &DispatcherState,
@@ -151,6 +171,7 @@ pub fn b2bua_send_b_leg_invite(
         branch_contact_host,
         branch_contact_user,
         verify_server,
+        session_modification,
         extra_headers,
         route_from_path,
         state,
@@ -221,6 +242,12 @@ pub fn b2bua_dial_b_leg(
     // controller `dial` target's `verify_server`. Wins over the gateway the
     // branch routes to and over `tls.verify_server`; `None` leaves it to them.
     verify_server: Option<bool>,
+    // The session modification this branch alone was named (a controller or
+    // script target's `session_modification`); `None` leaves it to the
+    // gateway group the branch faces ([`branch_session_modification_for`]).
+    // A parameter, not call state, so two dials on one call never see each
+    // other's.
+    session_modification: Option<crate::b2bua::session_modification::SessionModification>,
     extra_headers: &[(String, String)],
     // Whether `b_leg_route` is a registered binding's Path rather than a route
     // set a controller or script named. A registered peer's leg is reached at the
@@ -791,7 +818,16 @@ pub fn b2bua_dial_b_leg(
     // The refresher parameter is the configured preference as a UAC may state it
     // (RFC 4028 §7.1): `refresher=uac` where siphon would refresh, left out where
     // it would have the callee refresh.
-    if let Some(policy) = session_timer_policy_for(state, per_call_override.as_ref()) {
+    // A barred leg runs none, nor does a call whose timer is `"off"`, and what
+    // the caller's INVITE carried is taken off (see `session_modification_bar`).
+    let session_modification =
+        branch_session_modification_for(state, session_modification, routing_uri, destination);
+    let timer_off = per_call_override
+        .as_ref()
+        .is_some_and(crate::b2bua::session_timer::SessionTimerSetting::is_off);
+    if session_modification.is_barred() || timer_off {
+        withdraw_session_timer(&mut b_leg_invite.headers);
+    } else if let Some(policy) = session_timer_policy_for(state, per_call_override.as_ref()) {
         b_leg_invite
             .headers
             .set("Session-Expires", policy.uac_request_value());
@@ -862,6 +898,7 @@ pub fn b2bua_dial_b_leg(
         (flow.is_none() && !route_from_path && (!b_leg_route.is_empty() || next_hop.is_some()))
             .then_some((destination, outbound_transport));
     b_leg.dialog.local_contact = Some(b_contact_value);
+    b_leg.session_modification = Some(session_modification);
     // Store From/To URIs for mid-dialog requests (BYE, re-INVITE).
     // These must match the dialog-creating INVITE's From/To exactly.
     b_leg.dialog.local_from_uri = b_leg_invite.headers.from().cloned();

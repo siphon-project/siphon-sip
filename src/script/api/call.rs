@@ -9,6 +9,9 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use super::call_contact::{checked_contact, set_local_contact};
+
+#[path = "call_cdr.rs"]
+mod cdr;
 use super::sip_uri::PySipUri;
 use crate::sip::message::SipMessage;
 
@@ -57,6 +60,10 @@ pub enum CallAction {
         /// `flow` is set (the flow already pins the egress listener).
         send_socket: Option<String>,
         timeout: u32,
+        /// `session_modification="barred"`: the callee fails the call on any
+        /// re-INVITE or UPDATE, so siphon sends it none and runs no session
+        /// timer toward it. `None` leaves it to the gateway the callee is in.
+        session_modification: Option<crate::b2bua::session_modification::SessionModification>,
     },
     /// Fork to multiple targets.
     ///
@@ -290,7 +297,7 @@ pub struct PyCall {
     /// Media anchoring handle.
     media_handle: PyMediaHandle,
     /// Per-call session timer override (set by Python script).
-    session_timer_override: Option<SessionTimerOverride>,
+    session_timer_override: Option<crate::b2bua::session_timer::SessionTimerSetting>,
     /// Refer-To URI (set when the handler is on_refer).
     refer_to_uri: Option<String>,
     /// Replaces info from Refer-To (for attended transfer).
@@ -666,7 +673,9 @@ impl PyCall {
     }
 
     /// Get the per-call session timer override (if set by the script).
-    pub fn session_timer_override(&self) -> Option<&SessionTimerOverride> {
+    pub fn session_timer_override(
+        &self,
+    ) -> Option<&crate::b2bua::session_timer::SessionTimerSetting> {
         self.session_timer_override.as_ref()
     }
 
@@ -766,158 +775,6 @@ impl PyCall {
             Some(manager) => manager.source_in_group(group_name, source_ip),
             None => false,
         }
-    }
-
-    // --- CDR helper accessors (Rust-side, no PyResult) ---
-    //
-    // Mirror the `cdr_*` accessors on `PyRequest` so `cdr.write(call)` from a
-    // B2BUA handler produces the same record shape as `cdr.write(request)` from
-    // a proxy handler.  The B2BUA `Call` is always driven by the A-leg INVITE,
-    // so `cdr_method()` is INVITE and the URIs/Call-ID come off that INVITE.
-
-    /// SIP method string for CDR (always INVITE for a B2BUA call).
-    pub fn cdr_method(&self) -> String {
-        let message = match self.message.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => {
-                tracing::warn!("lock poisoned in cdr_method, using poisoned guard");
-                poisoned.into_inner()
-            }
-        };
-        match &message.start_line {
-            crate::sip::message::StartLine::Request(request_line) => {
-                request_line.method.as_str().to_string()
-            }
-            _ => "INVITE".to_string(),
-        }
-    }
-
-    /// Call-ID for CDR.
-    pub fn cdr_call_id(&self) -> String {
-        let message = match self.message.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => {
-                tracing::warn!("lock poisoned in cdr_call_id, using poisoned guard");
-                poisoned.into_inner()
-            }
-        };
-        message.headers.call_id().cloned().unwrap_or_default()
-    }
-
-    /// From URI string for CDR.
-    pub fn cdr_from_uri(&self) -> String {
-        let message = match self.message.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => {
-                tracing::warn!("lock poisoned in cdr_from_uri, using poisoned guard");
-                poisoned.into_inner()
-            }
-        };
-        message
-            .headers
-            .from()
-            .and_then(|v| crate::sip::headers::nameaddr::NameAddr::parse(v).ok())
-            .map(|na| na.uri.to_string())
-            .unwrap_or_default()
-    }
-
-    /// To URI string for CDR.
-    pub fn cdr_to_uri(&self) -> String {
-        let message = match self.message.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => {
-                tracing::warn!("lock poisoned in cdr_to_uri, using poisoned guard");
-                poisoned.into_inner()
-            }
-        };
-        message
-            .headers
-            .to()
-            .and_then(|v| crate::sip::headers::nameaddr::NameAddr::parse(v).ok())
-            .map(|na| na.uri.to_string())
-            .unwrap_or_default()
-    }
-
-    /// Request-URI string for CDR.
-    pub fn cdr_ruri(&self) -> String {
-        let message = match self.message.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => {
-                tracing::warn!("lock poisoned in cdr_ruri, using poisoned guard");
-                poisoned.into_inner()
-            }
-        };
-        match &message.start_line {
-            crate::sip::message::StartLine::Request(request_line) => {
-                request_line.request_uri.to_string()
-            }
-            _ => String::new(),
-        }
-    }
-
-    /// Source IP for CDR.
-    pub fn cdr_source_ip(&self) -> String {
-        self.source_ip.clone()
-    }
-
-    /// Transport name for CDR (the A-leg's arrival transport).
-    pub fn cdr_transport(&self) -> String {
-        self.transport_name.clone()
-    }
-
-    /// Candidate `cdr_sessions` key for this call's auto-emit CDR.
-    ///
-    /// A B2BUA call is tracked under its internal call UUID (both legs carry
-    /// different Call-IDs and resolve to one record), which is exactly what
-    /// `call.id` exposes.
-    pub fn cdr_session_key_candidates(&self) -> Vec<String> {
-        vec![self.id.clone()]
-    }
-
-    /// Candidate Rf-session storage keys for the CDR auto-stamp lookup.
-    ///
-    /// Mirrors [`PyRequest::cdr_rf_dialog_key_candidates`](super::request::PyRequest)
-    /// so a `cdr.write(call)` from a B2BUA handler is annotated with the same
-    /// `rf_session_id` / `rf_result_code` the proxy path stamps.
-    ///
-    /// The B2BUA record itself is keyed on the internal call UUID
-    /// (`rf_b2bua_key`), so that is offered first; the dialog-derived
-    /// candidates follow for a call whose Rf record was opened on the proxy
-    /// path (an AS leg, a call that changed mode mid-flight).
-    pub fn cdr_rf_dialog_key_candidates(&self) -> Vec<String> {
-        let message = match self.message.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => {
-                tracing::warn!(
-                    "lock poisoned in cdr_rf_dialog_key_candidates, using poisoned guard"
-                );
-                poisoned.into_inner()
-            }
-        };
-        let icid = message
-            .headers
-            .get("P-Charging-Vector")
-            .and_then(|v| crate::sip::headers::charging::ChargingVector::parse(v).icid);
-        let call_id = message.headers.call_id();
-        let from_tag = message
-            .headers
-            .from()
-            .and_then(|v| crate::sip::headers::nameaddr::NameAddr::parse(v).ok())
-            .and_then(|na| na.tag);
-        let to_tag = message
-            .headers
-            .to()
-            .and_then(|v| crate::sip::headers::nameaddr::NameAddr::parse(v).ok())
-            .and_then(|na| na.tag);
-
-        let mut keys = vec![crate::diameter::rf_service::rf_b2bua_key(&self.id)];
-        keys.extend(crate::diameter::rf_service::rf_lookup_candidates(
-            icid.as_deref(),
-            call_id.map(|s| s.as_str()),
-            from_tag.as_deref(),
-            to_tag.as_deref(),
-        ));
-        keys
     }
 
     /// Whether the script wants to preserve the A-leg Call-ID on the B-leg.
@@ -1847,7 +1704,14 @@ impl PyCall {
     ///         copy=["X-Operator-Tag"],
     ///         strip=["History-Info"],
     ///     )
-    #[pyo3(signature = (uri, timeout=30, max_duration=None, next_hop=None, flow=None, header_policy=None, copy=Vec::new(), strip=Vec::new(), translate=Vec::new(), route=Vec::new(), send_socket=None, auth_passthrough=false, number_policy=None, format=None))]
+    ///
+    /// `session_modification="barred"` is for a callee that fails the call on
+    /// any re-INVITE or UPDATE: siphon sends it none, asks it for no session
+    /// timer, and answers the caller's holds and re-offers itself.
+    /// `"allowed"` overrides a barring gateway; `None` (the default) leaves it
+    /// to `gateway.groups[].session_modification`. Another word is a
+    /// `ValueError`.
+    #[pyo3(signature = (uri, timeout=30, max_duration=None, next_hop=None, flow=None, header_policy=None, copy=Vec::new(), strip=Vec::new(), translate=Vec::new(), route=Vec::new(), send_socket=None, auth_passthrough=false, number_policy=None, format=None, session_modification=None))]
     #[allow(clippy::too_many_arguments)]
     fn dial(
         &mut self,
@@ -1865,8 +1729,13 @@ impl PyCall {
         auth_passthrough: bool,
         number_policy: Option<&str>,
         format: Option<&str>,
+        session_modification: Option<&str>,
     ) -> PyResult<()> {
         super::request::validate_send_socket(send_socket.as_deref())?;
+        let session_modification = session_modification
+            .map(crate::b2bua::session_modification::SessionModification::named)
+            .transpose()
+            .map_err(pyo3::exceptions::PyValueError::new_err)?;
         super::call_media::refuse_dial_behind_early_answer(&self.id, false)?;
         let route = super::route_entries::route_set_from(&route)?;
         self.max_duration_secs = max_duration.or(self.max_duration_secs);
@@ -1891,6 +1760,7 @@ impl PyCall {
             route,
             send_socket,
             timeout,
+            session_modification,
         };
         if auth_passthrough {
             self.auth_passthrough_flag = true;
@@ -2196,14 +2066,24 @@ impl PyCall {
     /// itself), `"uas"` (the callee itself, siphon the caller) or `"b2bua"`
     /// (siphon both). Anything else raises `ValueError`.
     ///
+    /// `call.session_timer("off")` runs none on this call, whatever the block
+    /// says: no `Session-Expires` is asked or granted on any of its legs, so no
+    /// refresh is ever due. A leg facing a peer that bars session modification
+    /// runs none either way (`gateway.groups[].session_modification`).
+    ///
     /// Usage in Python:
     ///   call.session_timer(expires=1800, min_se=90, refresher="b2bua")
-    #[pyo3(signature = (expires=1800, min_se=90, refresher="b2bua"))]
-    pub fn session_timer(&mut self, expires: u32, min_se: u32, refresher: &str) -> PyResult<()> {
-        self.session_timer_override = Some(
-            SessionTimerOverride::named(expires, min_se, refresher)
-                .map_err(pyo3::exceptions::PyValueError::new_err)?,
-        );
+    ///   call.session_timer("off")
+    #[pyo3(signature = (expires=None, min_se=90, refresher="b2bua"))]
+    pub fn session_timer(
+        &mut self,
+        expires: Option<&Bound<'_, PyAny>>,
+        min_se: u32,
+        refresher: &str,
+    ) -> PyResult<()> {
+        self.session_timer_override = Some(super::call_session_timer::setting(
+            expires, min_se, refresher,
+        )?);
         Ok(())
     }
 
@@ -2830,6 +2710,11 @@ impl PyCall {
     /// `ValueError`; a REFER that is no longer awaiting a decision raises
     /// `RuntimeError`.
     ///
+    /// A `"terminate"` transfer whose surviving party bars session modification
+    /// on a call whose media is not anchored raises `ValueError` starting
+    /// `session_modification_barred`: that party's media could follow the
+    /// target only by a re-INVITE to it, so nothing is dialled.
+    ///
     ///   @b2bua.on_refer
     ///   async def on_refer(call):
     ///       call.accept_refer(mode="script")       # 202 + NOTIFY 100 now
@@ -2890,6 +2775,14 @@ impl PyCall {
         // re-resolves once it has the triggered INVITE to apply it to.
         let number_shape = super::numbers::NumberShape::from_args(number_policy, format)?;
         let _ = super::numbers::resolve_dial_shape(number_shape.as_ref())?;
+        // A transfer siphon would dial toward a survivor whose media it cannot
+        // move without a re-INVITE is refused now, not after the 202.
+        if let Some(reason) = crate::dispatcher::b2bua_accept_refer_refusal(&self.id, mode) {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "{}: {reason}",
+                crate::b2bua::session_modification::SESSION_MODIFICATION_BARRED
+            )));
+        }
         self.action = CallAction::AcceptRefer {
             target,
             next_hop,
@@ -3731,6 +3624,7 @@ mod tests {
             false,
             None,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -3742,6 +3636,7 @@ mod tests {
                 route: vec![],
                 send_socket: None,
                 timeout: 30,
+                session_modification: None,
             }
         );
         // No policy kwargs → no input captured (existing scripts pay zero cost)
@@ -3770,6 +3665,7 @@ mod tests {
             vec!["<sip:scscf.ims.mnc01.mcc001.3gppnetwork.org:6060;lr>".to_string()],
             None,
             false,
+            None,
             None,
             None,
         )
@@ -3804,6 +3700,7 @@ mod tests {
                 route.into_iter().map(str::to_string).collect(),
                 None,
                 false,
+                None,
                 None,
                 None,
             )
@@ -3880,6 +3777,7 @@ mod tests {
             false,
             None,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -3891,6 +3789,7 @@ mod tests {
                 route: vec![],
                 send_socket: None,
                 timeout: 30,
+                session_modification: None,
             }
         );
     }
@@ -3917,6 +3816,7 @@ mod tests {
             vec![],
             None,
             false,
+            None,
             None,
             None,
         )
@@ -3958,6 +3858,7 @@ mod tests {
             vec![],
             Some("udp:10.0.0.1:5060".to_string()),
             false,
+            None,
             None,
             None,
         )
@@ -4003,6 +3904,7 @@ mod tests {
             false,
             None,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(call.max_duration_secs(), Some(3600));
@@ -4026,6 +3928,7 @@ mod tests {
                 vec![],
                 None,
                 false,
+                None,
                 None,
                 None,
             )
@@ -4052,6 +3955,7 @@ mod tests {
             vec![],
             None,
             false,
+            None,
             None,
             None,
         )
@@ -4137,6 +4041,7 @@ mod tests {
             vec![],
             Some("not-a-socket".to_string()),
             false,
+            None,
             None,
             None,
         );
@@ -4409,6 +4314,7 @@ mod tests {
             true,
             None,
             None,
+            None,
         )
         .unwrap();
         assert!(call.auth_passthrough(), "auth_passthrough flag must be set");
@@ -4452,6 +4358,7 @@ mod tests {
             vec![],
             None,
             true,
+            None,
             None,
             None,
         )
@@ -4498,6 +4405,7 @@ mod tests {
             vec![],
             None,
             false,
+            None,
             None,
             None,
         )
@@ -4564,24 +4472,43 @@ mod tests {
         );
         assert!(call.session_timer_override().is_none());
 
-        call.session_timer(3600, 120, "UAS")
-            .expect("a refresher siphon negotiates");
-        let override_config = call.session_timer_override().unwrap();
-        assert_eq!(override_config.session_expires, 3600);
-        assert_eq!(override_config.min_se, 120);
-        assert_eq!(
-            override_config.refresher,
-            crate::config::SessionRefresher::Uas
-        );
+        Python::initialize();
+        Python::attach(|python| {
+            let seconds = |value: u32| value.into_pyobject(python).expect("an int");
+            call.session_timer(Some(seconds(3600).as_any()), 120, "UAS")
+                .expect("a refresher siphon negotiates");
+            let override_config = call
+                .session_timer_override()
+                .and_then(|setting| setting.timer())
+                .unwrap();
+            assert_eq!(override_config.session_expires, 3600);
+            assert_eq!(override_config.min_se, 120);
+            assert_eq!(
+                override_config.refresher,
+                crate::config::SessionRefresher::Uas
+            );
 
-        // A refresher siphon cannot negotiate is refused, and the override set
-        // before it stands.
-        assert!(call.session_timer(1800, 90, "sometimes").is_err());
-        assert_eq!(
-            call.session_timer_override()
-                .map(|config| config.session_expires),
-            Some(3600)
-        );
+            // A refresher siphon cannot negotiate is refused, and the override set
+            // before it stands.
+            assert!(call
+                .session_timer(Some(seconds(1800).as_any()), 90, "sometimes")
+                .is_err());
+            assert_eq!(
+                call.session_timer_override()
+                    .and_then(|setting| setting.timer())
+                    .map(|config| config.session_expires),
+                Some(3600)
+            );
+
+            // "off" replaces it with no timer at all.
+            let off = pyo3::types::PyString::new(python, "off");
+            call.session_timer(Some(off.as_any()), 90, "b2bua")
+                .expect("off");
+            assert_eq!(
+                call.session_timer_override(),
+                Some(&crate::b2bua::session_timer::SessionTimerSetting::Off)
+            );
+        });
     }
 
     #[test]

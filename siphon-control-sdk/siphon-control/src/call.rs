@@ -425,6 +425,7 @@ impl Call {
         target=None, next_hop=None, mode=None, profile=None, *, aor=None, from_uri=None,
         from_display=None, p_asserted_identity=None, privacy=None, headers=None, timeout=None,
         number_policy=None, format=None, route=None, contact_host=None, contact_user=None,
+        session_modification=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn accept_refer<'py>(
@@ -446,6 +447,7 @@ impl Call {
         route: Option<Vec<String>>,
         contact_host: Option<String>,
         contact_user: Option<String>,
+        session_modification: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
         if mode.as_deref() == Some("controller") {
             let dials_a_leg = target.is_some()
@@ -494,6 +496,7 @@ impl Call {
                 .unwrap_or_default(),
             contact_host,
             contact_user,
+            session_modification: crate::args::session_modification_named(session_modification)?,
         };
         let call = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
@@ -657,7 +660,9 @@ impl Call {
     /// the leg's own route set is the 2xx's Record-Route. It needs `target` and
     /// refuses `aor=` (`ValueError`). `from_uri`,
     /// `from_display`, `p_asserted_identity`, `privacy` and `headers` are the
-    /// identity arguments `dial` takes, for the new leg. `number_policy` names
+    /// identity arguments `dial` takes, for the new leg, and
+    /// `session_modification="barred"` never sends it a re-INVITE or UPDATE.
+    /// `number_policy` names
     /// a number policy configured on the server for the numbers in its
     /// identity headers, and `format` gives one format instead (`"e164"`,
     /// `"plain"`, `"international"`, `"national"`); the server refuses the two
@@ -667,6 +672,7 @@ impl Call {
         target=None, next_hop=None, replace_a_leg=None, profile=None, timeout=None, *, aor=None,
         from_uri=None, from_display=None, p_asserted_identity=None, privacy=None, headers=None,
         number_policy=None, format=None, route=None, contact_host=None, contact_user=None,
+        session_modification=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn replace_peer<'py>(
@@ -688,6 +694,7 @@ impl Call {
         route: Option<Vec<String>>,
         contact_host: Option<String>,
         contact_user: Option<String>,
+        session_modification: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let Some(target) = transfer_target("replace_peer", target, aor, route)? else {
             return Err(pyo3::exceptions::PyValueError::new_err(
@@ -708,6 +715,7 @@ impl Call {
                 .unwrap_or_default(),
             contact_host,
             contact_user,
+            session_modification: crate::args::session_modification_named(session_modification)?,
         };
         let call = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {

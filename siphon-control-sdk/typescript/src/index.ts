@@ -167,6 +167,7 @@ export type {
   OriginatedGroup,
   OriginateRing,
   SessionRefresher,
+  SessionModification,
   SessionTimer,
   ResponseOptions,
   AnchoredAnswerOptions,

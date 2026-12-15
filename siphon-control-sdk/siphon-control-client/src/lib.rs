@@ -63,6 +63,7 @@ mod recording;
 mod route_target;
 mod server;
 mod session;
+mod session_modification;
 pub mod sip;
 mod stream;
 mod transfer;
@@ -70,6 +71,7 @@ mod transfer;
 pub use client::{ClientConfig, ClientEvent, ControlClient, EventStream};
 pub use error::ControlError;
 pub use server::{ControlServer, ServerConfig};
+pub use session_modification::SessionModification;
 
 // Ergonomic top-level re-exports of the common SIP facade.
 pub use sip::{

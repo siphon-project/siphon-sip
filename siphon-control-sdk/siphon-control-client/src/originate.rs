@@ -212,9 +212,23 @@ pub struct SessionTimer {
     pub min_se: Option<u32>,
     /// Who refreshes where the negotiation leaves siphon the choice.
     pub refresher: Option<SessionRefresher>,
+    /// Run no session timer at all ([`SessionTimer::off`]): the other fields
+    /// are not sent.
+    pub off: bool,
 }
 
 impl SessionTimer {
+    /// No session timer on the call, whatever the server's `session_timer:`
+    /// block says (`session_timer: "off"`): no `Session-Expires` is asked, so
+    /// no refresh is ever sent. For a peer that fails the call on a re-INVITE
+    /// or UPDATE.
+    pub fn off() -> Self {
+        Self {
+            off: true,
+            ..Self::default()
+        }
+    }
+
     /// Ask for this session interval, in seconds.
     pub fn expires(mut self, seconds: u32) -> Self {
         self.expires = Some(seconds);
@@ -235,6 +249,9 @@ impl SessionTimer {
 
     /// The `session_timer` object the server parses, with only the fields set.
     pub(crate) fn to_json(self) -> serde_json::Value {
+        if self.off {
+            return json!("off");
+        }
         let mut timer = serde_json::Map::new();
         if let Some(expires) = self.expires {
             timer.insert("expires".to_string(), json!(expires));
@@ -285,6 +302,10 @@ pub struct OriginateOptions {
     /// [`SipClient::originate_aor`]), which is otherwise userless. See
     /// [`OriginateOptions::contact_user`].
     pub contact_user: Option<String>,
+    /// Whether siphon may send the callee (every leg of an
+    /// [`SipClient::originate_aor`]) a re-INVITE or UPDATE. See
+    /// [`OriginateOptions::session_modification`].
+    pub session_modification: Option<crate::SessionModification>,
 }
 
 impl OriginateOptions {
@@ -365,7 +386,19 @@ impl OriginateOptions {
         self
     }
 
+    /// Whether siphon may send the callee a re-INVITE or UPDATE.
+    /// [`SessionModification::Barred`](crate::SessionModification::Barred) is
+    /// for a peer that fails the call on either; left unset, the gateway group
+    /// the call routes to decides.
+    pub fn session_modification(mut self, setting: crate::SessionModification) -> Self {
+        self.session_modification = Some(setting);
+        self
+    }
+
     pub(crate) fn insert_into(&self, args: &mut serde_json::Map<String, serde_json::Value>) {
+        if let Some(setting) = self.session_modification {
+            args.insert("session_modification".to_string(), json!(setting.as_str()));
+        }
         let mut put = |name: &str, value: &Option<String>| {
             if let Some(value) = value {
                 args.insert(name.to_string(), json!(value));
@@ -1199,5 +1232,19 @@ mod tests {
         // The id asked for stands in when the reply does not echo one.
         assert_eq!(group.channel, "wake-201");
         assert!(group.branches.is_empty());
+    }
+
+    #[test]
+    fn a_session_timer_off_and_a_barred_callee_go_out_as_the_server_reads_them() {
+        let mut args = serde_json::Map::new();
+        OriginateOptions::default()
+            .session_timer(SessionTimer::off())
+            .session_modification(crate::SessionModification::Barred)
+            .insert_into(&mut args);
+        assert_eq!(args.get("session_timer"), Some(&json!("off")));
+        assert_eq!(args.get("session_modification"), Some(&json!("barred")));
+        let mut args = serde_json::Map::new();
+        OriginateOptions::default().insert_into(&mut args);
+        assert!(args.get("session_modification").is_none());
     }
 }

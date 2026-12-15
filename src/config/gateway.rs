@@ -240,6 +240,34 @@ pub struct GatewayGroupConfig {
     /// ```
     #[serde(default)]
     pub allow_methods: Option<Vec<String>>,
+    /// Whether siphon may modify the session toward this group's peers: send
+    /// them a re-INVITE or an UPDATE on an established dialog. **`allowed` by
+    /// default.**
+    ///
+    /// `barred` is for a peer that fails the call on any in-dialog session
+    /// modification. It applies to the leg facing the group, by the same
+    /// membership `call.from_gateway()` answers from, whichever side placed
+    /// the call. On that leg siphon:
+    ///
+    /// - sends no re-INVITE and no UPDATE (BYE, ACK and INFO still go);
+    /// - runs no RFC 4028 session timer: no `Session-Expires`, `Min-SE` or
+    ///   `timer` tag on the INVITE it sends there or the 2xx it answers with, so
+    ///   no refresh is ever due. The other legs keep theirs;
+    /// - answers a hold, re-INVITE or UPDATE the other party sends itself;
+    /// - re-points the media of a transfer inside the media engine, which
+    ///   transcodes when the new party's codec differs.
+    ///
+    /// A controller sets it per leg instead (`session_modification` on `dial`
+    /// targets, `originate`, `accept_refer` and `replace_peer`).
+    ///
+    /// ```yaml
+    /// gateway:
+    ///   groups:
+    ///     - name: "strict-peer"
+    ///       session_modification: barred
+    /// ```
+    #[serde(default)]
+    pub session_modification: crate::b2bua::session_modification::SessionModification,
 }
 
 impl GatewayGroupConfig {

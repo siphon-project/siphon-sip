@@ -496,7 +496,7 @@ pub(crate) fn b2bua_accept_refer_call_dialling(
     media_profile: Option<String>,
     number_shape: Option<crate::script::api::numbers::NumberShape>,
     dial: &ReplacementDial,
-) -> Result<bool, TransparentDialRefused> {
+) -> Result<bool, AcceptReferRefusal> {
     let Some(control) = B2BUA_CONTROL.get() else {
         return Ok(false);
     };
@@ -525,16 +525,23 @@ pub(crate) fn effective_refer_mode(
     mode.unwrap_or(state.default_refer_mode)
 }
 
-/// An accept that names a leg to dial (an `{aor}`, a route set, headers, an
-/// identity) in a mode that relays the REFER and dials none: refused rather
-/// than accepted and ignored.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TransparentDialRefused;
+/// Why an `accept_refer` was refused, the held REFER left pending.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AcceptReferRefusal {
+    /// An accept that names a leg to dial (an `{aor}`, a route set, headers,
+    /// an identity) in a mode that relays the REFER and dials none: refused
+    /// rather than accepted and ignored.
+    TransparentDial,
+    /// A siphon-terminated transfer that would replace the peer of a party
+    /// barring session modification, whose media could follow the target only
+    /// by a re-INVITE to it: why.
+    SessionModificationBarred(String),
+}
 
 /// [`b2bua_accept_refer_call_dialling`] on the dispatcher in hand, from a
 /// thread already inside its runtime.
 ///
-/// Refused with [`TransparentDialRefused`], and the held REFER left pending,
+/// Refused with [`AcceptReferRefusal::TransparentDial`], and the held REFER left pending,
 /// when the effective mode is `transparent` (named, or the configured default)
 /// and `dial` names something only a dialled leg can use.
 #[allow(clippy::too_many_arguments)]
@@ -547,11 +554,16 @@ pub fn b2bua_accept_refer_with_state(
     media_profile: Option<String>,
     number_shape: Option<crate::script::api::numbers::NumberShape>,
     dial: &ReplacementDial,
-) -> Result<bool, TransparentDialRefused> {
-    if effective_refer_mode(state, mode) == crate::script::api::call::ReferMode::Transparent
-        && dial.names_a_dial()
+) -> Result<bool, AcceptReferRefusal> {
+    let effective = effective_refer_mode(state, mode);
+    if effective == crate::script::api::call::ReferMode::Transparent && dial.names_a_dial() {
+        return Err(AcceptReferRefusal::TransparentDial);
+    }
+    let held_on = state.call_actors.find_by_sip_call_id(sip_call_id);
+    if let Some(reason) = held_on
+        .and_then(|call_id| super::barred_transfer::held_refer_refusal(state, &call_id, effective))
     {
-        return Err(TransparentDialRefused);
+        return Err(AcceptReferRefusal::SessionModificationBarred(reason));
     }
     Ok(accept_pending_refer(
         state,
@@ -767,6 +779,14 @@ pub fn b2bua_replace_peer_with_state(
         });
     }
 
+    if let Some(reason) =
+        super::barred_transfer::unmovable_survivor(state, &internal_call_id, !replace_a_leg)
+    {
+        return Err(ReplaceError::SessionModificationBarred {
+            id: sip_call_id.to_string(),
+            reason,
+        });
+    }
     let dialed = b2bua_start_leg_replacement(
         &internal_call_id,
         replace_a_leg,

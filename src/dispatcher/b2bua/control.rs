@@ -1266,6 +1266,7 @@ fn dial_parallel(
             target.contact_host.as_deref(),
             target.contact_user.as_deref(),
             target.verify_server,
+            target.session_modification,
             &headers,
             target.aor.is_some(), // an AoR's route set is its binding's Path
             state,
@@ -1348,6 +1349,7 @@ fn sequential_dial_routes(
                 // The media profile its attempt is offered (see `dial_media`).
                 media_profile: target.profile,
                 verify_server: target.verify_server,
+                session_modification: target.session_modification,
                 ..Default::default()
             }
         })
@@ -1513,6 +1515,7 @@ mod tests {
             contact_host: None,
             contact_user: None,
             verify_server: None,
+            session_modification: None,
         }
     }
 

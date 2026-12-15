@@ -285,6 +285,10 @@ pub fn send_in_dialog_request_attempt(
         tracking_target,
         requested_session_expires,
     } = request;
+    // Never a session modification on a barred leg, whoever asked.
+    if refuse_barred_session_modification(state, call_id, on_a_leg, &method, tracking_target) {
+        return false;
+    }
     let Some(cseq) = state.call_actors.reserve_leg_cseq(call_id, on_a_leg) else {
         return false;
     };

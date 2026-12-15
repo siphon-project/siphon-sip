@@ -254,6 +254,34 @@ def reminders():
             "refresher": "uac",
         }
 
+    def test_a_session_timer_turned_off_is_recorded_as_off(self, harness):
+        import siphon
+
+        siphon.b2bua.originate(
+            to="sip:1@carrier.example", media=True, session_timer="off"
+        )
+        assert harness.b2bua.originates[-1]["session_timer"] == "off"
+        with pytest.raises(ValueError, match='"off"'):
+            siphon.b2bua.originate(
+                to="sip:1@carrier.example", media=True, session_timer="never"
+            )
+
+    def test_a_session_modification_is_recorded_and_checked(self, harness):
+        import siphon
+
+        siphon.b2bua.originate(
+            to="sip:1@carrier.example", media=True, session_modification="barred"
+        )
+        assert harness.b2bua.originates[-1]["session_modification"] == "barred"
+        siphon.b2bua.originate(to="sip:1@carrier.example", media=True)
+        assert harness.b2bua.originates[-1]["session_modification"] is None
+        with pytest.raises(ValueError, match="session_modification"):
+            siphon.b2bua.originate(
+                to="sip:1@carrier.example",
+                media=True,
+                session_modification="never",
+            )
+
     def test_no_session_timer_is_recorded_as_none(self, harness):
         import siphon
 

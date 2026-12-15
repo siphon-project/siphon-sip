@@ -108,7 +108,13 @@ impl PyB2buaControl {
     /// `session_timer={"expires": 1800, "min_se": 90, "refresher": "b2bua"}` runs
     /// an RFC 4028 session timer on the call over the `session_timer:` block,
     /// each key left out defaulting as in `call.session_timer()`. The INVITE asks
-    /// for it and the callee's 2xx says who refreshes.
+    /// for it and the callee's 2xx says who refreshes. `session_timer="off"`
+    /// runs none: no `Session-Expires` asked, so no refresh is ever sent.
+    ///
+    /// `session_modification="barred"` is for a callee that fails the call on
+    /// any re-INVITE or UPDATE: siphon sends it none and asks it for no session
+    /// timer. `"allowed"` overrides a barring gateway; `None` leaves it to
+    /// `gateway.groups[].session_modification`.
     ///
     /// `route=["<sip:orig@scscf.example.com;lr>"]` pre-loads a route set (RFC 3261
     /// §8.1.2): the entries go out as the INVITE's Route headers, in order, and
@@ -143,6 +149,7 @@ impl PyB2buaControl {
         content_type=None,
         session_timer=None,
         route=Vec::new(),
+        session_modification=None,
     ))]
     fn originate(
         &self,
@@ -161,13 +168,17 @@ impl PyB2buaControl {
         timeout: u32,
         body: Option<&Bound<'_, pyo3::types::PyAny>>,
         content_type: Option<&str>,
-        session_timer: Option<&Bound<'_, pyo3::types::PyDict>>,
+        session_timer: Option<&Bound<'_, pyo3::types::PyAny>>,
         route: Vec<String>,
+        session_modification: Option<&str>,
     ) -> PyResult<String> {
         use pyo3::exceptions::PyValueError;
 
-        let session_timer = session_timer.map(session_timer_from_dict).transpose()?;
-        let route = super::route_entries::route_set_from(&route)?;
+        let session_timer = session_timer.map(session_timer_from).transpose()?;
+        let route = originate_route(
+            super::route_entries::route_set_from(&route)?,
+            session_modification,
+        )?;
 
         // `sdp=` and `body=` are one slot with two spellings — `sdp=` is the
         // body carried as application/sdp, `body=` is the body with its type
@@ -253,12 +264,7 @@ impl PyB2buaControl {
             media: media_plan,
             session_timer,
         };
-        let placed = if route.is_empty() {
-            crate::dispatcher::b2bua_originate(params)
-        } else {
-            crate::dispatcher::b2bua_originate_with_route(params, route)
-        };
-        placed
+        crate::dispatcher::b2bua_originate_with_route(params, route)
             .map(|placed| placed.sip_call_id)
             .map_err(|error| PyValueError::new_err(error.to_string()))
     }
@@ -865,6 +871,46 @@ fn adopt_request(
         ))
 }
 
+/// Where `b2bua.originate()` places its call: the route set it pre-loads, and
+/// `session_modification` (`"barred"` for a callee that fails the call on any
+/// re-INVITE or UPDATE, `"allowed"`, or `None` to leave it to the callee's
+/// gateway). Another word is a `ValueError`.
+fn originate_route(
+    route: Vec<String>,
+    session_modification: Option<&str>,
+) -> PyResult<(
+    Vec<String>,
+    Option<crate::b2bua::session_modification::SessionModification>,
+)> {
+    let session_modification = session_modification
+        .map(crate::b2bua::session_modification::SessionModification::named)
+        .transpose()
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    Ok((route, session_modification))
+}
+
+/// `b2bua.originate(session_timer=...)`: `"off"` for no timer on the call,
+/// or a dict of `{expires, min_se, refresher}`.
+fn session_timer_from(
+    value: &Bound<'_, pyo3::types::PyAny>,
+) -> PyResult<crate::b2bua::session_timer::SessionTimerSetting> {
+    use crate::b2bua::session_timer::SessionTimerSetting;
+    use pyo3::exceptions::PyValueError;
+
+    if let Ok(name) = value.extract::<String>() {
+        if name == SessionTimerSetting::OFF {
+            return Ok(SessionTimerSetting::Off);
+        }
+        return Err(PyValueError::new_err(format!(
+            "b2bua.originate session_timer must be \"off\" or a dict, not {name:?}"
+        )));
+    }
+    let dict = value.cast::<pyo3::types::PyDict>().map_err(|_| {
+        PyValueError::new_err("b2bua.originate session_timer must be \"off\" or a dict")
+    })?;
+    session_timer_from_dict(dict).map(SessionTimerSetting::Run)
+}
+
 fn session_timer_from_dict(
     dict: &Bound<'_, pyo3::types::PyDict>,
 ) -> PyResult<crate::script::api::call::SessionTimerOverride> {
@@ -985,6 +1031,46 @@ mod tests {
                     refresher: SessionRefresher::Uas,
                 }
             );
+        });
+    }
+
+    #[test]
+    fn a_session_timer_of_off_runs_none_and_another_word_is_refused() {
+        use crate::b2bua::session_timer::SessionTimerSetting;
+        pyo3::Python::initialize();
+        Python::attach(|python| {
+            let off = pyo3::types::PyString::new(python, "off");
+            assert_eq!(
+                session_timer_from(off.as_any()).expect("off"),
+                SessionTimerSetting::Off
+            );
+            let word = pyo3::types::PyString::new(python, "never");
+            let error = session_timer_from(word.as_any()).expect_err("refused");
+            assert!(error.to_string().contains("\"off\""), "{error}");
+            let dict = PyDict::new(python);
+            dict.set_item("expires", 90).expect("a dict item");
+            assert!(matches!(
+                session_timer_from(dict.as_any()).expect("a timer"),
+                SessionTimerSetting::Run(_)
+            ));
+        });
+    }
+
+    /// `b2bua.originate(session_modification=…)` reaches the dispatcher on the
+    /// route the originate is placed with, beside its route set; another word
+    /// is a `ValueError`.
+    #[test]
+    fn an_originate_carries_the_session_modification_it_names() {
+        use crate::b2bua::session_modification::SessionModification;
+        pyo3::Python::initialize();
+        let route = vec!["<sip:orig@192.0.2.1;lr>".to_string()];
+        let placed = originate_route(route.clone(), Some("barred")).expect("barred");
+        assert_eq!(placed, (route, Some(SessionModification::Barred)));
+        let placed = originate_route(Vec::new(), None).expect("unnamed");
+        assert_eq!(placed.1, None);
+        Python::attach(|python| {
+            let error = originate_route(Vec::new(), Some("never")).expect_err("refused");
+            assert!(error.is_instance_of::<pyo3::exceptions::PyValueError>(python));
         });
     }
 

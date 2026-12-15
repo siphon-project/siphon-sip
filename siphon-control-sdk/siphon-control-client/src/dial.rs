@@ -68,6 +68,9 @@ pub enum DialTarget {
         /// Server certificate verification on this branch's outbound TLS. See
         /// [`DialTarget::verify_server`].
         verify_server: Option<bool>,
+        /// Whether siphon may re-INVITE or UPDATE this branch's party. See
+        /// [`DialTarget::session_modification`].
+        session_modification: Option<crate::SessionModification>,
     },
     /// An address of record, forked to every contact registered against it.
     ///
@@ -106,6 +109,9 @@ pub enum DialTarget {
         /// Server certificate verification on every branch the AoR expands
         /// to. See [`DialTarget::verify_server`].
         verify_server: Option<bool>,
+        /// Whether siphon may re-INVITE or UPDATE every branch the AoR
+        /// expands to. See [`DialTarget::session_modification`].
+        session_modification: Option<crate::SessionModification>,
     },
 }
 
@@ -144,6 +150,7 @@ impl DialTarget {
             profile: None,
             offer: None,
             verify_server: None,
+            session_modification: None,
         }
     }
 
@@ -166,6 +173,7 @@ impl DialTarget {
             profile: None,
             offer: None,
             verify_server: None,
+            session_modification: None,
         }
     }
 
@@ -201,6 +209,7 @@ impl DialTarget {
             profile: None,
             offer: None,
             verify_server: None,
+            session_modification: None,
         }
     }
 
@@ -218,6 +227,7 @@ impl DialTarget {
             profile: None,
             offer: None,
             verify_server: None,
+            session_modification: None,
         }
     }
 
@@ -324,6 +334,25 @@ impl DialTarget {
             Self::Uri { contact_user, .. } | Self::Aor { contact_user, .. } => {
                 *contact_user = Some(user.into());
             }
+        }
+        self
+    }
+
+    /// Whether siphon may send this branch's party (every party an AoR
+    /// expands to) a re-INVITE or UPDATE. [`SessionModification::Barred`](crate::SessionModification::Barred)
+    /// is for a peer that fails the call on either: no session timer runs
+    /// toward it and siphon answers the other party's re-offers itself. Left
+    /// unset, the gateway group the branch routes to decides.
+    pub fn session_modification(mut self, setting: crate::SessionModification) -> Self {
+        match &mut self {
+            Self::Uri {
+                session_modification,
+                ..
+            }
+            | Self::Aor {
+                session_modification,
+                ..
+            } => *session_modification = Some(setting),
         }
         self
     }
@@ -442,6 +471,7 @@ impl DialTarget {
                 offer,
                 reroute_after_progress,
                 verify_server,
+                session_modification,
             } => {
                 // A bare URI with no overrides is a plain string on the wire —
                 // the shape the server's own examples use. An identity counts
@@ -458,6 +488,7 @@ impl DialTarget {
                     && offer.is_none()
                     && reroute_after_progress.is_none()
                     && verify_server.is_none()
+                    && session_modification.is_none()
                 {
                     return json!(uri);
                 }
@@ -467,6 +498,9 @@ impl DialTarget {
                 }
                 if !route.is_empty() {
                     object.insert("route".to_string(), json!(route));
+                }
+                if let Some(setting) = session_modification {
+                    object.insert("session_modification".to_string(), json!(setting.as_str()));
                 }
                 (
                     headers,
@@ -491,8 +525,12 @@ impl DialTarget {
                 offer,
                 reroute_after_progress,
                 verify_server,
+                session_modification,
             } => {
                 object.insert("aor".to_string(), json!(aor));
+                if let Some(setting) = session_modification {
+                    object.insert("session_modification".to_string(), json!(setting.as_str()));
+                }
                 (
                     headers,
                     identity,
@@ -1252,6 +1290,7 @@ mod tests {
             profile: None,
             offer: None,
             verify_server: None,
+            session_modification: None,
         };
         assert_eq!(
             target.to_json(),
@@ -1657,6 +1696,27 @@ mod tests {
         assert_eq!(
             json.get("from").and_then(|v| v.as_str()),
             Some("sip:2025550100@pbx.example")
+        );
+    }
+
+    #[test]
+    fn a_targets_session_modification_goes_out_on_either_form() {
+        use crate::SessionModification;
+        assert_eq!(
+            DialTarget::uri("sip:+15550199@trunk.example")
+                .session_modification(SessionModification::Barred)
+                .to_json(),
+            json!({"uri": "sip:+15550199@trunk.example", "session_modification": "barred"})
+        );
+        assert_eq!(
+            DialTarget::aor("sip:204@pbx.example")
+                .session_modification(SessionModification::Allowed)
+                .to_json(),
+            json!({"aor": "sip:204@pbx.example", "session_modification": "allowed"})
+        );
+        assert_eq!(
+            DialTarget::uri("sip:+15550199@trunk.example").to_json(),
+            json!("sip:+15550199@trunk.example")
         );
     }
 }

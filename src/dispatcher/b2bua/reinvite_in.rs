@@ -78,6 +78,11 @@ pub fn handle_b2bua_reinvite(
     if refuse_too_brief_refresh(&call_id, &inbound, &message, state) {
         return;
     }
+    // A barred party may not require the session timer (`session_modification_bar`).
+    let barred = leg_session_modification_barred(state, &call_id, from_a_leg);
+    if refuse_required_timer_from_barred_party(&inbound, &message, barred, state) {
+        return;
+    }
 
     // A colleague is being moved onto or off this call (`adopt_peer`): its
     // media is being re-pointed, and a re-INVITE crossing that is glare.
@@ -241,6 +246,26 @@ pub fn handle_b2bua_reinvite(
         // The 200 repeats the session in force, which makes it an offer: the
         // caller's ACK answers it, and is read as such.
         super::refresh_answer::answer_offerless_refresh(&inbound, &message, &call_id, state);
+        return;
+    }
+
+    // The other party's session may not be modified: siphon answers the offer
+    // itself and it goes no further (see `session_modification_bar`).
+    if leg_session_modification_barred(state, &call_id, !from_a_leg) {
+        let offerer = Offerer {
+            from_a_leg,
+            b_leg_branch: winner_b_leg.as_ref().map(|leg| leg.branch.as_str()),
+        };
+        answer_offer_toward_barred_leg(
+            &inbound,
+            &message,
+            &call_id,
+            offerer,
+            false,
+            in_force,
+            "re-INVITE",
+            state,
+        );
         return;
     }
 

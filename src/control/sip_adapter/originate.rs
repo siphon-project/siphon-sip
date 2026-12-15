@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::b2bua::actor::DialBranch;
-use crate::b2bua::session_timer::{SessionTimerField, SessionTimerFields, SessionTimerOverride};
+use crate::b2bua::session_timer::{SessionTimerField, SessionTimerFields, SessionTimerSetting};
 use crate::control::protocol::{ControlErrorCode, ControlResult};
 use crate::control::registry::ControlBus;
 use crate::control::AdapterCommand;
@@ -25,12 +25,15 @@ pub(super) trait OriginatePlacer {
     /// Stage a call to one URI (`args.to`), presenting `contact_host` as the
     /// host and `contact_user` as the user part of siphon's own Contact when
     /// they name one, and anchoring it with `media_flags` over its profile.
+    /// `session_modification` bars or allows re-INVITE and UPDATE toward the
+    /// callee; `None` takes its gateway group's default.
     fn prepare(
         &self,
         params: OriginateParams,
         contact_host: Option<String>,
         contact_user: Option<String>,
         media_flags: Option<MediaFlags>,
+        session_modification: Option<crate::b2bua::session_modification::SessionModification>,
     ) -> Result<PreparedOriginate, OriginateError>;
     /// Send a staged call's INVITE.
     fn dial(&self, prepared: &PreparedOriginate) -> bool;
@@ -54,12 +57,14 @@ impl OriginatePlacer for RunningB2bua {
         contact_host: Option<String>,
         contact_user: Option<String>,
         media_flags: Option<MediaFlags>,
+        session_modification: Option<crate::b2bua::session_modification::SessionModification>,
     ) -> Result<PreparedOriginate, OriginateError> {
         crate::dispatcher::b2bua_originate_prepare_with_contact_host(
             params,
             contact_host,
             contact_user,
             media_flags,
+            session_modification,
         )
     }
 
@@ -192,6 +197,19 @@ pub(super) fn originate_on(
         Ok(session_timer) => session_timer,
         Err(message) => return ControlResult::error(ControlErrorCode::BadRequest, message),
     };
+    let session_modification = match args
+        .as_object()
+        .map(super::session_modification::parse_session_modification)
+        .transpose()
+    {
+        Ok(setting) => setting.flatten(),
+        Err(error) => {
+            return ControlResult::error(
+                ControlErrorCode::BadRequest,
+                format!("originate args.{error}"),
+            )
+        }
+    };
     // The host and user part of siphon's own Contact on the call, or on every
     // leg of an `{aor}` group: refused here, before anything is placed, when
     // either is not one siphon can put there.
@@ -295,12 +313,19 @@ pub(super) fn originate_on(
                 contact_host,
                 contact_user,
                 media_flags,
+                session_modification,
             },
         );
     }
     let params = OriginateParams { to, ..params };
 
-    let prepared = match placer.prepare(params, contact_host, contact_user, media_flags) {
+    let prepared = match placer.prepare(
+        params,
+        contact_host,
+        contact_user,
+        media_flags,
+        session_modification,
+    ) {
         Ok(prepared) => prepared,
         Err(error) => return originate_error(error),
     };
@@ -425,6 +450,9 @@ struct AorOriginate<'a> {
     contact_user: Option<String>,
     /// Every leg's overrides of the anchor profile (`args.media_flags`).
     media_flags: Option<MediaFlags>,
+    /// Every leg's `args.session_modification`; `None` takes each leg's
+    /// gateway default.
+    session_modification: Option<crate::b2bua::session_modification::SessionModification>,
 }
 
 /// The deadline of a whole group when the controller names none: one ring
@@ -472,6 +500,7 @@ fn originate_aor(
     for target in &mut targets {
         target.contact_host.clone_from(&request.contact_host);
         target.contact_user.clone_from(&request.contact_user);
+        target.session_modification = request.session_modification;
     }
     // Every leg's To is the AoR as it is registered, however the controller
     // spelled it; each leg's Request-URI is its own contact.
@@ -765,16 +794,19 @@ pub(super) fn parse_privacy(
 /// `b2bua.originate(session_timer=...)` use ([`SessionTimerFields`]): a key no
 /// timer has, a refresher that is not `uac`, `uas` or `b2bua`, or an interval
 /// that is not a whole number of seconds is refused. Absent or `null` runs the
-/// configured timer, if any.
+/// configured timer, if any; `"off"` runs none, whatever the block says.
 pub(super) fn parse_session_timer(
     value: Option<&serde_json::Value>,
-) -> Result<Option<SessionTimerOverride>, String> {
+) -> Result<Option<SessionTimerSetting>, String> {
     let object = match value {
         None | Some(serde_json::Value::Null) => return Ok(None),
+        Some(serde_json::Value::String(name)) if name == SessionTimerSetting::OFF => {
+            return Ok(Some(SessionTimerSetting::Off))
+        }
         Some(serde_json::Value::Object(object)) => object,
         Some(_) => {
             return Err(
-                "originate args.session_timer must be an object: {expires, min_se, refresher}"
+                "originate args.session_timer must be \"off\" or an object: {expires, min_se, refresher}"
                     .to_string(),
             )
         }
@@ -806,7 +838,7 @@ pub(super) fn parse_session_timer(
     }
     fields
         .build()
-        .map(Some)
+        .map(|timer| Some(SessionTimerSetting::Run(timer)))
         .map_err(|message| format!("originate args.session_timer.{message}"))
 }
 
@@ -867,6 +899,7 @@ pub(crate) mod staged {
                 Option<String>,
                 Option<String>,
                 Option<crate::rtpengine::media_flags::MediaFlags>,
+                Option<crate::b2bua::session_modification::SessionModification>,
             ) -> Result<PreparedOriginate, OriginateError>
             + Send
             + Sync,
@@ -902,8 +935,15 @@ pub(crate) mod staged {
             contact_host: Option<String>,
             contact_user: Option<String>,
             media_flags: Option<crate::rtpengine::media_flags::MediaFlags>,
+            session_modification: Option<crate::b2bua::session_modification::SessionModification>,
         ) -> Result<PreparedOriginate, OriginateError> {
-            (self.prepare)(params, contact_host, contact_user, media_flags)
+            (self.prepare)(
+                params,
+                contact_host,
+                contact_user,
+                media_flags,
+                session_modification,
+            )
         }
 
         fn dial(&self, prepared: &PreparedOriginate) -> bool {

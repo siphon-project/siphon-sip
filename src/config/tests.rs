@@ -7326,3 +7326,23 @@ fn a_gateway_destination_proxy_is_parsed_and_a_bad_one_refused_at_load() {
         "{error}"
     );
 }
+
+#[test]
+fn gateway_session_modification_is_allowed_by_default_and_reads_barred() {
+    use crate::b2bua::session_modification::SessionModification;
+    let config = base_yaml(&gateway_with_allow("")).expect("a group with no session_modification");
+    let group = &config.gateway.expect("gateway block").groups[0];
+    assert_eq!(group.session_modification, SessionModification::Allowed);
+
+    let config = base_yaml(&gateway_with_allow("      session_modification: barred\n"))
+        .expect("session_modification: barred");
+    let group = &config.gateway.expect("gateway block").groups[0];
+    assert_eq!(group.session_modification, SessionModification::Barred);
+
+    let error = base_yaml(&gateway_with_allow("      session_modification: off\n"))
+        .expect_err("an unknown value is refused at load");
+    assert!(
+        error.to_string().contains("session_modification"),
+        "{error}"
+    );
+}

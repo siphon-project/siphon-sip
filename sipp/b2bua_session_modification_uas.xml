@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE scenario SYSTEM "sipp.dtd">
+
+<!--
+  Barred session modification, the callee (B-leg): a peer that fails the call
+  on any re-INVITE or UPDATE.
+
+  The INVITE must ask for no session timer (no Session-Expires, Min-SE or
+  timer tag, although the caller's INVITE carried them). INVITE -> 200 -> ACK,
+  then only the BYE. A re-INVITE or UPDATE in between is answered 488 and
+  fails the run.
+-->
+<scenario name="B2BUA barred session modification UAS">
+
+  <recv request="INVITE" crlf="true">
+    <action>
+      <ereg regexp="." search_in="hdr" header="Session-Expires:" check_it_inverse="true" assign_to="junk" />
+      <ereg regexp="." search_in="hdr" header="Min-SE:" check_it_inverse="true" assign_to="junk" />
+      <ereg regexp="timer" search_in="hdr" header="Supported:" check_it_inverse="true" assign_to="junk" />
+    </action>
+  </recv>
+
+  <send retrans="500">
+    <![CDATA[
+SIP/2.0 200 OK
+[last_Via:]
+[last_From:]
+[last_To:];tag=[pid]SIPpTagB[call_number]
+[last_Call-ID:]
+[last_CSeq:]
+Contact: <sip:bob@[local_ip]:[local_port];transport=[transport]>
+Allow: INVITE, ACK, CANCEL, BYE, OPTIONS, INFO
+Content-Type: application/sdp
+Content-Length: [len]
+
+v=0
+o=bob 53655765 1 IN IP[local_ip_type] [local_ip]
+s=-
+c=IN IP[media_ip_type] [media_ip]
+t=0 0
+m=audio [media_port] RTP/AVP 0
+a=rtpmap:0 PCMU/8000
+]]>
+  </send>
+
+  <recv request="ACK" timeout="5000" />
+
+  <recv request="INVITE" optional="true" next="refuse" />
+  <recv request="UPDATE" optional="true" next="refuse" />
+  <recv request="BYE" timeout="70000" />
+
+  <send next="done">
+    <![CDATA[
+SIP/2.0 200 OK
+[last_Via:]
+[last_From:]
+[last_To:]
+[last_Call-ID:]
+[last_CSeq:]
+Content-Length: 0
+
+]]>
+  </send>
+
+  <label id="refuse" />
+  <send>
+    <![CDATA[
+SIP/2.0 488 Not Acceptable Here
+[last_Via:]
+[last_From:]
+[last_To:]
+[last_Call-ID:]
+[last_CSeq:]
+Content-Length: 0
+
+]]>
+  </send>
+  <!-- Nothing ever arrives here: the run fails on this timeout. -->
+  <recv request="MESSAGE" timeout="500" />
+
+  <label id="done" />
+
+  <Reference variables="junk" />
+
+</scenario>

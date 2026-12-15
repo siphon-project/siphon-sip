@@ -260,6 +260,7 @@ fn route_target() -> RouteTarget {
         contact_host: None,
         contact_user: None,
         verify_server: None,
+        session_modification: None,
     }
 }
 

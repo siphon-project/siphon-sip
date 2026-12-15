@@ -83,7 +83,7 @@ pub struct OriginateParams {
     pub media: OriginateMedia,
     /// The RFC 4028 session timer the script set on the originate, over the
     /// `session_timer:` block. `None` runs the configured one, if any.
-    pub session_timer: Option<crate::script::api::call::SessionTimerOverride>,
+    pub session_timer: Option<crate::b2bua::session_timer::SessionTimerSetting>,
 }
 
 /// Where an originate goes when it rings a registered contact rather than a
@@ -135,6 +135,10 @@ pub struct OriginateRoute {
     /// callee's 2xx is answered. Only an offerless [`OriginateMedia::Anchor`]
     /// takes them; anything else is refused rather than placed without them.
     pub media_flags: Option<crate::rtpengine::media_flags::MediaFlags>,
+    /// Whether the callee may be sent a re-INVITE or UPDATE (the verb's
+    /// `session_modification`); `None` takes the default of the gateway group
+    /// the leg routes to (see `session_modification_bar`).
+    pub session_modification: Option<crate::b2bua::session_modification::SessionModification>,
 }
 
 /// Why an originate was refused. Each variant maps to its own control-plane
@@ -236,22 +240,32 @@ pub fn prepare_originate(
     prepare_originate_routed(state, params, &OriginateRoute::default())
 }
 
-/// [`b2bua_originate`] with a pre-loaded route set (RFC 3261 §8.1.2): `route`
-/// is carried as the INVITE's Route headers, and its CANCEL and the ACK of a
+/// [`b2bua_originate`] placed as `route` says: its route set (RFC 3261
+/// §8.1.2) is carried as the INVITE's Route headers, and its CANCEL and the ACK of a
 /// failure copy them (§9.1, §17.1.1.3). With no `next_hop` the INVITE goes to
 /// the topmost entry (§16.6 step 6). What an application server needs to hand
 /// a request it originates to its S-CSCF with the session case in the Route
-/// entry (TS 24.229 §5.7.3), which steering the INVITE there cannot say.
+/// entry (TS 24.229 §5.7.3), which steering the INVITE there cannot say. Its
+/// `session_modification` bars or allows re-INVITEs and UPDATEs toward the
+/// callee (`b2bua.originate(session_modification=…)`).
 pub fn b2bua_originate_with_route(
     params: OriginateParams,
-    route: Vec<String>,
+    (route, session_modification): (
+        Vec<String>,
+        Option<crate::b2bua::session_modification::SessionModification>,
+    ),
 ) -> Result<PreparedOriginate, OriginateError> {
+    let route = OriginateRoute {
+        route,
+        session_modification,
+        ..OriginateRoute::default()
+    };
     let Some(control) = B2BUA_CONTROL.get() else {
         return Err(OriginateError::Unavailable(
             "b2bua is not running — nothing to originate from".to_string(),
         ));
     };
-    dial_in_process(prepare_originate_with_route(&control.state, params, route)?)
+    dial_in_process(prepare_originate_routed(&control.state, params, &route)?)
 }
 
 /// Dial an originate staged for the in-process `b2bua.originate()` surface.
@@ -273,6 +287,7 @@ fn dial_in_process(prepared: PreparedOriginate) -> Result<PreparedOriginate, Ori
 
 /// [`prepare_originate`] with a pre-loaded route set, on the dispatcher the
 /// caller already holds (see [`b2bua_originate_with_route`]).
+#[cfg(test)]
 pub fn prepare_originate_with_route(
     state: &DispatcherState,
     params: OriginateParams,
@@ -419,6 +434,12 @@ pub fn prepare_originate_routed(
     );
     let identity = state.identity.load();
     let allow = allow_toward(state, || Some(destination.ip()));
+    let (session_modification, timer_off) = super::originated_session_modification(
+        state,
+        route.session_modification,
+        (&routing_uri, destination),
+        params.session_timer.as_ref(),
+    );
     let mut invite = build_originate_invite(
         &params,
         target_uri,
@@ -436,8 +457,11 @@ pub fn prepare_originate_routed(
                 .or(identity.server.as_deref()),
             allow: allow_value(&allow),
         },
-        session_timer_policy_for(state, params.session_timer.as_ref()),
+        session_timer_policy_for(state, params.session_timer.as_ref()).filter(|_| !timer_off),
     )?;
+    if timer_off {
+        super::withdraw_session_timer(&mut invite.headers);
+    }
     // The binding's Path, as the route set the INVITE carries (RFC 3261
     // §8.1.2, RFC 3327 §5.3). Its CANCEL copies it (§9.1).
     if !route.route.is_empty() {
@@ -504,6 +528,7 @@ pub fn prepare_originate_routed(
         },
     );
     leg.dialog.local_contact = Some(contact);
+    leg.session_modification = Some(session_modification);
     leg.dialog.local_from_uri = invite.headers.from().cloned();
     leg.dialog.remote_to_uri = invite.headers.to().cloned();
     if !invite.body.is_empty() {
@@ -562,7 +587,8 @@ pub fn prepare_originate_routed(
         // challenges with its credentials. The `originate` verb carries none of
         // its own — a controller should not be shipping trunk passwords over
         // the control rail when the gateway already holds them.
-        call.outbound_credentials = originate_gateway_credentials(&routing_uri, destination);
+        call.outbound_credentials =
+            super::b_leg::originate_gateway_credentials(&routing_uri, destination);
     }
     state
         .call_event_receivers
@@ -1316,25 +1342,6 @@ pub(super) fn with_invite_route_set(
         Some(invite) => ack_with_invite_routes(ack, &invite),
         None => ack,
     }
-}
-
-/// The credentials of the configured gateway an originate is aimed at, if any.
-///
-/// The originate twin of the stamp `b2bua_send_b_leg_invite` does for a dialled
-/// leg, and matched the same way: by configured hostname, then by resolved
-/// address.
-fn originate_gateway_credentials(
-    routing_uri: &str,
-    destination: SocketAddr,
-) -> Option<Arc<crate::auth::StoredCredentials>> {
-    let manager = crate::script::api::gateway_manager()?;
-    let (group, credentials) = gateway_credentials_for(manager, routing_uri, destination)?;
-    debug!(
-        %group,
-        username = %credentials.username,
-        "originate: this gateway's configured credentials will answer its challenges"
-    );
-    Some(credentials)
 }
 
 /// What the callee's 2xx settles on the dialog of a call siphon placed besides

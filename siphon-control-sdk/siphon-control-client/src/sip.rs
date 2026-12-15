@@ -1968,6 +1968,7 @@ mod tests {
                         contact_host: None,
                         contact_user: None,
                         verify_server: None,
+                        session_modification: None,
                     },
                 ],
                 Some("sequential"),

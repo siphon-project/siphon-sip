@@ -101,6 +101,36 @@ impl SessionTimerOverride {
     }
 }
 
+/// The session timer a script or a controller set on one call: one of its own,
+/// or none at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionTimerSetting {
+    /// No RFC 4028 session timer on the call, whatever the `session_timer:`
+    /// block says: no `Session-Expires` asked or granted on any of its legs,
+    /// so no refresh is ever due (`session_timer: "off"`).
+    Off,
+    /// This timer, over the `session_timer:` block.
+    Run(SessionTimerOverride),
+}
+
+impl SessionTimerSetting {
+    /// The name of the setting that turns the session timer off.
+    pub const OFF: &'static str = "off";
+
+    /// The timer it runs, `None` when it is off.
+    pub fn timer(&self) -> Option<&SessionTimerOverride> {
+        match self {
+            Self::Off => None,
+            Self::Run(timer) => Some(timer),
+        }
+    }
+
+    /// Whether it turns the session timer off.
+    pub fn is_off(&self) -> bool {
+        matches!(self, Self::Off)
+    }
+}
+
 /// One field of a session timer given as a map, `{expires, min_se, refresher}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionTimerField {

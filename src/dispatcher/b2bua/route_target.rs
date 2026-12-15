@@ -29,6 +29,8 @@ pub struct RouteTarget {
     pub contact_user: Option<String>,
     /// This attempt's server verification: see [`DialTarget::verify_server`](crate::dispatcher::DialTarget::verify_server).
     pub verify_server: Option<bool>,
+    /// This attempt's session modification: see [`DialTarget::session_modification`](crate::dispatcher::DialTarget::session_modification).
+    pub session_modification: Option<crate::b2bua::session_modification::SessionModification>,
 }
 
 /// The failover queue a `route` verb's targets become: R-URI carriers, as
@@ -60,6 +62,7 @@ pub(super) fn route_verb_routes(
                 contact_host: target.contact_host,
                 contact_user: target.contact_user,
                 verify_server: target.verify_server,
+                session_modification: target.session_modification,
                 ..Default::default()
             }
         })

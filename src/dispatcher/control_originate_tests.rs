@@ -68,15 +68,18 @@ pub(super) fn controller_on(app: &str, dispatcher: TestDispatcher) -> Controller
         OriginateRail {
             bus: Arc::clone(&bus),
             dispatcher: Arc::clone(&dispatcher) as Arc<dyn DispatcherHandle>,
-            prepare: Box::new(move |params, contact_host, contact_user, media_flags| {
-                prepare_originate_with_contact_host(
-                    &staged_on.state,
-                    params,
-                    contact_host,
-                    contact_user,
-                    media_flags,
-                )
-            }),
+            prepare: Box::new(
+                move |params, contact_host, contact_user, media_flags, session_modification| {
+                    prepare_originate_with_contact_host(
+                        &staged_on.state,
+                        params,
+                        contact_host,
+                        contact_user,
+                        media_flags,
+                        session_modification,
+                    )
+                },
+            ),
             dial: Box::new(move |prepared| dial_originate(&dialled_on.state, prepared)),
             create_group: Box::new(move |spec, sink| {
                 create_originate_group(&grouped_on.state, spec, sink)

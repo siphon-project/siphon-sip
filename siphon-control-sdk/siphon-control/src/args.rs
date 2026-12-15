@@ -70,7 +70,32 @@ pub(crate) fn extract_route_target(item: &Bound<'_, PyAny>) -> PyResult<RouteTar
         contact_host,
         contact_user,
         verify_server: optional_verify_server(dict)?,
+        session_modification: optional_session_modification(dict)?,
     })
+}
+
+/// A target's `session_modification`: `"allowed"`, `"barred"`, or absent for
+/// the gateway group's default. `ValueError` for anything else, as the server
+/// refuses it.
+pub(crate) fn optional_session_modification(
+    dict: &Bound<'_, pyo3::types::PyDict>,
+) -> PyResult<Option<siphon_control_client::SessionModification>> {
+    session_modification_named(optional_string(dict, "session_modification")?)
+}
+
+/// The `session_modification=` keyword of a verb, read as
+/// [`optional_session_modification`] reads a target's.
+pub(crate) fn session_modification_named(
+    name: Option<String>,
+) -> PyResult<Option<siphon_control_client::SessionModification>> {
+    match name.as_deref() {
+        None => Ok(None),
+        Some("allowed") => Ok(Some(siphon_control_client::SessionModification::Allowed)),
+        Some("barred") => Ok(Some(siphon_control_client::SessionModification::Barred)),
+        Some(other) => Err(PyValueError::new_err(format!(
+            "session_modification must be \"allowed\" or \"barred\", not {other:?}"
+        ))),
+    }
 }
 
 /// Read a target's `route`: the route set its INVITE carries, a list of Route
@@ -148,6 +173,7 @@ fn extract_dial_target(item: &Bound<'_, PyAny>) -> PyResult<DialTarget> {
     let profile = optional_string(dict, "profile")?;
     let offer = extract_dial_offer(optional_string(dict, "offer")?)?;
     let verify_server = optional_verify_server(dict)?;
+    let session_modification = optional_session_modification(dict)?;
     let route = extract_route_set(dict)?;
     let headers = match dict.get_item("headers")? {
         Some(value) if !value.is_none() => extract_headers(&value)?,
@@ -179,6 +205,7 @@ fn extract_dial_target(item: &Bound<'_, PyAny>) -> PyResult<DialTarget> {
             profile: None,
             offer: None,
             verify_server: None,
+            session_modification: None,
         },
         (None, Some(aor)) => {
             if next_hop.is_some() {
@@ -222,6 +249,9 @@ fn extract_dial_target(item: &Bound<'_, PyAny>) -> PyResult<DialTarget> {
     }
     if let Some(offer) = offer {
         target = target.offer(offer);
+    }
+    if let Some(setting) = session_modification {
+        target = target.session_modification(setting);
     }
     if let Some(verify_server) = verify_server {
         target = target.verify_server(verify_server);
@@ -667,6 +697,14 @@ pub(crate) fn originate_media(
 /// `ValueError` for another key or a refresher that is not `uac`, `uas` or
 /// `b2bua`, `TypeError` for an interval that is not an int.
 pub(crate) fn extract_session_timer(object: &Bound<'_, PyAny>) -> PyResult<SessionTimer> {
+    if let Ok(name) = object.extract::<String>() {
+        if name == "off" {
+            return Ok(SessionTimer::off());
+        }
+        return Err(PyValueError::new_err(format!(
+            "session_timer must be \"off\" or a dict, not {name:?}"
+        )));
+    }
     let dict = object.cast::<pyo3::types::PyDict>().map_err(|_| {
         PyTypeError::new_err(
             "session_timer must be a dict: {\"expires\", \"min_se\", \"refresher\"}",

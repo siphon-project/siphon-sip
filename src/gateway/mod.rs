@@ -31,6 +31,7 @@ mod lookup;
 #[cfg(test)]
 mod lookup_tests;
 pub mod outbound_proxy;
+mod session_modification;
 pub mod source;
 pub mod view;
 
@@ -395,6 +396,8 @@ pub struct DispatcherGroup {
     /// `gateway.groups[].allow_methods` as an `Allow` value. `None` = every
     /// method siphon implements — see [`allow_methods`].
     allow_methods: Option<Arc<str>>,
+    /// `gateway.groups[].session_modification` — see [`session_modification`].
+    session_modification: crate::b2bua::session_modification::SessionModification,
 }
 
 /// Who created a [`DispatcherGroup`].
@@ -426,6 +429,7 @@ impl DispatcherGroup {
             inbound_limits: None,
             inbound_state: None,
             allow_methods: None,
+            session_modification: Default::default(),
         };
         // Startup resolution — sync context, `to_socket_addrs` is fine here.
         group.refresh_member_ips();
@@ -458,6 +462,7 @@ impl DispatcherGroup {
             inbound_limits: None,
             inbound_state: None,
             allow_methods: None,
+            session_modification: Default::default(),
         };
         group.refresh_member_ips();
         group
@@ -775,6 +780,8 @@ pub struct DispatcherManager {
     inbound: inbound_limit::InboundLimitRegistry,
     /// `Allow` sets of the groups that narrow it.
     allow: allow_methods::AllowMethodsRegistry,
+    /// The groups that bar session modification toward their peers.
+    barring: session_modification::BarringGroups,
     /// Every group's `listener`, once each: read on every relay and B2BUA
     /// dial, so a node where no group sets one answers from one atomic load.
     call_listeners: lookup::CallListeners,
@@ -795,6 +802,7 @@ impl DispatcherManager {
             prober_runtime: std::sync::OnceLock::new(),
             inbound: inbound_limit::InboundLimitRegistry::new(),
             allow: allow_methods::AllowMethodsRegistry::new(),
+            barring: session_modification::BarringGroups::new(),
             call_listeners: lookup::CallListeners::default(),
         }
     }
@@ -811,6 +819,7 @@ impl DispatcherManager {
         self.groups.insert(name.clone(), Arc::clone(&group));
         self.inbound.rebuild(&self.groups);
         self.allow.rebuild(&self.groups);
+        self.barring.rebuild(&self.groups);
         self.call_listeners.rebuild(&self.groups);
         self.republish_view();
         self.start_prober(name, &group);
@@ -829,6 +838,7 @@ impl DispatcherManager {
             self.inbound.rebuild(&self.groups);
             self.allow.forget(name);
             self.allow.rebuild(&self.groups);
+            self.barring.rebuild(&self.groups);
             self.call_listeners.rebuild(&self.groups);
             self.republish_view();
         }

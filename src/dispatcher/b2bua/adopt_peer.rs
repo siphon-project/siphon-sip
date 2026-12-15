@@ -336,6 +336,14 @@ pub fn b2bua_adopt_peer_with_state(
             restore_engine(state, request.target_call_id, &plan);
         }
         release_claims(state, request.target_call_id, request.from_call_id);
+        // A colleague that bars session modification can be moved only by the
+        // re-INVITE it refuses (see `session_modification_bar`).
+        if bars_session_modification(state, &resolved.colleague_leg) {
+            return Err(refused(
+                crate::b2bua::session_modification::SESSION_MODIFICATION_BARRED,
+                "the colleague bars re-INVITE and UPDATE, so it cannot be moved",
+            ));
+        }
         return Err(refused(
             "busy",
             "the colleague could not be sent a re-INVITE",

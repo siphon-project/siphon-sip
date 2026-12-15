@@ -89,6 +89,10 @@ pub struct DialTarget {
     /// a SIP domain (RFC 5922 §7). Wins over the gateway the branch routes to
     /// and over `tls.verify_server`; `None` leaves it to them.
     pub verify_server: Option<bool>,
+    /// Whether siphon may modify the session on this branch's leg: `barred`
+    /// for a peer that fails the call on any re-INVITE or UPDATE. `None` leaves
+    /// it to the gateway group the leg faces (see `session_modification_bar`).
+    pub session_modification: Option<crate::b2bua::session_modification::SessionModification>,
     /// The registered AoR this target is a contact of, when it came from an
     /// `{aor}` target ([`dial_targets_for_aor`]). What the branch's events name
     /// as the AoR it was dialled for; `None` for a URI dialled as written.
