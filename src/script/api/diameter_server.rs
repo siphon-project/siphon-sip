@@ -654,6 +654,7 @@ impl PyDiameterAnswer {
         self.take_copied(code, vendor)?;
         let mut msg = self.lock_mut()?;
         msg.remove(code, vendor);
+        crate::diameter::non3gpp::application_flags(msg.application_id, &mut avp);
         msg.avps.push(avp);
         Ok(())
     }
@@ -686,12 +687,13 @@ impl PyDiameterAnswer {
     ) -> PyResult<()> {
         let (code, name_vendor) = resolve_code(code_or_name)?;
         let vendor = if vendor != 0 { vendor } else { name_vendor };
-        let avp = build_avp(code, vendor, value)?;
+        let mut avp = build_avp(code, vendor, value)?;
         let replaces_copy = self.take_copied(code, vendor)?;
         let mut msg = self.lock_mut()?;
         if replaces_copy {
             msg.remove(code, vendor);
         }
+        crate::diameter::non3gpp::application_flags(msg.application_id, &mut avp);
         msg.avps.push(avp);
         Ok(())
     }

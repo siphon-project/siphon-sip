@@ -449,7 +449,10 @@ pub fn encode_vendor_specific_app_id(vendor_id: u32, auth_app_id: u32) -> Vec<u8
 /// (TS 29.219 clause 5.2), and every command lists Auth-Application-Id on
 /// its own (clauses 5.6.2 to 5.6.7).
 pub fn encode_application_identity(vendor_id: u32, application_id: u32) -> Vec<u8> {
-    if application_id == dictionary::SY_APP_ID {
+    if matches!(
+        application_id,
+        dictionary::SY_APP_ID | dictionary::SWM_APP_ID | dictionary::S6B_APP_ID
+    ) {
         return encode_avp_u32(dictionary::avp::AUTH_APPLICATION_ID, application_id);
     }
     let mut identity = encode_avp_u32(dictionary::avp::AUTH_SESSION_STATE, 1);
@@ -939,6 +942,8 @@ pub fn command_name(code: u32, is_request: bool) -> &'static str {
         (258, false) => "RAA",
         (265, true) => "AAR",
         (265, false) => "AAA",
+        (268, true) => "DER",
+        (268, false) => "DEA",
         (271, true) => "ACR",
         (271, false) => "ACA",
         (272, true) => "CCR",

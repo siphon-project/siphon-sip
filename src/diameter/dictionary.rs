@@ -234,7 +234,7 @@ static AVP_TABLE: &[AvpDef] = &[
         data_type: AvpType::Unsigned32,
     },
     AvpDef {
-        code: 274,
+        code: 276,
         vendor_id: 0,
         name: "Auth-Grace-Period",
         data_type: AvpType::Unsigned32,
@@ -1874,6 +1874,9 @@ static AVP_TABLE: &[AvpDef] = &[
 ///
 /// Uses binary search on the static table (sorted by vendor_id, then code).
 pub fn lookup_avp(code: u32, vendor_id: u32) -> Option<&'static AvpDef> {
+    if let Some(entry) = non3gpp::lookup(code, vendor_id) {
+        return Some(&entry.definition);
+    }
     if let Some(entry) = policy::lookup(code, vendor_id) {
         return Some(&entry.definition);
     }
@@ -1886,7 +1889,10 @@ pub fn lookup_avp(code: u32, vendor_id: u32) -> Option<&'static AvpDef> {
 /// Every definition: the main table, then the policy and charging control
 /// AVPs of TS 29.212 and TS 29.214 ([`policy`]).
 fn all_definitions() -> impl Iterator<Item = &'static AvpDef> {
-    AVP_TABLE.iter().chain(policy::definitions())
+    AVP_TABLE
+        .iter()
+        .chain(policy::definitions())
+        .chain(non3gpp::definitions())
 }
 
 /// Look up an AVP definition by name (linear scan — use sparingly).
@@ -1932,6 +1938,9 @@ pub fn lookup_avp_by_python_name(name: &str) -> Option<&'static AvpDef> {
 /// it too. A Gx or Rx AVP goes with the bit its table gives it ([`policy`]).
 pub fn avp_is_mandatory(code: u32, vendor_id: u32) -> bool {
     const ERROR_REPORTING_HOST: u32 = 294;
+    if let Some(entry) = non3gpp::lookup(code, vendor_id) {
+        return entry.mandatory;
+    }
     if let Some(entry) = policy::lookup(code, vendor_id) {
         return entry.mandatory;
     }
@@ -1969,10 +1978,17 @@ pub fn avp_name(code: u32) -> Option<&'static str> {
 
 /// Total number of AVP definitions in the dictionary.
 pub fn avp_count() -> usize {
-    AVP_TABLE.len() + policy::definitions().count()
+    all_definitions().count()
 }
 
 // ── Application IDs ──────────────────────────────────────────────────────
+
+/// TS 29.273 SWm authentication application.
+pub const SWM_APP_ID: u32 = 16777264;
+/// TS 29.273 SWx authentication application.
+pub const SWX_APP_ID: u32 = 16777265;
+/// TS 29.273 S6b authentication application.
+pub const S6B_APP_ID: u32 = 16777272;
 
 /// Cx Application-Id (TS 29.228/29.229) — IMS registration/auth
 pub const CX_APP_ID: u32 = 16777216;
@@ -2025,6 +2041,9 @@ pub fn app_id_by_name(name: &str) -> Option<(u32, u32)> {
         "sgd" => Some((VENDOR_3GPP, SGD_APP_ID)),
         "s6a" => Some((VENDOR_3GPP, S6A_APP_ID)),
         "s13" => Some((VENDOR_3GPP, S13_APP_ID)),
+        "swm" => Some((VENDOR_3GPP, SWM_APP_ID)),
+        "swx" => Some((VENDOR_3GPP, SWX_APP_ID)),
+        "s6b" => Some((VENDOR_3GPP, S6B_APP_ID)),
         "zh" => Some((VENDOR_3GPP, ZH_APP_ID)),
         "zn" => Some((VENDOR_3GPP, ZN_APP_ID)),
         _ => None,
@@ -2058,6 +2077,9 @@ pub fn app_name_by_id(app_id: u32) -> Option<&'static str> {
         SGD_APP_ID => Some("SGd"),
         S6A_APP_ID => Some("S6a"),
         S13_APP_ID => Some("S13"),
+        SWM_APP_ID => Some("SWm"),
+        SWX_APP_ID => Some("SWx"),
+        S6B_APP_ID => Some("S6b"),
         ZH_APP_ID => Some("Zh"),
         ZN_APP_ID => Some("Zn"),
         _ => None,
@@ -2080,6 +2102,7 @@ pub fn command_code_by_name(name: &str) -> Option<u32> {
     match stripped {
         // Cx
         "user-authorization" | "uar" | "uaa" => Some(CMD_USER_AUTHORIZATION),
+        "diameter-eap" | "der" | "dea" => Some(CMD_DIAMETER_EAP),
         "server-assignment" | "sar" | "saa" => Some(CMD_SERVER_ASSIGNMENT),
         "location-info" | "lir" | "lia" => Some(CMD_LOCATION_INFO),
         "multimedia-auth" | "mar" | "maa" => Some(CMD_MULTIMEDIA_AUTH),
@@ -2149,6 +2172,7 @@ pub fn command_code_in_application(application_id: u32, name: &str) -> Option<u3
 pub fn command_name_by_code(code: u32) -> Option<&'static str> {
     Some(match code {
         CMD_USER_AUTHORIZATION => "User-Authorization",
+        CMD_DIAMETER_EAP => "Diameter-EAP",
         CMD_SERVER_ASSIGNMENT => "Server-Assignment",
         CMD_LOCATION_INFO => "Location-Info",
         CMD_MULTIMEDIA_AUTH => "Multimedia-Auth",
@@ -2186,6 +2210,9 @@ pub fn command_name_by_code(code: u32) -> Option<&'static str> {
 pub const CMD_SPENDING_LIMIT: u32 = 8388635;
 /// Spending-Status-Notification-Request/Answer
 pub const CMD_SPENDING_STATUS_NOTIFICATION: u32 = 8388636;
+
+/// Diameter-EAP-Request/Answer (RFC 4072, TS 29.273).
+pub const CMD_DIAMETER_EAP: u32 = 268;
 
 // ── Cx/Dx Command Codes (TS 29.228) ────────────────────────────────────
 
@@ -2497,6 +2524,7 @@ pub fn result_code_is_success(code: u32) -> bool {
 // ── AVP Codes (for encoding) ─────────────────────────────────────────────
 
 pub mod avp;
+mod non3gpp;
 mod policy;
 pub use policy::VENDOR_ETSI;
 

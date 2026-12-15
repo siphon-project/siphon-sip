@@ -7346,3 +7346,38 @@ fn gateway_session_modification_is_allowed_by_default_and_reads_barred() {
         "{error}"
     );
 }
+
+#[test]
+fn non3gpp_applications_configure_routes_and_capabilities() {
+    let diameter = diameter_server_yaml(concat!(
+        "  origin_host: hss.example.net\n",
+        "  origin_realm: example.net\n",
+        "  applications: [swm, swx, s6b]\n",
+        "  clients:\n",
+        "    - { name: aaa, allowed_ips: [\"192.0.2.0/24\"] }\n",
+    ))
+    .unwrap()
+    .diameter
+    .unwrap();
+    let tenants = diameter.effective_tenants();
+    assert_eq!(
+        tenants["default"].application_ids(),
+        vec![(10415, 16777264), (10415, 16777265), (10415, 16777272)]
+    );
+    for (name, id) in [("swm", 16777264), ("swx", 16777265), ("s6b", 16777272)] {
+        let yaml = format!("listen:\n  udp: [\"0.0.0.0:5060\"]\ndomain:\n  local: [example.net]\nscript:\n  path: scripts/proxy_default.py\ndiameter:\n  origin_host: node.example.net\n  origin_realm: example.net\n  peers:\n    - name: aaa\n      host: aaa.example.net\n      destination_realm: example.net\n  routes:\n    - application: {name}\n      peers: [aaa]\n");
+        let config = Config::from_str(&yaml).unwrap();
+        let diameter = config.diameter.unwrap();
+        assert_eq!(diameter.routes[0].application.to_app_id(), (10415, id));
+        assert_eq!(
+            diameter
+                .to_peer_config(&diameter.peers[0], "test-node", "1")
+                .application_ids,
+            vec![(10415, id)]
+        );
+        assert_eq!(
+            diameter.peers_for_application(&diameter.routes[0].application, None)[0].name,
+            "aaa"
+        );
+    }
+}

@@ -2005,6 +2005,190 @@ impl PyDiameter {
         })
     }
 
+    /// Send an SWx RTR (TS 29.273). Returns a DiameterAnswer.
+    /// `avps` adds `(name, value)` tuples; groups use lists of such tuples.
+    /// Routing and errors follow `originate`; `session_id` preserves a session.
+    /// **Awaitable** — returns a coroutine, so `await` it.
+    #[pyo3(signature = (user_name, destination_realm, destination_host, *, reason_code=0, session_id=None, peer=None, tenant="default", avps=None, timeout_ms=10_000))]
+    #[allow(clippy::too_many_arguments)]
+    fn swx_rtr<'py>(
+        &self,
+        python: Python<'py>,
+        user_name: &str,
+        destination_realm: &str,
+        destination_host: &str,
+        reason_code: u32,
+        session_id: Option<&str>,
+        peer: Option<&str>,
+        tenant: &str,
+        avps: Option<&Bound<'py, pyo3::types::PyList>>,
+        timeout_ms: u64,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        use crate::diameter::codec::Avp;
+        use crate::diameter::codec::AvpData;
+        if reason_code > 3 {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "reason_code must be 0 through 3",
+            ));
+        }
+        let required = Avp {
+            code: avp::DEREGISTRATION_REASON,
+            vendor: 10415,
+            flags: 0xc0,
+            value: AvpData::Grouped(vec![Avp::u32(avp::REASON_CODE, 10415, reason_code)]),
+        };
+        super::diameter_non3gpp::request(
+            python,
+            &self.manager,
+            304,
+            dictionary::SWX_APP_ID,
+            user_name,
+            super::diameter_originate::Destination {
+                peer,
+                tenant,
+                host: Some(destination_host),
+                realm: destination_realm,
+            },
+            session_id,
+            required,
+            avps,
+            timeout_ms,
+        )
+    }
+
+    /// Send an SWx PPR (TS 29.273). Returns a DiameterAnswer.
+    /// `avps` adds `(name, value)` tuples; groups use lists of such tuples.
+    /// Routing and errors follow `originate`; `session_id` preserves a session.
+    /// **Awaitable** — returns a coroutine, so `await` it.
+    #[pyo3(signature = (user_name, user_data, destination_realm, destination_host, *, session_id=None, peer=None, tenant="default", avps=None, timeout_ms=10_000))]
+    #[allow(clippy::too_many_arguments)]
+    fn swx_ppr<'py>(
+        &self,
+        python: Python<'py>,
+        user_name: &str,
+        user_data: &Bound<'py, pyo3::types::PyList>,
+        destination_realm: &str,
+        destination_host: &str,
+        session_id: Option<&str>,
+        peer: Option<&str>,
+        tenant: &str,
+        avps: Option<&Bound<'py, pyo3::types::PyList>>,
+        timeout_ms: u64,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let required = super::diameter_server::build_child_spec(
+            &("Non-3GPP-User-Data", user_data)
+                .into_pyobject(python)?
+                .into_any(),
+        )?;
+        super::diameter_non3gpp::request(
+            python,
+            &self.manager,
+            305,
+            dictionary::SWX_APP_ID,
+            user_name,
+            super::diameter_originate::Destination {
+                peer,
+                tenant,
+                host: Some(destination_host),
+                realm: destination_realm,
+            },
+            session_id,
+            required,
+            avps,
+            timeout_ms,
+        )
+    }
+
+    /// Send an S6b AAR (TS 29.273). Returns a DiameterAnswer.
+    /// `avps` adds `(name, value)` tuples; groups use lists of such tuples.
+    /// Routing and errors follow `originate`; `session_id` preserves a session.
+    /// **Awaitable** — returns a coroutine, so `await` it.
+    #[pyo3(signature = (user_name, destination_realm, *, auth_request_type=2, destination_host=None, session_id=None, peer=None, tenant="default", avps=None, timeout_ms=10_000))]
+    #[allow(clippy::too_many_arguments)]
+    fn s6b_aar<'py>(
+        &self,
+        python: Python<'py>,
+        user_name: &str,
+        destination_realm: &str,
+        auth_request_type: u32,
+        destination_host: Option<&str>,
+        session_id: Option<&str>,
+        peer: Option<&str>,
+        tenant: &str,
+        avps: Option<&Bound<'py, pyo3::types::PyList>>,
+        timeout_ms: u64,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        use crate::diameter::codec::Avp;
+        if !matches!(auth_request_type, 1..=3) {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "auth_request_type must be 1, 2 or 3",
+            ));
+        }
+        let required = Avp::u32(avp::AUTH_REQUEST_TYPE, 0, auth_request_type);
+        super::diameter_non3gpp::request(
+            python,
+            &self.manager,
+            265,
+            dictionary::S6B_APP_ID,
+            user_name,
+            super::diameter_originate::Destination {
+                peer,
+                tenant,
+                host: destination_host,
+                realm: destination_realm,
+            },
+            session_id,
+            required,
+            avps,
+            timeout_ms,
+        )
+    }
+
+    /// Send an S6b STR (TS 29.273). Returns a DiameterAnswer.
+    /// `avps` adds `(name, value)` tuples; groups use lists of such tuples.
+    /// Routing and errors follow `originate`; `session_id` preserves a session.
+    /// **Awaitable** — returns a coroutine, so `await` it.
+    #[pyo3(signature = (session_id, user_name, destination_realm, *, termination_cause=1, destination_host=None, peer=None, tenant="default", avps=None, timeout_ms=10_000))]
+    #[allow(clippy::too_many_arguments)]
+    fn s6b_str<'py>(
+        &self,
+        python: Python<'py>,
+        session_id: &str,
+        user_name: &str,
+        destination_realm: &str,
+        termination_cause: u32,
+        destination_host: Option<&str>,
+        peer: Option<&str>,
+        tenant: &str,
+        avps: Option<&Bound<'py, pyo3::types::PyList>>,
+        timeout_ms: u64,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        use crate::diameter::codec::Avp;
+        if !(1..=8).contains(&termination_cause) {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "termination_cause must be 1 through 8",
+            ));
+        }
+        let required = Avp::u32(avp::TERMINATION_CAUSE, 0, termination_cause);
+        super::diameter_non3gpp::request(
+            python,
+            &self.manager,
+            275,
+            dictionary::S6B_APP_ID,
+            user_name,
+            super::diameter_originate::Destination {
+                peer,
+                tenant,
+                host: destination_host,
+                realm: destination_realm,
+            },
+            Some(session_id),
+            required,
+            avps,
+            timeout_ms,
+        )
+    }
+
     /// Originate a request on a connection this node has, e.g. an HSS's
     /// Cancel-Location towards the MME that sent the Update Location.
     /// `avps` are `(code_or_name, value[, vendor[, mandatory]])` tuples after
@@ -2844,6 +3028,7 @@ impl PyDiameter {
             &avp_bytes,
         );
 
+        let wire = crate::diameter::non3gpp::request_wire(wire, app_id);
         let command = command.to_string();
         let timeout = request_timeout(timeout_ms);
         // Another peer takes it only when the script did not name one and the

@@ -1506,6 +1506,17 @@ mod served_applications_tests {
         "    return decorator\n",
     );
 
+    #[test]
+    fn non3gpp_handler_filters_advertise_only_their_own_applications() {
+        let source = "@on_request('SWx:MAR')\ndef mar(req): return req.answer(2001)\n@on_request('S6b:ASR')\ndef asr(req): return req.answer(2001)\n@on_request('SWm:DER')\ndef der(req): return req.answer(2001)\n";
+        let mut applications = served(&[], source);
+        applications.sort_unstable();
+        assert_eq!(
+            applications,
+            vec![(10415, 16777264), (10415, 16777265), (10415, 16777272)]
+        );
+    }
+
     const HSS_HANDLERS: &str = concat!(
         "@on_request('s6a:AIR')\n",
         "def on_air(request):\n",

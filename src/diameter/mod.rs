@@ -27,6 +27,7 @@ pub(crate) mod gba_test_vectors;
 pub mod group;
 pub mod lifecycle;
 pub mod native;
+pub mod non3gpp;
 pub(crate) mod originate;
 pub mod overload;
 pub mod overload_agent;
