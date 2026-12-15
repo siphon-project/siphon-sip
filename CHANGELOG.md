@@ -13,6 +13,10 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Added
+
+- Diameter SWx, S6b and SWm (TS 29.273): application negotiation, named AVPs and nested subscriber profiles, HSS RTR/PPR and PGW AAR/STR request APIs, and handlers for authentication, registration, abort and reauthorization. Includes SDK mocks, literal specification vectors and external wire validation.
+
 ## [1.24.0] — 2026-12-15
 
 ### Added

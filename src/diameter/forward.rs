@@ -232,7 +232,17 @@ pub fn build_handler_answer(
         // 5.6.5 and 5.6.7); it has no Auth-Session-State or
         // Vendor-Specific-Application-Id to copy.
         let sy = [avp::AUTH_APPLICATION_ID];
-        let application_avps: &[u32] = if request.application_id == dictionary::SY_APP_ID {
+        let access = [avp::AUTH_APPLICATION_ID, avp::AUTH_REQUEST_TYPE];
+        let application_avps: &[u32] = if matches!(
+            request.application_id,
+            dictionary::SWM_APP_ID | dictionary::S6B_APP_ID
+        ) {
+            if matches!(request.command_code, 265 | 268) {
+                &access
+            } else {
+                &[]
+            }
+        } else if request.application_id == dictionary::SY_APP_ID {
             &sy
         } else {
             &APPLICATION_AVPS

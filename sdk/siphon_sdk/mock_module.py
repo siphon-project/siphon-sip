@@ -11091,7 +11091,10 @@ class MockDiameterRequest:
         every answer."""
         answer = MockDiameterAnswer(result_code=result_code, command_code=self.command_code)
         if not 3000 <= result_code < 4000:
-            keys = ((258, 0),) if self.application_id == 16777302 else ((260, 0), (277, 0))
+            if self.application_id in (16777264, 16777272):
+                keys = ((258, 0), (274, 0)) if self.command_code in (265, 268) else ()
+            else:
+                keys = ((258, 0),) if self.application_id == 16777302 else ((260, 0), (277, 0))
             for key in keys:
                 if key in self._avps:
                     answer._avps.append((key, self._avps[key]))
@@ -11117,6 +11120,7 @@ class MockDiameterRequest:
 _DIAMETER_APPLICATION_IDS = {
     "cx": 16777216, "sh": 16777217, "gx": 16777238, "rx": 16777236,
     "ro": 4, "rf": 3, "s6c": 16777312, "sgd": 16777313, "s6a": 16777251,
+    "swm": 16777264, "swx": 16777265, "s6b": 16777272,
     "zh": 16777221, "zn": 16777220, "s13": 16777252, "sy": 16777302,
 }
 
@@ -13164,6 +13168,73 @@ class MockDiameter:
             destination_realm=destination_realm,
             auth_application_id=application_id, re_auth_request_type=0, **avps)
         return answer["result_code"]
+
+    async def swx_rtr(self, user_name: str, destination_realm: str,
+                      destination_host: str, *, reason_code: int = 0,
+                      session_id=None, peer=None, tenant="default", avps=None,
+                      timeout_ms: int = 10_000):
+        """Send SWx RTR; await a DiameterAnswer. Errors follow originate."""
+        if not 0 <= reason_code <= 3:
+            raise ValueError("reason_code must be 0 through 3")
+        return await self._non3gpp_request(304, "swx", user_name,
+            destination_realm, destination_host, session_id, peer, tenant,
+            ("Deregistration-Reason", [("Reason-Code", reason_code)]), avps, timeout_ms)
+
+    async def swx_ppr(self, user_name: str, user_data: list,
+                      destination_realm: str, destination_host: str, *,
+                      session_id=None, peer=None, tenant="default", avps=None,
+                      timeout_ms: int = 10_000):
+        """Send SWx PPR with grouped Non-3GPP-User-Data; await its answer."""
+        if not isinstance(user_data, list):
+            raise TypeError("user_data must be a list of AVP tuples")
+        return await self._non3gpp_request(305, "swx", user_name,
+            destination_realm, destination_host, session_id, peer, tenant,
+            ("Non-3GPP-User-Data", user_data), avps, timeout_ms)
+
+    async def s6b_aar(self, user_name: str, destination_realm: str, *,
+                      auth_request_type: int = 2, destination_host=None,
+                      session_id=None, peer=None, tenant="default", avps=None,
+                      timeout_ms: int = 10_000):
+        """Send S6b AAR; preserve session_id for reauthorization."""
+        if auth_request_type not in (1, 2, 3):
+            raise ValueError("auth_request_type must be 1, 2 or 3")
+        return await self._non3gpp_request(265, "s6b", user_name,
+            destination_realm, destination_host, session_id, peer, tenant,
+            ("Auth-Request-Type", auth_request_type), avps, timeout_ms)
+
+    async def s6b_str(self, session_id: str, user_name: str,
+                      destination_realm: str, *, termination_cause: int = 1,
+                      destination_host=None, peer=None, tenant="default", avps=None,
+                      timeout_ms: int = 10_000):
+        """Send S6b STR for the existing session; await its answer."""
+        if not 1 <= termination_cause <= 8:
+            raise ValueError("termination_cause must be 1 through 8")
+        return await self._non3gpp_request(275, "s6b", user_name,
+            destination_realm, destination_host, session_id, peer, tenant,
+            ("Termination-Cause", termination_cause), avps, timeout_ms)
+
+    async def _non3gpp_request(self, command, application, user_name,
+                               realm, host, session, peer, tenant, required,
+                               avps, timeout_ms):
+        if not user_name or not realm or host == "" or session == "":
+            raise ValueError("nonempty user, destination and session required")
+        fixed = {"Session-Id", "Origin-Host", "Origin-Realm", "Destination-Host",
+                 "Destination-Realm", "Auth-Application-Id", "Vendor-Specific-Application-Id",
+                 "Auth-Session-State", "User-Name", "Auth-Request-Type", "Termination-Cause",
+                 required[0], 263, 264, 296, 293, 283, 258, 260, 277, 1, 274, 295}
+        if avps is not None and not isinstance(avps, list):
+            raise TypeError("avps must be a list of AVP tuples")
+        if any(item[0] in fixed for item in avps or []):
+            raise ValueError("AVP is set by the request itself")
+        app_id = _DIAMETER_APPLICATION_IDS[application]
+        identity = ([("Vendor-Specific-Application-Id", [
+                         ("Vendor-Id", 10415), ("Auth-Application-Id", app_id)]),
+                     ("Auth-Session-State", 1)] if application == "swx"
+                    else [("Auth-Application-Id", app_id)])
+        return await self.originate(command, application,
+            identity + [("User-Name", user_name), required] + list(avps or []),
+            realm, host, peer, session, tenant,
+            proxiable=command != 305, timeout_ms=timeout_ms)
 
     async def originate(self, command, application: str, avps: list,
                         destination_realm: str,
