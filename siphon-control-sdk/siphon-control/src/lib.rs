@@ -87,7 +87,7 @@ mod args;
 mod call;
 
 use args::{
-    extract_aor_ring, extract_headers, extract_privacy, extract_session_timer,
+    extract_aor_ring, extract_dial_offer, extract_headers, extract_privacy, extract_session_timer,
     extract_string_pairs, optional_media_flags, originate_media,
 };
 use call::Call;
@@ -413,7 +413,11 @@ impl ControlClient {
     ///
     /// Exactly one media plan: `media=True` (siphon anchors the leg, shaped by
     /// `profile` / `ws_uri`), `sdp=` (your own offer) or `body=` with its
-    /// `content_type`. `from_uri`, `from_display`, `to_display`, `next_hop`,
+    /// `content_type`. `offer="early"` with `media=True` has the media engine
+    /// make the INVITE's offer itself, for a peer that refuses an INVITE without
+    /// SDP (`"delayed"`, the default, sends it offerless); an engine without
+    /// `offer_local` refuses it with `ControlError` `unsupported_verb`,
+    /// `details["reason"] == "no_offer_local"`. `from_uri`, `from_display`, `to_display`, `next_hop`,
     /// `p_asserted_identity`, `privacy` (`"allowed"` / `"restricted"`), `headers`,
     /// `timeout`, `on_lost` and `vars` shape the call as on the server.
     /// `session_timer={"expires": 1800, "min_se": 90, "refresher": "b2bua"}` runs an
@@ -477,6 +481,7 @@ impl ControlClient {
         contact_host=None,
         contact_user=None,
         media_flags=None,
+        offer=None,
     ))]
     fn originate<'py>(
         &self,
@@ -506,6 +511,7 @@ impl ControlClient {
         contact_host: Option<String>,
         contact_user: Option<String>,
         media_flags: Option<Bound<'py, PyAny>>,
+        offer: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let destination = match (to, aor) {
             (Some(to), None) if strategy.is_none() && total_timeout.is_none() => {
@@ -524,7 +530,17 @@ impl ControlClient {
             }
         };
         let media_flags = optional_media_flags(media_flags.as_ref())?;
-        let plan = originate_media(media, profile, ws_uri, media_flags, sdp, body, content_type)?;
+        let offer = extract_dial_offer(offer)?;
+        let plan = originate_media(
+            media,
+            profile,
+            ws_uri,
+            media_flags,
+            offer,
+            sdp,
+            body,
+            content_type,
+        )?;
         let privacy = extract_privacy("originate", privacy)?;
         let options = OriginateOptions {
             from: from_uri,

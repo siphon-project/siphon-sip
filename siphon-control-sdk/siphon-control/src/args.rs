@@ -592,6 +592,7 @@ pub(crate) fn originate_media(
     profile: Option<String>,
     ws_uri: Option<String>,
     media_flags: Option<MediaFlags>,
+    offer: Option<DialOffer>,
     sdp: Option<String>,
     body: Option<String>,
     content_type: Option<String>,
@@ -602,6 +603,7 @@ pub(crate) fn originate_media(
                 profile,
                 ws_uri,
                 media_flags,
+                offer,
             })
         }
         (false, Some(sdp), None) if content_type.is_none() => OriginateMedia::Sdp(sdp),
@@ -620,9 +622,9 @@ pub(crate) fn originate_media(
             ))
         }
     };
-    if profile.is_some() || ws_uri.is_some() || media_flags.is_some() {
+    if profile.is_some() || ws_uri.is_some() || media_flags.is_some() || offer.is_some() {
         return Err(PyValueError::new_err(
-            "originate profile, ws_uri and media_flags go with media=True, where siphon anchors the leg",
+            "originate profile, ws_uri, media_flags and offer go with media=True, where siphon anchors the leg",
         ));
     }
     Ok(plan)

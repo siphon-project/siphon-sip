@@ -8277,6 +8277,65 @@ services:
     profiles:
       - control
 
+  # `originate` with `offer: "early"`: the callee 488s an INVITE without SDP, so
+  # it answers only when the engine's own offer is on it. Started detached
+  # before the caller; its exit code is the verdict on the INVITE it got.
+  sipp-control-originate-early-callee:
+    image: ctaloi/sipp:latest
+    container_name: sipp-control-originate-early-callee
+    volumes:
+      - .:/sipp/scenarios:ro
+    networks:
+      sipnet:
+        ipv4_address: 172.20.0.171
+    entrypoint:
+      - sipp
+      - -sf
+      - /sipp/scenarios/control_originate_early_callee.xml
+      - -p
+      - "5060"
+      - -mi
+      - "172.20.0.171"
+      - -m
+      - "1"
+      - -timeout
+      - "60"
+      - -timeout_error
+      - -trace_err
+    profiles:
+      - control
+
+  # The caller whose channel the app originates from.
+  sipp-control-originate-early-uac:
+    image: ctaloi/sipp:latest
+    depends_on:
+      siphon-control:
+        condition: service_healthy
+      control-app-edge:
+        condition: service_healthy
+      mock-control-rtp:
+        condition: service_healthy
+    volumes:
+      - .:/sipp/scenarios:ro
+    networks:
+      sipnet:
+        ipv4_address: 172.20.0.170
+    entrypoint:
+      - sipp
+      - "172.20.0.160:5060"
+      - -sf
+      - /sipp/scenarios/control_originate_early_uac.xml
+      - -m
+      - "1"
+      - -l
+      - "1"
+      - -timeout
+      - "60"
+      - -timeout_error
+      - -trace_err
+    profiles:
+      - control
+
   # One call, several app connections — exactly one must own it.
   sipp-control-owner-uac:
     image: ctaloi/sipp:latest

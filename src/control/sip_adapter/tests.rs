@@ -661,6 +661,7 @@ fn parse_originate_media_variants() {
         Ok(OriginateMedia::Anchor {
             profile: "rtp_passthrough".to_string(),
             ws_uri: None,
+            engine_offer: false,
         })
     );
     assert_eq!(
@@ -670,6 +671,7 @@ fn parse_originate_media_variants() {
         Ok(OriginateMedia::Anchor {
             profile: "voice_ai".to_string(),
             ws_uri: Some("ws://ai.invalid/{call_id}".to_string()),
+            engine_offer: false,
         })
     );
     assert!(parse_originate_media(&serde_json::json!({})).is_err());

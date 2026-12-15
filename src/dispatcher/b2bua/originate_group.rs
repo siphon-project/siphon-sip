@@ -2145,6 +2145,7 @@ mod tests {
         template.media = OriginateMedia::Anchor {
             profile: "latching".to_string(),
             ws_uri: None,
+            engine_offer: false,
         };
         let trunk = DialTarget {
             uri: "sip:+15550100@trunk.example.com".to_string(),

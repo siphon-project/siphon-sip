@@ -151,6 +151,7 @@ pub(super) fn anchored_params(to: &str) -> OriginateParams {
         media: OriginateMedia::Anchor {
             profile: "rtp_passthrough".to_string(),
             ws_uri: None,
+            engine_offer: false,
         },
         session_timer: None,
     }

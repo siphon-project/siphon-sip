@@ -997,7 +997,79 @@ async def case_dial(app: App, session: Session, event: dict, verdict: Verdict) -
     verdict.check("stasis_end_delivered", True, json.dumps(end.get("payload")))
 
 
+# The callee answers only an INVITE that carries the media engine's offer, and
+# 488s one without SDP (sipp/control_originate_early_callee.xml).
+ORIGINATE_EARLY_TARGET = os.environ.get(
+    "CONTROL_ORIGINATE_EARLY_TARGET", "sip:early@172.20.0.171:5060"
+)
+ORIGINATE_EARLY_CHANNEL = "ch_originate_early"
+
+
+async def case_originate_early(
+    app: App, session: Session, event: dict, verdict: Verdict
+) -> None:
+    """Originate an anchored leg whose INVITE carries the engine's own offer.
+
+    The callee refuses an offerless INVITE, so its answer is the proof the offer
+    went out; the engine having been asked for it is asserted on the mock's
+    recorded `offer_local`. Playing into the leg afterwards proves the answer
+    completed the engine's pending call: the mock refuses every other verb on a
+    call still waiting for its answer.
+    """
+    caller = event.get("channel") or ""
+
+    reply = await answer_with_our_sdp(session, caller)
+    verdict.check(
+        "caller_answered",
+        reply.get("status") == "ok",
+        json.dumps(reply),
+    )
+
+    placed = await session.command(
+        "originate",
+        {
+            "channel": ORIGINATE_EARLY_CHANNEL,
+            "to": ORIGINATE_EARLY_TARGET,
+            "from": "sip:+15550007@control.test",
+            "media": True,
+            "offer": "early",
+            "timeout": 20,
+        },
+    )
+    verdict.check(
+        "originate_accepted",
+        placed.get("status") == "ok",
+        json.dumps(placed),
+    )
+
+    answered = await session.wait_event(
+        lambda e: e.get("event") == "ChannelStateChange"
+        and e.get("channel") == ORIGINATE_EARLY_CHANNEL
+        and (e.get("payload") or {}).get("state") == "answered"
+    )
+    verdict.check("callee_answered_the_engine_offer", True, json.dumps(answered.get("payload")))
+
+    play = await session.command(
+        "play", {"file": PROMPT_FILE}, target={"channel": ORIGINATE_EARLY_CHANNEL}
+    )
+    verdict.check(
+        "play_on_the_answered_leg_accepted",
+        play.get("status") == "ok" and (play.get("result") or {}).get("state") == "playing",
+        json.dumps(play),
+    )
+
+    ended = await session.command("hangup", {}, target={"channel": ORIGINATE_EARLY_CHANNEL})
+    verdict.check("originated_leg_hung_up", ended.get("status") == "ok", json.dumps(ended))
+    await session.wait_event(is_end(ORIGINATE_EARLY_CHANNEL))
+
+    ended = await session.command("hangup", {}, target={"channel": caller})
+    verdict.check("caller_hung_up", ended.get("status") == "ok", json.dumps(ended))
+    end = await session.wait_event(is_end(caller))
+    verdict.check("stasis_end_delivered", True, json.dumps(end.get("payload")))
+
+
 CASES = {
+    "originate-early": case_originate_early,
     "handover": case_handover,
     "failure-handover": case_failure_handover,
     "progress": case_progress,

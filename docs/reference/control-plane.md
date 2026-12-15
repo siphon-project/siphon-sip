@@ -1522,11 +1522,22 @@ connected call with no audio:
   `play` / `dtmf` / `hold` / `stream_start` all work against it exactly as they do
   for an inbound-anchored channel. `profile` (default `rtp_passthrough`) and
   `ws_uri` shape it. Requires the `siphon-rtp` backend — anything else answers
-  `unsupported_verb` at the command rather than connecting a mute call. An
-  originate cannot send an engine-allocated offer: the engine offers from a
-  party's media, and an originate has no caller. `offer` on `originate` is
-  `bad_request` (`reason: "no_caller"`); a controller that needs the INVITE to
-  carry an offer supplies `sdp`. A bridging `dial` can (see `offer: "early"`).
+  `unsupported_verb` at the command rather than connecting a mute call.
+
+  `offer: "early"` (with `media: true`) has the engine make the INVITE's offer
+  itself (`offer_local`), for a peer that refuses an INVITE without SDP. The
+  callee answers it in its 2xx, or in a reliable provisional before it (RFC 3262
+  §5), and that answer completes the engine call; after that the leg is the
+  same anchored single-leg call an offerless originate gives, so `play`,
+  `stream_start` and a later `bridge` work on it. `profile`, `ws_uri` and
+  `media_flags` shape the offer as they shape the offerless answer, and an
+  `{aor}` originate makes one per leg (the legs that lose release theirs). A 2xx
+  with no answer and none given earlier ends the leg (ACK, then BYE). Absent or
+  `"delayed"` keeps the offerless INVITE. `offer: "early"` beside `sdp` or
+  `body` is `bad_request` (`reason: "own_offer"`); with no media backend, or an
+  engine that does not list `offer_local`, it is `unsupported_verb` (`reason:
+  "no_offer_local"`) and nothing is placed. A bridging `dial`'s `offer:
+  "early"` is different: it offers from its caller's media.
 
 **Identity.** `from` / `from_display` / `to_display` / `p_asserted_identity`
 (RFC 3325 §9.1) and arbitrary `headers` all land on the INVITE. `privacy:

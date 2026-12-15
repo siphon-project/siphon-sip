@@ -600,8 +600,19 @@ function stringValue(result: unknown): string | null {
  * written down.
  */
 export type OriginateMedia =
-  /** Offerless INVITE: siphon anchors the leg on the media engine. */
-  | { anchor: true; profile?: string; wsUri?: string; mediaFlags?: MediaFlags }
+  /**
+   * siphon anchors the leg on the media engine. The INVITE goes out offerless,
+   * or with `offer: "early"` carries the engine's own offer, for a peer that
+   * refuses an INVITE without SDP (an engine without `offer_local` rejects it
+   * with `unsupported_verb`, `details.reason === "no_offer_local"`).
+   */
+  | {
+      anchor: true;
+      profile?: string;
+      wsUri?: string;
+      mediaFlags?: MediaFlags;
+      offer?: DialOffer;
+    }
   /** Your own SDP offer (`application/sdp` by definition). */
   | { sdp: string }
   /** Your own body with its own content type. */
@@ -760,6 +771,7 @@ function originateCommonArgs(
     if (media.profile !== undefined) args.profile = media.profile;
     if (media.wsUri !== undefined) args.ws_uri = media.wsUri;
     if (media.mediaFlags !== undefined) args.media_flags = mediaFlagsArg(media.mediaFlags);
+    if (media.offer !== undefined) args.offer = media.offer;
   } else if ("sdp" in media) {
     args.sdp = media.sdp;
   } else {

@@ -134,6 +134,12 @@ def route(call):
             deadline_ms=GENEROUS_DEADLINE_MS,
             vars={"case": "dial"},
         )
+    elif user == "originate-early":
+        call.handover(
+            PER_CALL_CONNECT_APP,
+            deadline_ms=GENEROUS_DEADLINE_MS,
+            vars={"case": "originate-early"},
+        )
     elif user == "resync":
         call.handover(
             PERSISTENT_APP,

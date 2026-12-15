@@ -38,6 +38,12 @@ pub enum OriginateMedia {
         /// Overrides of the profile's processing settings for this call,
         /// merged over its answer half when siphon answers the callee.
         media_flags: Option<siphon_control_proto::media_flags::MediaFlags>,
+        /// [`DialOffer::Early`] has the media engine make the INVITE's offer
+        /// itself, for a peer that refuses an INVITE without SDP; the callee
+        /// answers it in its 2xx. `None` or [`DialOffer::Delayed`] sends the
+        /// INVITE offerless. An engine without `offer_local` refuses it with
+        /// `unsupported_verb`, `details.reason == "no_offer_local"`.
+        offer: Option<crate::DialOffer>,
     },
     /// Your own SDP offer. `application/sdp` by definition — pass
     /// [`OriginateMedia::Body`] for anything else.
@@ -58,6 +64,7 @@ impl OriginateMedia {
             profile: None,
             ws_uri: None,
             media_flags: None,
+            offer: None,
         }
     }
 
@@ -67,6 +74,7 @@ impl OriginateMedia {
             profile: Some(profile.into()),
             ws_uri: None,
             media_flags: None,
+            offer: None,
         }
     }
 
@@ -82,6 +90,18 @@ impl OriginateMedia {
             profile,
             ws_uri: None,
             media_flags: Some(media_flags),
+            offer: None,
+        }
+    }
+
+    /// Anchor on `profile` (the server's default when `None`) with the media
+    /// engine's own offer in the INVITE ([`DialOffer::Early`]).
+    pub fn anchor_early_offer(profile: Option<String>) -> Self {
+        Self::Anchor {
+            profile,
+            ws_uri: None,
+            media_flags: None,
+            offer: Some(crate::DialOffer::Early),
         }
     }
 
@@ -96,8 +116,12 @@ impl OriginateMedia {
                 profile,
                 ws_uri,
                 media_flags,
+                offer,
             } => {
                 args.insert("media".to_string(), json!(true));
+                if let Some(offer) = offer {
+                    args.insert("offer".to_string(), json!(offer.as_str()));
+                }
                 if let Some(profile) = profile {
                     args.insert("profile".to_string(), json!(profile));
                 }
