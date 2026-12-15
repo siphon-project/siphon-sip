@@ -1833,3 +1833,32 @@ describe("contactUser rides beside contactHost everywhere it does", () => {
     });
   });
 });
+
+describe("an anchored originate can offer early", () => {
+  it("sends offer: early beside media: true, and nothing for a plain anchor", async () => {
+    const recorded: Array<{ args: unknown }> = [];
+    const reply = { channel: "early-1", call_id: "c-1", sip_call_id: "s-1", state: "calling" };
+    const fakeControl = {
+      commander: () => ({}),
+      onEvent: () => undefined,
+      command: (_module: string | null, _verb: string, _target: unknown, args: unknown) => {
+        recorded.push({ args });
+        return Promise.resolve(reply);
+      },
+    };
+    const client = SipClient.wrap(fakeControl as never);
+    await client.originate("early-1", "sip:1001@pbx.example", { anchor: true, offer: "early" });
+    await client.originate("plain-1", "sip:1001@pbx.example", { anchor: true });
+    expect(recorded[0]?.args).toEqual({
+      channel: "early-1",
+      to: "sip:1001@pbx.example",
+      media: true,
+      offer: "early",
+    });
+    expect(recorded[1]?.args).toEqual({
+      channel: "plain-1",
+      to: "sip:1001@pbx.example",
+      media: true,
+    });
+  });
+});

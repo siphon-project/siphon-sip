@@ -73,6 +73,7 @@ fn originate_invite_carries_the_uac_dialog_identity() {
     let invite = build(&params(OriginateMedia::Anchor {
         profile: "rtp_passthrough".to_string(),
         ws_uri: None,
+        engine_offer: false,
     }));
 
     match &invite.start_line {
@@ -115,6 +116,7 @@ fn originate_advertises_the_identitys_allow_and_headers_still_win() {
     let mut params = params(OriginateMedia::Anchor {
         profile: "rtp_passthrough".to_string(),
         ws_uri: None,
+        engine_offer: false,
     });
     let uri = parse_uri_standalone(&params.to).expect("target parses");
     let invite = build_originate_invite(
@@ -156,6 +158,7 @@ fn originate_defaults_the_from_uri_to_our_own_advertised_address() {
     let invite = build(&params(OriginateMedia::Anchor {
         profile: "rtp_passthrough".to_string(),
         ws_uri: None,
+        engine_offer: false,
     }));
     assert!(
         invite.headers.from().unwrap().contains("sip:198.51.100.10"),
@@ -169,6 +172,7 @@ fn originate_applies_the_full_calling_identity() {
     let mut params = params(OriginateMedia::Anchor {
         profile: "rtp_passthrough".to_string(),
         ws_uri: None,
+        engine_offer: false,
     });
     params.from = Some("sip:+14035550100@siphon.example".to_string());
     params.from_display = Some("Reminders".to_string());
@@ -201,6 +205,7 @@ fn originate_accepts_an_asserted_identity_already_in_brackets() {
     let mut params = params(OriginateMedia::Anchor {
         profile: "rtp_passthrough".to_string(),
         ws_uri: None,
+        engine_offer: false,
     });
     params.p_asserted_identity = Some("<sip:+14035550100@siphon.example>".to_string());
     let invite = build(&params);
@@ -218,6 +223,7 @@ fn originate_with_restricted_privacy_anonymises_from_and_asserts_privacy_id() {
     let mut params = params(OriginateMedia::Anchor {
         profile: "rtp_passthrough".to_string(),
         ws_uri: None,
+        engine_offer: false,
     });
     params.from = Some("sip:+14035550100@siphon.example".to_string());
     params.p_asserted_identity = Some("sip:+14035550100@siphon.example".to_string());
@@ -250,6 +256,7 @@ fn originate_privacy_runs_after_custom_headers_so_it_cannot_be_undone() {
     let mut params = params(OriginateMedia::Anchor {
         profile: "rtp_passthrough".to_string(),
         ws_uri: None,
+        engine_offer: false,
     });
     params.from = Some("sip:+14035550100@siphon.example".to_string());
     params.headers = vec![(
@@ -269,6 +276,7 @@ fn originate_applies_custom_headers_but_never_dialog_defining_ones() {
     let mut params = params(OriginateMedia::Anchor {
         profile: "rtp_passthrough".to_string(),
         ws_uri: None,
+        engine_offer: false,
     });
     params.headers = vec![
         ("X-Campaign".to_string(), "reminder".to_string()),
@@ -455,6 +463,7 @@ fn an_anchored_originate_goes_out_offerless() {
     let invite = build(&params(OriginateMedia::Anchor {
         profile: "rtp_passthrough".to_string(),
         ws_uri: None,
+        engine_offer: false,
     }));
     assert!(invite.body.is_empty());
     assert_eq!(invite.headers.get("Content-Length").unwrap(), "0");
@@ -468,6 +477,7 @@ fn an_anchored_originate_refuses_a_content_type_header() {
     let mut params = params(OriginateMedia::Anchor {
         profile: "rtp_passthrough".to_string(),
         ws_uri: None,
+        engine_offer: false,
     });
     params.headers = vec![("Content-Type".to_string(), "application/sdp".to_string())];
     let error = build_result(&params).expect_err("a body-less INVITE has no content type");

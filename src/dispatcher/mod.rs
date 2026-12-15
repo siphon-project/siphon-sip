@@ -226,6 +226,8 @@ mod control_inbound_cancel_tests;
 #[cfg(test)]
 mod control_originate_aor_tests;
 #[cfg(test)]
+mod control_originate_engine_offer_tests;
+#[cfg(test)]
 mod control_originate_tests;
 #[cfg(test)]
 mod control_rebridge_tests;
@@ -327,6 +329,8 @@ mod on_provisional_tests;
 mod originate_ack_retransmit_tests;
 #[cfg(test)]
 mod originate_auth_tests;
+#[cfg(test)]
+mod originate_engine_offer_tests;
 #[cfg(test)]
 mod originate_group_tests;
 #[cfg(test)]

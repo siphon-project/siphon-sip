@@ -213,6 +213,7 @@ impl PyB2buaControl {
             (None, true) => crate::dispatcher::OriginateMedia::Anchor {
                 profile: profile.unwrap_or("rtp_passthrough").to_string(),
                 ws_uri: ws_uri.map(str::to_string),
+                engine_offer: false,
             },
             (None, false) => {
                 return Err(PyValueError::new_err(

@@ -159,22 +159,27 @@ pub(super) fn originate_on(
         Err(message) => return ControlResult::error(ControlErrorCode::BadRequest, message),
     };
 
-    // An early offer is made from a caller's media, and an originate has no
-    // caller: the engine has no verb to offer from nothing. Refused rather
-    // than ignored, so a controller is never left with an offerless INVITE it
-    // asked not to send. A controller that needs an offer supplies `sdp`.
-    if args.get("offer").is_some_and(|offer| !offer.is_null()) {
-        return ControlResult::error_with_details(
-            ControlErrorCode::BadRequest,
-            "originate takes no offer argument: an early offer is made from a caller's media, \
-             which only a bridging dial has — supply args.sdp to send an offer",
-            serde_json::json!({ "verb": "originate", "argument": "offer", "reason": "no_caller" }),
-        );
-    }
-    let media = match parse_originate_media(args) {
+    let mut media = match parse_originate_media(args) {
         Ok(media) => media,
         Err(message) => return ControlResult::error(ControlErrorCode::BadRequest, message),
     };
+    // `offer: "early"`: the engine makes the INVITE's offer itself, so it
+    // needs the leg anchored, not an offer of the controller's own.
+    match super::routing::parse_offer("originate", args.get("offer")) {
+        Err(message) => return ControlResult::error(ControlErrorCode::BadRequest, message),
+        Ok(Some(crate::dispatcher::DialOffer::Early)) => match &mut media {
+            crate::dispatcher::OriginateMedia::Anchor { engine_offer, .. } => *engine_offer = true,
+            crate::dispatcher::OriginateMedia::Offer { .. } => {
+                return ControlResult::error_with_details(
+                    ControlErrorCode::BadRequest,
+                    "originate offer \"early\" has the media engine make the offer, so it takes \
+                     args.media=true, not an offer of your own (args.sdp / args.body)",
+                    serde_json::json!({ "verb": "originate", "argument": "offer", "reason": "own_offer" }),
+                )
+            }
+        },
+        Ok(_) => {}
+    }
     let media_flags = match originate_media_flags(args, &media) {
         Ok(media_flags) => media_flags,
         Err(refusal) => return refusal,
@@ -693,6 +698,7 @@ pub(super) fn parse_originate_media(
                 .get("ws_uri")
                 .and_then(|value| value.as_str())
                 .map(|value| value.to_string()),
+            engine_offer: false,
         }),
         (None, false) => Err(
             "originate requires a media plan: args.sdp / args.body (your own offer) or args.media=true (siphon anchors the leg)"
@@ -821,6 +827,13 @@ pub(super) fn originate_error(error: crate::dispatcher::OriginateError) -> Contr
         OriginateError::Unsupported(_) => {
             ControlResult::error(ControlErrorCode::UnsupportedVerb, message)
         }
+        // `offer: "early"` with nothing that can make the offer: typed, so a
+        // controller can tell it from an unknown profile.
+        OriginateError::OfferLocalUnsupported(_) => ControlResult::error_with_details(
+            ControlErrorCode::UnsupportedVerb,
+            message,
+            serde_json::json!({ "verb": "originate", "argument": "offer", "reason": "no_offer_local" }),
+        ),
         OriginateError::Unavailable(_) | OriginateError::BuildFailed(_) => {
             ControlResult::error(ControlErrorCode::Unavailable, message)
         }

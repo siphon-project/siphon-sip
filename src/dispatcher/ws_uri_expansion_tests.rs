@@ -145,6 +145,7 @@ async fn an_originated_leg_templates_both_streams_with_its_own_call_id() {
     params.media = OriginateMedia::Anchor {
         profile: TEMPLATED.to_string(),
         ws_uri: None,
+        engine_offer: false,
     };
     let prepared = prepare_originate(&dispatcher.state, params).expect("the originate stages");
     assert!(dial_originate(&dispatcher.state, &prepared));

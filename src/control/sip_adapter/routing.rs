@@ -677,7 +677,7 @@ fn parse_profile(whose: &str, value: Option<&serde_json::Value>) -> Result<Optio
 
 /// Read an `offer` argument: absent or `null` is none (the dial's, or
 /// delayed), else `"early"` or `"delayed"`.
-fn parse_offer(
+pub(super) fn parse_offer(
     whose: &str,
     value: Option<&serde_json::Value>,
 ) -> Result<Option<crate::dispatcher::DialOffer>, String> {

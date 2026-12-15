@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE scenario SYSTEM "sipp.dtd">
+
+<!--
+  `originate` with `offer: "early"`: the caller that hands the app a channel to
+  work from.
+
+  INVITE -> 100 -> 200 (the app answers) -> ACK -> (the app originates, plays
+  into the new leg, hangs it up) -> BYE from siphon -> 200
+
+  The claim is on the other leg, which sipp-control-originate-early-callee
+  answers only when its INVITE carries the engine's offer. This side just has to
+  stay up for the case and be hung up by the app at the end; a BYE arriving is
+  the app reaching its last step.
+-->
+<scenario name="Control-plane originate early offer, caller">
+
+  <send retrans="500">
+    <![CDATA[
+INVITE sip:originate-early@[remote_ip]:[remote_port] SIP/2.0
+Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+From: <sip:+15550006@control.test>;tag=[pid]SIPpTag00[call_number]
+To: <sip:originate-early@[remote_ip]>
+Call-ID: [call_id]
+CSeq: 1 INVITE
+Contact: <sip:caller@[local_ip]:[local_port];transport=[transport]>
+Max-Forwards: 70
+User-Agent: SIPp/control-originate-early-uac
+Content-Type: application/sdp
+Content-Length: [len]
+
+v=0
+o=caller 53655765 2353687637 IN IP[local_ip_type] [local_ip]
+s=-
+c=IN IP[media_ip_type] [media_ip]
+t=0 0
+m=audio [media_port] RTP/AVP 0
+a=rtpmap:0 PCMU/8000
+]]>
+  </send>
+
+  <recv response="100" optional="true" />
+
+  <recv response="200" rtd="true" crlf="true" rrs="true" timeout="20000" />
+
+  <send>
+    <![CDATA[
+ACK [next_url] SIP/2.0
+Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+From: <sip:+15550006@control.test>;tag=[pid]SIPpTag00[call_number]
+To: <sip:originate-early@[remote_ip]>[peer_tag_param]
+Call-ID: [call_id]
+CSeq: 1 ACK
+[routes]
+Max-Forwards: 70
+Content-Length: 0
+
+]]>
+  </send>
+
+  <recv request="BYE" timeout="30000" />
+
+  <send>
+    <![CDATA[
+SIP/2.0 200 OK
+[last_Via:]
+[last_From:]
+[last_To:]
+[last_Call-ID:]
+[last_CSeq:]
+Content-Length: 0
+
+]]>
+  </send>
+
+</scenario>

@@ -1625,6 +1625,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_early_offer_originate_sends_offer_early_with_media_true() {
+        let recorder = recorder(originate_result());
+        let transport: Arc<dyn CommandTransport> = recorder.clone();
+        originate_on(
+            &transport,
+            "out-1",
+            "sip:1001@pbx.example",
+            OriginateMedia::anchor_early_offer(None),
+            OriginateOptions::default(),
+        )
+        .await
+        .expect("originate");
+        let args = lock(&recorder.calls)[0].args.clone();
+        assert_eq!(args["media"], true);
+        assert_eq!(args["offer"], "early");
+        // An anchor with no offer named sends none: the server's delayed default.
+        let recorder = recorder_with_no_offer().await;
+        assert!(recorder.get("offer").is_none(), "{recorder:?}");
+    }
+
+    async fn recorder_with_no_offer() -> serde_json::Map<String, serde_json::Value> {
+        let recorder = recorder(originate_result());
+        let transport: Arc<dyn CommandTransport> = recorder.clone();
+        originate_on(
+            &transport,
+            "out-2",
+            "sip:1001@pbx.example",
+            OriginateMedia::anchor(),
+            OriginateOptions::default(),
+        )
+        .await
+        .expect("originate");
+        let args = lock(&recorder.calls)[0].args.clone();
+        args.as_object().cloned().expect("an args object")
+    }
+
+    #[tokio::test]
     async fn an_sdp_originate_sends_the_offer_and_never_media_true() {
         let recorder = recorder(originate_result());
         let transport: Arc<dyn CommandTransport> = recorder.clone();

@@ -265,6 +265,7 @@ async fn originate_answered(
     params.media = OriginateMedia::Anchor {
         profile: "voice_ai".to_string(),
         ws_uri: None,
+        engine_offer: false,
     };
     let prepared = prepare_originate_routed(
         &dispatcher.state,
@@ -405,16 +406,10 @@ async fn a_controller_originate_with_a_bad_value_places_nothing() {
         "dialer-media-flags-bad",
         anchored_dispatcher(&engine),
     );
-    for (args, field) in [
-        (
-            serde_json::json!({ "media": true, "media_flags": { "ws_uri": "wss://x.invalid" } }),
-            "ws_uri",
-        ),
-        (
-            serde_json::json!({ "media": true, "offer": "early", "media_flags": { "ws_vad": true } }),
-            "",
-        ),
-    ] {
+    for (args, field) in [(
+        serde_json::json!({ "media": true, "media_flags": { "ws_uri": "wss://x.invalid" } }),
+        "ws_uri",
+    )] {
         let mut args = args;
         args["channel"] = serde_json::json!("media-flags-bad");
         args["to"] = serde_json::json!(format!("sip:2201@{PHONE}"));

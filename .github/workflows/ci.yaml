@@ -2263,6 +2263,19 @@ jobs:
       - name: dial — the caller survives a failed ring and the app answers it
         run: docker compose -f sipp/docker-compose.yaml --profile control up --abort-on-container-exit --exit-code-from sipp-control-dial-uac sipp-control-dial-uac
 
+      - name: originate offer early — the callee refuses an INVITE without SDP
+        run: |
+          docker compose -f sipp/docker-compose.yaml --profile control up -d --force-recreate sipp-control-originate-early-callee
+          docker compose -f sipp/docker-compose.yaml --profile control up --abort-on-container-exit --exit-code-from sipp-control-originate-early-uac sipp-control-originate-early-uac
+          # The callee ran detached, so its exit code is checked on its own: it
+          # fails when its INVITE carried no engine offer.
+          code="$(docker wait sipp-control-originate-early-callee)"
+          if [ "$code" != "0" ]; then
+            echo "the originate-early callee exited $code"
+            docker compose -f sipp/docker-compose.yaml logs sipp-control-originate-early-callee | tail -60
+            exit 1
+          fi
+
       - name: Exactly-one-owner dispatch across several app connections
         run: docker compose -f sipp/docker-compose.yaml --profile control up --abort-on-container-exit --exit-code-from sipp-control-owner-uac sipp-control-owner-uac
 
@@ -2313,7 +2326,9 @@ jobs:
           assert_verdict resync   control-app-ivr.log
           assert_verdict inbound  control-app-inbound.log
           assert_verdict dial     control-app-edge.log
+          assert_verdict originate-early control-app-edge.log
           assert_performed play_media
+          assert_performed offer_local
           assert_performed stop_media
           assert_performed start_recording
           assert_performed stop_recording

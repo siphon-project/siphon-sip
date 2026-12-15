@@ -767,6 +767,7 @@ async fn a_flow_pinned_phone_answering_pins_ingress_to_its_signalling_source() {
     params.media = OriginateMedia::Anchor {
         profile: PINNED_INGRESS.to_string(),
         ws_uri: None,
+        engine_offer: false,
     };
     let (_group_id, recorder) = ring_with(
         &dispatcher.state,
@@ -1259,6 +1260,7 @@ async fn an_originate_aor_anchors_the_winner_with_its_contacts_flavour() {
         params.media = OriginateMedia::Anchor {
             profile: "extension".to_string(),
             ws_uri: None,
+            engine_offer: false,
         };
         let (_group, _recorder) = ring_with(
             &dispatcher.state,
@@ -1349,6 +1351,7 @@ async fn rejected_originate_rings_across_both_flavours_drain_to_baseline() {
         params.media = OriginateMedia::Anchor {
             profile: "extension".to_string(),
             ws_uri: None,
+            engine_offer: false,
         };
         let (_group, _recorder) = ring_with(
             &dispatcher.state,
@@ -1442,6 +1445,7 @@ async fn a_group_inheriting_a_resolved_profile_name_rings() {
     params.media = OriginateMedia::Anchor {
         profile: "extension#webrtc-answer".to_string(),
         ws_uri: None,
+        engine_offer: false,
     };
     let (_group, _recorder) = ring_with(
         &dispatcher.state,
@@ -1467,6 +1471,7 @@ async fn a_target_naming_a_generated_profile_is_refused() {
     params.media = OriginateMedia::Anchor {
         profile: "extension".to_string(),
         ws_uri: None,
+        engine_offer: false,
     };
     let mut targets = dial_targets_for_aor(aor).expect("the AoR has contacts");
     targets[0].profile = Some("extension#webrtc-both".to_string());

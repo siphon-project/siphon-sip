@@ -1305,6 +1305,20 @@ def test_originate_verb_roundtrip():
                     sdp="v=0\r\n",
                     media_flags={"ws_vad": True},
                 )
+            # The engine's own offer in the INVITE rides an anchored originate.
+            await client.originate(
+                "out-9", "sip:1001@pbx.example", media=True, offer="early"
+            )
+            # An early offer is the engine's: refused beside an offer of your
+            # own, and an unknown mode is refused, before a frame goes out.
+            with pytest.raises(ValueError, match="offer"):
+                await client.originate(
+                    "out-10", "sip:1001@pbx.example", sdp="v=0\r\n", offer="early"
+                )
+            with pytest.raises(ValueError, match="offer"):
+                await client.originate(
+                    "out-11", "sip:1001@pbx.example", media=True, offer="late"
+                )
 
             # What the server would refuse is refused here, before a frame goes
             # out: a timer siphon cannot run, and a media plan that is not
@@ -1328,7 +1342,14 @@ def test_originate_verb_roundtrip():
                 "out-1",
                 "out-2",
                 "out-6",
+                "out-9",
             ]
+            assert frames[3]["args"] == {
+                "channel": "out-9",
+                "to": "sip:1001@pbx.example",
+                "media": True,
+                "offer": "early",
+            }
             assert frames[2]["args"]["media_flags"] == {
                 "echo_cancellation": False,
                 "ws_vad_engine": "neural",

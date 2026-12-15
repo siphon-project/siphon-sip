@@ -582,6 +582,9 @@ pub fn dial_bridge_spec(
                     .clone()
                     .unwrap_or_else(|| caller.profile.clone()),
                 ws_uri: None,
+                // A bridging dial's early offer is made from its caller's media
+                // (`OriginateRoute::early_offer`), never by the engine alone.
+                engine_offer: false,
             },
             session_timer: None,
         },
