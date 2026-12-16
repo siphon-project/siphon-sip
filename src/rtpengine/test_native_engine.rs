@@ -496,6 +496,9 @@ impl X3Model {
             Command::ConferenceLeave { .. } if refuse_next("conference_leave") => {
                 Some("conference_leave: refused for the test".to_string())
             }
+            Command::Reoffer { .. } if refuse_next("reoffer") => {
+                Some("reoffer: refused for the test".to_string())
+            }
             Command::AttachX3 { .. } if refused_for_now() => {
                 Some(NATIVE_ENGINE_ATTACH_RETRY.to_string())
             }
@@ -1352,8 +1355,8 @@ impl NativeTestEngine {
         self.gates[2].send_replace(true);
     }
 
-    /// Refuse the next `delete`, `conference_leave` or `detach_x3` (`verb`), leaving the
-    /// call or the seat as it is.
+    /// Refuse the next `delete`, `conference_leave`, `detach_x3` or `reoffer`
+    /// (`verb`), leaving the call or the seat as it is.
     pub(crate) fn refuse_next(&self, verb: &'static str) {
         if let Ok(mut verbs) = self.x3.refuse_next.lock() {
             verbs.push(verb);

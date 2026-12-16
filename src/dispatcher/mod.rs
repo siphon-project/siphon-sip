@@ -470,6 +470,8 @@ mod sec_agree_tests;
 #[cfg(test)]
 mod send_order_hook;
 #[cfg(test)]
+mod session_modification_refresh_tests;
+#[cfg(test)]
 mod session_modification_tests;
 #[cfg(test)]
 mod session_refresh_tests;
