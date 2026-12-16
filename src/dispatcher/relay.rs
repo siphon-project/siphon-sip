@@ -698,12 +698,21 @@ pub(super) fn relay_request(
             verify_server: None,
         };
         let cid = outbound_message.connection_id;
-        if let Err(error) = state.outbound.send(outbound_message) {
-            error!(
-                destination = %destination,
-                transport = %outbound_transport,
-                "flow-relay outbound send failed: {error}"
-            );
+        if let Err(error) = egress_result(outbound_message, state) {
+            // A refusal was logged at WARN and counted where it was refused.
+            if error.is_refused() {
+                debug!(
+                    destination = %destination,
+                    transport = %outbound_transport,
+                    "flow-relay outbound send failed: {error}"
+                );
+            } else {
+                error!(
+                    destination = %destination,
+                    transport = %outbound_transport,
+                    "flow-relay outbound send failed: {error}"
+                );
+            }
             SendOutcome::failed()
         } else {
             debug!(
@@ -1310,8 +1319,13 @@ pub(super) fn relay_fork_branch(
             verify_server: None,
         };
         let cid = outbound_message.connection_id;
-        if let Err(error) = state.outbound.send(outbound_message) {
-            error!(branch = %branch, destination = %destination, transport = %outbound_transport, "fork: flow send failed: {error}");
+        if let Err(error) = egress_result(outbound_message, state) {
+            // A refusal was logged at WARN and counted where it was refused.
+            if error.is_refused() {
+                debug!(branch = %branch, destination = %destination, transport = %outbound_transport, "fork: flow send failed: {error}");
+            } else {
+                error!(branch = %branch, destination = %destination, transport = %outbound_transport, "fork: flow send failed: {error}");
+            }
             SendOutcome::failed()
         } else {
             SendOutcome::sent(cid)

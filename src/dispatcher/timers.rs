@@ -295,15 +295,20 @@ pub(super) fn fire_expired_timers_at(state: &DispatcherState, now: std::time::In
                 .process_client_event(&entry.key, client_event)
             {
                 Ok(actions) => {
-                    process_timer_actions(
+                    let refused = process_timer_actions_marked(
                         &actions,
                         &entry.key,
                         entry.destination,
                         entry.transport,
                         entry.connection_id,
                         entry.source_local_addr,
+                        Vec::new(),
+                        false,
                         state,
                     );
+                    if refused {
+                        fail_refused_retransmission(&entry.key, state);
+                    }
                 }
                 Err(error) => {
                     debug!(key = %entry.key, timer = ?entry.name, "timer fire for gone transaction: {error}");
@@ -311,6 +316,40 @@ pub(super) fn fire_expired_timers_at(state: &DispatcherState, now: std::time::In
             }
         }
     }
+}
+
+/// A client transaction's retransmission was not taken by egress: refused
+/// there (a request in clear to a UE protected port whose security association
+/// pair is gone, TS 33.203 clause 7.1) or with nothing left to carry it. That
+/// is a transport error: the transaction ends (RFC 3261 §17.1.4) and a proxy
+/// branch is answered as if a 503 had been received (§16.9), instead of
+/// retransmitting into the same refusal until Timer F answers it 408. Its
+/// remaining client timers go with it.
+///
+/// A transaction with no proxy branch behind it (a registrant's or a UAC's
+/// own request) has nobody `fail_branch_locally` could answer, and is left to
+/// its timeout as before.
+fn fail_refused_retransmission(key: &TransactionKey, state: &DispatcherState) {
+    if state.session_store.get_by_client_key(key).is_none() {
+        return;
+    }
+    for name in [
+        TimerName::A,
+        TimerName::B,
+        TimerName::C,
+        TimerName::E,
+        TimerName::F,
+        TimerName::NoResponse,
+    ] {
+        state.timer_wheel.remove(&format!("{}:{:?}", key, name));
+    }
+    fail_branch_locally(
+        key,
+        503,
+        "Service Unavailable",
+        "retransmission not taken by egress (RFC 3261 §16.9, §17.1.4)",
+        state,
+    );
 }
 
 /// Process actions from a timer-driven state machine event.
@@ -410,7 +449,7 @@ fn process_timer_actions_marked(
     mut followups: Vec<Bytes>,
     relayed: bool,
     state: &DispatcherState,
-) {
+) -> bool {
     // A registrant's REGISTER is only re-sent while the registrant still owns
     // it (one cheap branch, for REGISTER client transactions alone).
     let registrant_owned = super::registrant::is_register_branch(&key.branch);
@@ -425,12 +464,12 @@ fn process_timer_actions_marked(
                         state,
                     )
                 {
-                    return;
+                    return false;
                 }
                 if let (Some(dest), Some(trans)) = (destination, transport) {
                     let conn_id = connection_id.unwrap_or_default();
                     if followups.is_empty() {
-                        send_message_marked(
+                        if !send_message_marked(
                             message.clone(),
                             trans,
                             dest,
@@ -438,9 +477,11 @@ fn process_timer_actions_marked(
                             source_local_addr,
                             relayed,
                             state,
-                        );
+                        ) {
+                            return true;
+                        }
                     } else {
-                        send_frames_in_order_from(
+                        if !send_frames_in_order_from(
                             Bytes::from(message.to_bytes()),
                             std::mem::take(&mut followups),
                             trans,
@@ -448,7 +489,9 @@ fn process_timer_actions_marked(
                             conn_id,
                             source_local_addr,
                             state,
-                        );
+                        ) {
+                            return true;
+                        }
                     }
                 }
             }
@@ -461,7 +504,7 @@ fn process_timer_actions_marked(
                         state,
                     )
                 {
-                    return;
+                    return false;
                 }
                 // A client transaction's Timer A / Timer E retransmit: the
                 // octets that already went out, re-emitted verbatim
@@ -476,16 +519,18 @@ fn process_timer_actions_marked(
                         "retransmitting cached frame"
                     );
                     if followups.is_empty() {
-                        send_outbound_from(
+                        if !send_outbound_from(
                             frame.clone(),
                             trans,
                             dest,
                             conn_id,
                             source_local_addr,
                             state,
-                        );
+                        ) {
+                            return true;
+                        }
                     } else {
-                        send_frames_in_order_from(
+                        if !send_frames_in_order_from(
                             frame.clone(),
                             std::mem::take(&mut followups),
                             trans,
@@ -493,7 +538,9 @@ fn process_timer_actions_marked(
                             conn_id,
                             source_local_addr,
                             state,
-                        );
+                        ) {
+                            return true;
+                        }
                     }
                 }
             }
@@ -575,4 +622,5 @@ fn process_timer_actions_marked(
             }
         }
     }
+    false
 }
