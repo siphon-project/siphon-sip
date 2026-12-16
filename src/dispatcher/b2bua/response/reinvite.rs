@@ -250,7 +250,7 @@ pub fn forward_reinvite_response_from(
             }
         }
 
-        rewrite_reinvite_answer_sdp(
+        let answer_anchored = rewrite_reinvite_answer_sdp(
             call_id,
             message,
             status_code,
@@ -444,6 +444,7 @@ pub fn forward_reinvite_response_from(
             state
                 .call_actors
                 .set_pending_reinvite(call_id, /*on_a_leg=*/ !is_a2b, false);
+            end_call_unless_answer_anchored(call_id, answer_anchored, state);
         } else if status_code >= 300 {
             // Non-2xx: ACK is hop-by-hop — reuse the SAME branch as the
             // forwarded re-INVITE (RFC 3261 §17.1.1.3). A Timer B 408 was
@@ -532,6 +533,18 @@ pub fn forward_reinvite_response_from(
 /// identity toward the originator (RFC 3264 §8). `responder_dialog_call_id`
 /// is the answering leg's own Call-ID, read before the response was rewritten
 /// toward the originator.
+///
+/// The media engine is sent an `answer` only for a re-INVITE whose offer it
+/// made: one relayed between the legs, or the one carrying the offer a refresh
+/// drew to the other party. Every other re-INVITE siphon sends (a transfer's
+/// media re-anchor, a session refresh, a colleague put back) offers what the
+/// engine has already settled, and the answer to it is new SDP from the
+/// answerer, not an answer to anything the engine has open. Where it repeats
+/// the answerer's description (the same `o=`, RFC 3264 §8) the engine is sent
+/// nothing; where it changes it, the engine takes it in place under the
+/// answerer's tag, so media follows the answerer and the ports it was
+/// signalled stay. `false` when the engine could not take it: the answerer's
+/// media then goes nowhere.
 pub fn rewrite_reinvite_answer_sdp(
     call_id: &str,
     message: &mut SipMessage,
@@ -542,7 +555,7 @@ pub fn rewrite_reinvite_answer_sdp(
     is_a2b: bool,
     is_bridged_reinvite: bool,
     responder_dialog_call_id: Option<&str>,
-) {
+) -> bool {
     // Track the ANSWERER's own endpoint SDP — raw, before the rtpengine
     // rewrite just below — so a later siphon-terminated transfer offers this
     // leg's *current* media if it turns out to be the survivor.
@@ -564,6 +577,7 @@ pub fn rewrite_reinvite_answer_sdp(
         .contains(&status_code)
         .then(|| description_given(message))
         .flatten();
+    let mut previous_answerer_sdp = None;
     if let Some(answer) = &answer {
         // A script's re-offer of the session in force to the caller of a call
         // the engine answered itself: the caller's answer is its description
@@ -579,14 +593,39 @@ pub fn rewrite_reinvite_answer_sdp(
                 state,
             );
         }
+        previous_answerer_sdp = state.call_actors.leg_last_sdp(call_id, !is_a2b);
         state.call_actors.set_leg_last_sdp(call_id, !is_a2b, answer);
+    }
+
+    let engine_offer_open =
+        is_bridged_reinvite || is_refresh_offer_relay_branch(state, call_id, &snapshot.branch);
+    let mut answer_anchored = true;
+    if let (false, Some(answer)) = (engine_offer_open, &answer) {
+        if !is_script_reoffer(&snapshot.branch)
+            && !is_seated_adoption(state, call_id)
+            && !state
+                .call_actors
+                .is_peer_adoption_branch(call_id, &snapshot.branch)
+        {
+            answer_anchored = follow_answerer_in_place(
+                call_id,
+                snapshot,
+                !is_a2b,
+                answer,
+                previous_answerer_sdp.as_deref(),
+                response_source,
+                responder_dialog_call_id,
+                state,
+            );
+        }
     }
 
     // RTPEngine: rewrite re-INVITE 2xx response SDP through answer.
     // Mirrors the offer processing done on the request side, which a script's
     // re-offer did not take: its answer is not the engine's. Nor is the answer
     // to a merged call's refresh: a seat takes no offer/answer.
-    if (200..300).contains(&status_code)
+    if engine_offer_open
+        && (200..300).contains(&status_code)
         && !message.body.is_empty()
         && !is_script_reoffer(&snapshot.branch)
         && !is_seated_adoption(state, call_id)
@@ -680,6 +719,93 @@ pub fn rewrite_reinvite_answer_sdp(
     // to a siphon-originated one is absorbed.
     if is_bridged_reinvite {
         strip_relayed_sdp_attributes(message, state);
+    }
+    answer_anchored
+}
+
+/// End the call whose answerer moved its media where the engine could not
+/// follow it (`answer_anchored` false): its media goes nowhere. Called once the
+/// answerer's 2xx is ACKed, so the BYE follows the ACK (RFC 3261 §15).
+fn end_call_unless_answer_anchored(call_id: &str, answer_anchored: bool, state: &DispatcherState) {
+    if !answer_anchored {
+        b2bua_terminate_call_inner(
+            call_id,
+            Some(super::super::ack::MEDIA_ANCHOR_FAILED_REASON),
+            "b2bua",
+            state,
+        );
+    }
+}
+
+/// Whether `branch` is the re-INVITE carrying the offer a refresh drew to the
+/// other party: the engine made that offer, and the 2xx answers it.
+fn is_refresh_offer_relay_branch(state: &DispatcherState, call_id: &str, branch: &str) -> bool {
+    state.call_actors.get_call(call_id).is_some_and(|call| {
+        call.refresh_offer_relays
+            .iter()
+            .any(|relay| !relay.sent && relay.relay_branch.as_deref() == Some(branch))
+    })
+}
+
+/// Whether `answer` describes what `known` did: the same `o=` (RFC 3264 §8),
+/// or every line but the `o=` the same, as from a party that steps its version
+/// on every answer whether or not anything changed. Line endings aside.
+fn same_description(known: &[u8], answer: &[u8]) -> bool {
+    use super::super::unanchored_reoffer::origin_line;
+    let lines_but_origin = |sdp: &[u8]| -> Vec<Vec<u8>> {
+        sdp.split(|byte| *byte == b'\n')
+            .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+            .filter(|line| !line.is_empty() && !line.starts_with(b"o="))
+            .map(<[u8]>::to_vec)
+            .collect()
+    };
+    origin_line(known).is_some_and(|origin| origin_line(answer) == Some(origin))
+        || lines_but_origin(known) == lines_but_origin(answer)
+}
+
+/// Give the media engine `answer`, the SDP the answerer (the A-leg's party when
+/// `answerer_on_a_leg`) put in its 2xx to a re-INVITE siphon sent with what the
+/// engine had already settled, when it changes the answerer's description
+/// (`previous`): taken in place under the answerer's tag, so its media follows
+/// it and the ports it was signalled stay. A description that repeats the one
+/// it had ([`same_description`]) sends the engine nothing. With none known for
+/// the answerer, whether it changed cannot be told, and the engine is given it.
+/// `false` when the engine refused it or cannot name the answerer.
+#[allow(clippy::too_many_arguments)]
+fn follow_answerer_in_place(
+    call_id: &str,
+    snapshot: &BLegResponseSnapshot,
+    answerer_on_a_leg: bool,
+    answer: &[u8],
+    previous: Option<&[u8]>,
+    response_source: SocketAddr,
+    responder_dialog_call_id: Option<&str>,
+    state: &DispatcherState,
+) -> bool {
+    if previous.is_some_and(|known| same_description(known, answer)) {
+        return true;
+    }
+    match super::super::reinvite_in::reoffer_in_place_through_media_engine(
+        state,
+        &snapshot.a_leg.dialog.call_id,
+        answerer_on_a_leg,
+        response_source.ip(),
+        responder_dialog_call_id.unwrap_or_default(),
+        answer,
+    ) {
+        ReofferOutcome::Rewritten(_) => {
+            debug!(call_id = %call_id, answerer_on_a_leg, "B2BUA: the media engine follows the description a re-INVITE's 2xx changed");
+            true
+        }
+        ReofferOutcome::NotAnchored => true,
+        ReofferOutcome::NoOfferTag => {
+            error!(call_id = %call_id, answerer_on_a_leg, "B2BUA: a re-INVITE's 2xx changed the answerer's media and the engine has no tag for it; ending the call");
+            false
+        }
+        ReofferOutcome::Failed(why) => {
+            error!(call_id = %call_id, answerer_on_a_leg, "B2BUA: a re-INVITE's 2xx changed the answerer's media and the engine refused it: {why}; ending the call");
+            false
+        }
     }
 }
 
