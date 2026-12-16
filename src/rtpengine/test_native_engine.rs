@@ -165,6 +165,8 @@ pub(crate) struct NativeCommand {
     pub(crate) sample_rate: Option<u32>,
     /// The app data-only call an `offer` or `answer` named (`association`).
     pub(crate) association: Option<siphon_rtp_proto::Association>,
+    /// The SDP an `offer`, `answer` or `reoffer` carried, as sent.
+    pub(crate) sdp: Option<String>,
 }
 
 /// What the engine makes of a command on a call `offer_far` grew (or the
@@ -1244,7 +1246,7 @@ impl NativeTestEngine {
                             .map(|record| format!("unknown call: {}", record.call_id));
                         if let Some(record) = record {
                             if let Ok(mut log) = recorded.lock() {
-                                log.push(record.logged(refused, scope.clone()));
+                                log.push(record.logged(&request.command, refused, scope.clone()));
                             }
                         }
                         let result = match request.command {
