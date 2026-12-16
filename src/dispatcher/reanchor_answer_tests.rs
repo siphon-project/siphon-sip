@@ -244,3 +244,107 @@ async fn a_moved_survivor_the_engine_cannot_follow_ends_the_call_after_its_ack()
         "the call is gone"
     );
 }
+
+/// A survivor that steps its `o=` version on every answer, though nothing else
+/// changed, as many do: the description is the one the engine has, so the
+/// engine is sent nothing and cannot refuse anything, and the call goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_survivor_that_only_steps_its_version_sends_the_engine_nothing() {
+    let target = "203.0.113.234:5060";
+    let engine = NativeTestEngine::start().await;
+    let (call, fresh, reinvite) = transferred(47300, &engine, target).await;
+    let commands_before: usize = ["offer", "answer", "reoffer"]
+        .iter()
+        .map(|name| sent_on(&engine, name, &fresh).len())
+        .sum();
+    // Refused if it were sent: it must not be.
+    engine.refuse_next("reoffer");
+
+    let stepped = sdp_naming(host_of(call.a.1)).replace(
+        &format!("o=- 1 1 IN IP4 {}", host_of(call.a.1)),
+        &format!("o=- 1 2 IN IP4 {}", host_of(call.a.1)),
+    );
+    respond(
+        &call.dispatcher,
+        &call.call_id(),
+        call.a.1,
+        &reinvite,
+        survivor_200(&reinvite, call.a.1, &stepped),
+    );
+
+    let commands_after: usize = ["offer", "answer", "reoffer"]
+        .iter()
+        .map(|name| sent_on(&engine, name, &fresh).len())
+        .sum();
+    assert_eq!(
+        commands_after, commands_before,
+        "nothing new for the engine"
+    );
+    assert!(engine.holds(&fresh));
+    assert_eq!(
+        call.dispatcher.state.call_actors.count(),
+        1,
+        "the call goes on"
+    );
+    let sent = wire(&call.dispatcher);
+    assert!(sent
+        .iter()
+        .any(|sent| sent.destination == call.a.1 && sent.message.method() == Some(&Method::Ack)));
+    assert!(
+        !sent
+            .iter()
+            .any(|sent| sent.message.method() == Some(&Method::Bye)),
+        "nobody is sent a BYE"
+    );
+}
+
+/// No description is known for the survivor's leg, so whether its 200 changed
+/// anything cannot be told: the engine is given it in place, takes it, and the
+/// call goes on with media still sent where the survivor's SDP says.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_survivor_with_no_known_description_is_given_to_the_engine_in_place() {
+    let target = "203.0.113.235:5060";
+    let engine = NativeTestEngine::start().await;
+    let (call, fresh, reinvite) = transferred(47400, &engine, target).await;
+    if let Some(mut actor) = call
+        .dispatcher
+        .state
+        .call_actors
+        .get_call_mut(&call.call_id())
+    {
+        actor.a_leg.last_sdp = None;
+    }
+
+    respond(
+        &call.dispatcher,
+        &call.call_id(),
+        call.a.1,
+        &reinvite,
+        survivor_200(&reinvite, call.a.1, &sdp_naming(host_of(call.a.1))),
+    );
+
+    assert_eq!(
+        sent_on(&engine, "answer", &fresh).len(),
+        1,
+        "no stray answer"
+    );
+    let reoffers = sent_on(&engine, "reoffer", &fresh);
+    assert_eq!(reoffers.len(), 1, "{reoffers:?}");
+    assert_eq!(reoffers[0].from_tag, caller_tag(&call));
+    assert!(reoffers[0]
+        .sdp
+        .as_deref()
+        .is_some_and(|sdp| sdp.contains(&format!("c=IN IP4 {}", host_of(call.a.1)))));
+    assert!(engine.holds(&fresh));
+    assert_eq!(
+        call.dispatcher.state.call_actors.count(),
+        1,
+        "the call goes on"
+    );
+    assert!(
+        !wire(&call.dispatcher)
+            .iter()
+            .any(|sent| sent.message.method() == Some(&Method::Bye)),
+        "nobody is sent a BYE"
+    );
+}

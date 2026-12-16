@@ -747,12 +747,29 @@ fn is_refresh_offer_relay_branch(state: &DispatcherState, call_id: &str, branch:
     })
 }
 
+/// Whether `answer` describes what `known` did: the same `o=` (RFC 3264 §8),
+/// or every line but the `o=` the same, as from a party that steps its version
+/// on every answer whether or not anything changed. Line endings aside.
+fn same_description(known: &[u8], answer: &[u8]) -> bool {
+    use super::super::unanchored_reoffer::origin_line;
+    let lines_but_origin = |sdp: &[u8]| -> Vec<Vec<u8>> {
+        sdp.split(|byte| *byte == b'\n')
+            .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+            .filter(|line| !line.is_empty() && !line.starts_with(b"o="))
+            .map(<[u8]>::to_vec)
+            .collect()
+    };
+    origin_line(known).is_some_and(|origin| origin_line(answer) == Some(origin))
+        || lines_but_origin(known) == lines_but_origin(answer)
+}
+
 /// Give the media engine `answer`, the SDP the answerer (the A-leg's party when
 /// `answerer_on_a_leg`) put in its 2xx to a re-INVITE siphon sent with what the
 /// engine had already settled, when it changes the answerer's description
 /// (`previous`): taken in place under the answerer's tag, so its media follows
-/// it and the ports it was signalled stay. A description that repeats the
-/// `o=` it had is unchanged (RFC 3264 §8) and sends the engine nothing.
+/// it and the ports it was signalled stay. A description that repeats the one
+/// it had ([`same_description`]) sends the engine nothing. With none known for
+/// the answerer, whether it changed cannot be told, and the engine is given it.
 /// `false` when the engine refused it or cannot name the answerer.
 #[allow(clippy::too_many_arguments)]
 fn follow_answerer_in_place(
@@ -765,11 +782,7 @@ fn follow_answerer_in_place(
     responder_dialog_call_id: Option<&str>,
     state: &DispatcherState,
 ) -> bool {
-    use super::super::unanchored_reoffer::origin_line;
-    let unchanged = previous
-        .and_then(origin_line)
-        .is_some_and(|known| origin_line(answer) == Some(known));
-    if unchanged {
+    if previous.is_some_and(|known| same_description(known, answer)) {
         return true;
     }
     match super::super::reinvite_in::reoffer_in_place_through_media_engine(
