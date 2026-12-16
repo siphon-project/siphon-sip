@@ -70,7 +70,9 @@ pub fn answer_offer_toward_barred_leg(
         notify_reoffer_refused_here(call_id, hook.facts, 488, state);
         return;
     }
-    let response = decide_reoffer_here(
+    // The held exchange is marked once the 200 waits for its ACK and before it
+    // goes out, so the ACK it draws finds both.
+    let response = decide_reoffer_here_then(
         inbound,
         message,
         call_id,
@@ -79,11 +81,11 @@ pub fn answer_offer_toward_barred_leg(
         in_force.as_deref(),
         &decision,
         state,
+        |response| expect_answer_in_ack(message, response, call_id, offerer.from_a_leg, state),
     );
     if response.status_code().is_some_and(|code| code >= 300) {
         restore_offerer_sdp(call_id, offerer, in_force, state);
     }
-    expect_answer_in_ack(message, &response, call_id, offerer.from_a_leg, state);
     notify_reoffer_response(call_id, hook.facts, &response, true, state);
 }
 

@@ -13,6 +13,10 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Fixed
+
+- B2BUA: a `200` siphon answers a re-INVITE with itself is now retransmitted until its ACK, and a party that never ACKs has its call ended at 64*T1 (RFC 3261 §13.3.1.4). This covers a re-INVITE `@b2bua.on_reoffer` answers (`offer.answer()`) and one toward a `session_modification: barred` leg, offerless refreshes included. That `200` was sent once, so a lost `200` left the re-INVITE unanswered and the refresh held for an ACK that never came. A BYE to that party waits for the ACK (RFC 3261 §15), as it does after the initial `200`.
+
 ## [1.24.0] — 2026-12-15
 
 ### Added

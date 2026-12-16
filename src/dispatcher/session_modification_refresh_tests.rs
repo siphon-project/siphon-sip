@@ -218,6 +218,26 @@ enum RefreshEnding {
 
 /// The callee's side of an anchored call: its From (with its tag), its To and
 /// its dialog's Call-ID.
+/// Put every 2xx still waiting for its ACK past its 64*T1 deadline, as if
+/// 32 s had gone by.
+fn run_out_the_ack_clock(state: &DispatcherState) {
+    let waiting: Vec<(String, Arc<UnackedAnswer>)> = state
+        .uas_2xx_retransmits
+        .iter()
+        .map(|entry| (entry.key().clone(), Arc::clone(entry.value())))
+        .collect();
+    for (dialog, unacked) in waiting {
+        let expired = Arc::new(UnackedAnswer {
+            cseq: unacked.cseq,
+            cancel: tokio::sync::Notify::new(),
+            deadline: tokio::time::Instant::now() - std::time::Duration::from_secs(1),
+            internal_call_id: unacked.internal_call_id.clone(),
+        });
+        state.uas_2xx_retransmits.insert(dialog, expired);
+        unacked.cancel.notify_one();
+    }
+}
+
 fn callee_dialog(call: &Established) -> (String, String, String) {
     (
         format!("{};tag=b-tag", header(&call.to_b, "To")),
@@ -332,6 +352,23 @@ async fn held_refresh_answers_drain_however_the_call_ends() {
                     )));
                 }
             }
+            // The callee's 200 waits for its ACK (RFC 3261 §13.3.1.4). Once the
+            // callee has hung up, the sweep's next tick drops it. Otherwise the
+            // BYE to the callee is held for that ACK (§15), which never comes:
+            // at 64*T1 the sweep sends it.
+            let ack_owed = !matches!(
+                ending,
+                RefreshEnding::AckedThenCallerBye | RefreshEnding::CalleeByeBeforeAck
+            );
+            assert_eq!(
+                state.held_byes.contains_key(&b_call_id),
+                ack_owed,
+                "{what}: the BYE to the callee waits for its ACK"
+            );
+            if ack_owed {
+                run_out_the_ack_clock(state);
+            }
+            sweep_unacked_uas_2xx(state);
 
             let sent = transfer_wire(&call.dispatcher);
             let byes_to = |destination: &str| {
@@ -388,6 +425,82 @@ async fn held_refresh_answers_drain_however_the_call_ends() {
             .iter()
             .filter(|call_id| engine.holds(call_id))
             .collect::<Vec<_>>()
+    );
+}
+
+/// The `200` siphon answers the unbarred callee's offerless re-INVITE with,
+/// beside a barred caller, is retransmitted until the callee's ACK, like every
+/// 2xx siphon sends to an INVITE as UAS (RFC 3261 §13.3.1.4): a lost one would
+/// otherwise leave the callee's re-INVITE unanswered and the exchange held for
+/// an ACK that never comes. The ACK stops it and leaves nothing registered.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_200_to_a_refresh_beside_a_barred_party_is_retransmitted_until_the_ack() {
+    let engine = NativeTestEngine::start().await;
+    let call = anchored(49900, &engine, OPEN).await;
+    let state = &call.dispatcher.state;
+    let call_id = call.call_id();
+    if let Some(mut actor) = state.call_actors.get_call_mut(&call_id) {
+        actor.a_leg.initial_acked = true;
+        let winner = actor.winner.unwrap_or(0);
+        if let Some(leg) = actor.b_legs.get_mut(winner) {
+            leg.dialog.last_sent_sdp = Some(sdp_naming("192.0.2.1").into_bytes());
+        }
+    }
+    bar(state, &call_id, true);
+    let (ack_raw, _) = in_dialog(
+        "ACK",
+        call.a.1,
+        &header(&call.answer_to_a, "From"),
+        &header(&call.answer_to_a, "To"),
+        &call.a_call_id,
+        1,
+        "",
+    );
+    let ack = parse_sip_message_bytes(ack_raw.as_bytes()).expect("the ACK parses");
+    assert!(absorb_b2bua_ack(&call.a_call_id, &ack, state));
+    transfer_wire(&call.dispatcher);
+
+    let (from, to, b_call_id) = callee_dialog(&call);
+    let (raw, reinvite) = in_dialog("INVITE", call.b.1, &from, &to, &b_call_id, 5, "");
+    tokio::task::block_in_place(|| handle_b2bua_reinvite(inbound(call.b.1, &raw), reinvite, state));
+    assert!(
+        state.uas_2xx_retransmits.contains_key(&b_call_id),
+        "the 200 waits for its ACK"
+    );
+    let oks_to_callee = |sent: &[Sent]| {
+        sent.iter()
+            .filter(|sent| sent.destination == call.b.1 && sent.message.status_code() == Some(200))
+            .count()
+    };
+    assert_eq!(oks_to_callee(&transfer_wire(&call.dispatcher)), 1);
+    // T1 is 500 ms: the first copy follows by then.
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    assert!(
+        oks_to_callee(&transfer_wire(&call.dispatcher)) >= 1,
+        "the 200 is sent again while no ACK came"
+    );
+
+    let answer = sdp_naming("198.51.100.77");
+    let (ack_raw, _) = in_dialog("ACK", call.b.1, &from, &to, &b_call_id, 5, "");
+    let ack_raw = ack_raw.replace(
+        "Content-Length: 0\r\n\r\n",
+        &format!(
+            "Content-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{answer}",
+            answer.len()
+        ),
+    );
+    let ack = parse_sip_message_bytes(ack_raw.as_bytes()).expect("the ACK parses");
+    assert!(tokio::task::block_in_place(|| absorb_b2bua_ack(
+        &b_call_id, &ack, state
+    )));
+    assert!(state.uas_2xx_retransmits.is_empty(), "the ACK took the 200");
+    assert!(state.call_actors.refresh_in_progress(&call_id).is_none());
+    transfer_wire(&call.dispatcher);
+    tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
+    assert_eq!(
+        oks_to_callee(&transfer_wire(&call.dispatcher)),
+        0,
+        "the ACK stopped the retransmission"
     );
 }
 
