@@ -789,53 +789,38 @@ impl RtpEngineSet {
 
     /// Select a client by call-id affinity or weighted round-robin.
     fn select(&self, call_id: &str) -> &RtpEngineClient {
+        &self.clients[self.pick(call_id)]
+    }
+
+    /// The index [`Self::select`] chooses for `call_id`. A command that binds
+    /// affinity sends to this index and then binds this index, never one
+    /// recomputed after its await (another call may have picked in between).
+    fn pick(&self, call_id: &str) -> usize {
         if self.clients.len() == 1 {
-            return &self.clients[0];
+            return 0;
         }
-
-        // Check affinity first.
         if let Some(index) = self.affinity.get(call_id) {
-            return &self.clients[*index];
+            return *index;
         }
-
         // Weighted round-robin: increment counter, mod by total weight,
         // then find the first cumulative weight that exceeds the value.
         let tick = self
             .counter
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let position = (tick % self.total_weight as u64) as u32;
-        let index = self
-            .cumulative_weights
+        self.cumulative_weights
             .iter()
             .position(|&cw| position < cw)
-            .unwrap_or(0);
-
-        &self.clients[index]
+            .unwrap_or(0)
     }
 
-    /// Record call-id affinity after the first command.
-    fn bind_affinity(&self, call_id: &str) {
-        if self.clients.len() <= 1 {
+    /// Bind call-id affinity to `index`, the instance that took the call's
+    /// first command. A binding already there wins.
+    fn bind_affinity(&self, call_id: &str, index: usize) {
+        if self.clients.len() <= 1 || self.affinity.contains_key(call_id) {
             return;
         }
-        if !self.affinity.contains_key(call_id) {
-            // Find which client we'd select and bind it.
-            if let Some(index) = self.affinity.get(call_id) {
-                let _ = index; // already bound by another thread
-            } else {
-                let tick = self
-                    .counter
-                    .load(std::sync::atomic::Ordering::Relaxed)
-                    .wrapping_sub(1); // last used tick
-                let position = (tick % self.total_weight as u64) as u32;
-                let index = self
-                    .cumulative_weights
-                    .iter()
-                    .position(|&cw| position < cw)
-                    .unwrap_or(0);
-                self.affinity.insert(call_id.to_string(), index);
-            }
-        }
+        self.affinity.entry(call_id.to_string()).or_insert(index);
     }
 
     /// Send an `offer` command, binding call-id affinity to the selected instance.
@@ -846,9 +831,11 @@ impl RtpEngineSet {
         sdp: &[u8],
         flags: &NgFlags,
     ) -> Result<Vec<u8>, RtpEngineError> {
-        let client = self.select(call_id);
-        let result = client.offer(call_id, from_tag, sdp, flags).await?;
-        self.bind_affinity(call_id);
+        let index = self.pick(call_id);
+        let result = self.clients[index]
+            .offer(call_id, from_tag, sdp, flags)
+            .await?;
+        self.bind_affinity(call_id, index);
         Ok(result)
     }
 
@@ -1517,6 +1504,103 @@ mod tests {
         // Delete removes affinity.
         set.delete("call-abc", "tag-a").await.unwrap();
         assert_eq!(set.active_sessions(), 0);
+    }
+
+    /// A mock rtpengine that logs `(command, call-id)` for every command it is
+    /// sent and holds its replies while `open` is false.
+    async fn spawn_gated_mock_rtpengine(
+        open: tokio::sync::watch::Receiver<bool>,
+    ) -> (SocketAddr, Arc<std::sync::Mutex<Vec<(String, String)>>>) {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = socket.local_addr().unwrap();
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&log);
+        tokio::spawn(async move {
+            let mut open = open;
+            let mut buffer = BytesMut::zeroed(65535);
+            while let Ok((size, source)) = socket.recv_from(&mut buffer).await {
+                let data = &buffer[..size];
+                let space = data.iter().position(|&b| b == b' ').unwrap();
+                let cookie = std::str::from_utf8(&data[..space]).unwrap().to_string();
+                let command = bencode::decode_full_dict(&data[space + 1..]).unwrap();
+                let name = command
+                    .dict_get_str("command")
+                    .unwrap_or("unknown")
+                    .to_string();
+                let call_id = command.dict_get_str("call-id").unwrap_or("").to_string();
+                seen.lock().unwrap().push((name.clone(), call_id));
+                let _ = open.wait_for(|open| *open).await;
+                let mut pairs = vec![("result", BencodeValue::string("ok"))];
+                if name == "offer" || name == "answer" {
+                    pairs.push((
+                        "sdp",
+                        BencodeValue::string("v=0\r\nc=IN IP4 203.0.113.1\r\n"),
+                    ));
+                }
+                let mut reply = cookie.into_bytes();
+                reply.push(b' ');
+                reply.extend_from_slice(&bencode::encode(&BencodeValue::dict(pairs)));
+                let _ = socket.send_to(&reply, source).await;
+            }
+        });
+        (addr, log)
+    }
+
+    fn logged(log: &std::sync::Mutex<Vec<(String, String)>>, name: &str, call_id: &str) -> bool {
+        log.lock()
+            .unwrap()
+            .iter()
+            .any(|(logged_name, logged_call)| logged_name == name && logged_call == call_id)
+    }
+
+    #[tokio::test]
+    async fn set_offer_awaited_while_another_call_is_offered_keeps_its_instance() {
+        let (first_open, first_gate) = tokio::sync::watch::channel(false);
+        let (_second_open, second_gate) = tokio::sync::watch::channel(true);
+        let (first, first_log) = spawn_gated_mock_rtpengine(first_gate).await;
+        let (second, second_log) = spawn_gated_mock_rtpengine(second_gate).await;
+        let set = Arc::new(
+            RtpEngineSet::new(vec![(first, 2000, 1), (second, 2000, 1)])
+                .await
+                .unwrap(),
+        );
+        let flags = NgFlags::default();
+
+        // The first call's offer goes to the first instance and waits there.
+        let held = {
+            let set = Arc::clone(&set);
+            let flags = flags.clone();
+            tokio::spawn(async move { set.offer("held-call", "caller", b"v=0\r\n", &flags).await })
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !logged(&first_log, "offer", "held-call") {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // Meanwhile another call's offer goes to the second instance.
+        set.offer("quick-call", "caller", b"v=0\r\n", &flags)
+            .await
+            .unwrap();
+        assert!(logged(&second_log, "offer", "quick-call"));
+
+        first_open.send_replace(true);
+        held.await.unwrap().unwrap();
+
+        set.answer("held-call", "caller", "callee", b"v=0\r\n", &flags)
+            .await
+            .unwrap();
+        set.answer("quick-call", "caller", "callee", b"v=0\r\n", &flags)
+            .await
+            .unwrap();
+        assert!(
+            logged(&first_log, "answer", "held-call"),
+            "the held call's answer went to the instance that took its offer"
+        );
+        assert!(!logged(&second_log, "answer", "held-call"));
+        assert!(logged(&second_log, "answer", "quick-call"));
     }
 
     #[tokio::test]
