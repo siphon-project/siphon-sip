@@ -160,6 +160,7 @@ class Request:
         source_port: int = 5060,
         user_agent: Optional[str] = None,
         auth_user: Optional[str] = None,
+        auth_username: Optional[str] = None,
         contact_expires: Optional[int] = None,
         event: Optional[str] = None,
         headers: Optional[dict[str, Union[str, list[str]]]] = None,
@@ -183,6 +184,7 @@ class Request:
         self._source_port = source_port
         self._user_agent = user_agent
         self._auth_user = auth_user
+        self._auth_username = auth_username
         self._contact_expires = contact_expires
         self._event = event
         self._headers: dict[str, Union[str, list[str]]] = (
@@ -384,6 +386,24 @@ class Request:
     @auth_user.setter
     def auth_user(self, value: Optional[str]) -> None:
         self._auth_user = value
+
+    @property
+    def auth_username(self) -> Optional[str]:
+        """The digest username the request verified with, exactly as the device
+        sent it.  ``None`` until a digest verifies.
+
+        Read-only: assigning ``request.auth_user`` leaves it alone, and
+        ``registrar.save()`` stores both, so a binding stays traceable to (and
+        removable by, ``DELETE /admin/registrations?auth_username=...``) the
+        credential that registered it.  Several credentials can register one
+        AoR this way::
+
+            if not await auth.require_www_digest(request, realm):
+                return
+            request.auth_user = extension_of(request.auth_username)
+            registrar.save(request)
+        """
+        return self._auth_username
 
     @property
     def contact_expires(self) -> Optional[int]:

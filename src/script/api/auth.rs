@@ -165,10 +165,13 @@ impl AuthTarget<'_> {
     }
 
     /// Record the verified username so it reaches `request.auth_user` /
-    /// `call.auth_user` and the CDR.
-    fn set_auth_user(&mut self, username: String) {
+    /// `call.auth_user` and the CDR, and (on a request) the digest credential a
+    /// `registrar.save()` keeps on the binding.
+    fn set_authenticated(&mut self, username: String, realm: &str) {
         match self {
-            AuthTarget::Request(request) => request.set_auth_user(username),
+            AuthTarget::Request(request) => {
+                request.set_authenticated(username, Some(realm.to_string()))
+            }
             AuthTarget::Call(call) => call.set_auth_user(username),
         }
     }
@@ -1081,7 +1084,7 @@ impl PyAuth {
             Some(value) if outcome.is_valid() => {
                 // Extract username from the Authorization header
                 if let Some(username) = extract_username(&value) {
-                    target.set_auth_user(username);
+                    target.set_authenticated(username, realm);
                 }
 
                 // Strip Authorization/Proxy-Authorization after successful verification.
@@ -3001,6 +3004,30 @@ mod tests {
         assert_eq!(*request.action(), RequestAction::None);
     }
 
+    /// A verified digest records the credential itself, apart from
+    /// `auth_user`: the script may rewrite `auth_user` to an identity, and the
+    /// binding still has to say which credential registered it.
+    #[test]
+    fn a_verified_digest_records_its_username_and_realm() {
+        let auth = make_auth();
+        let mut request = make_request_with_auth("alice");
+        assert!(request.auth_credential().is_none());
+
+        assert!(auth.challenge_www(&mut request, None).unwrap());
+        assert_eq!(
+            request.auth_credential(),
+            Some(("alice", Some("example.com")))
+        );
+
+        request.py_set_auth_user(Some("identity-1".to_string()));
+        assert_eq!(request.get_auth_user(), Some("identity-1"));
+        assert_eq!(
+            request.auth_credential(),
+            Some(("alice", Some("example.com"))),
+            "rewriting auth_user leaves the credential alone"
+        );
+    }
+
     #[test]
     fn require_digest_strips_auth_headers_after_success() {
         let auth = make_auth();
@@ -3962,6 +3989,7 @@ mod tests {
                     flow: crate::registrar::FlowCapture::default(),
                     params: Vec::new(),
                     auth_user: Some("001010000000001".to_string()),
+                    auth_credential: None,
                 }],
                 false,
             )

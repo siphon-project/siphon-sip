@@ -125,7 +125,7 @@ async fn de_register_upstream(state: &DispatcherState, bindings: &[EvictedBindin
             &state.dns_resolver,
             &binding.aor,
             &contact_uri,
-            binding.contact.auth_user.as_deref(),
+            binding.contact.auth_user(),
             &binding.service_routes,
         )
         .await;

@@ -72,6 +72,7 @@ mod tests {
                     flow: crate::registrar::FlowCapture::default(),
                     params: Vec::new(),
                     auth_user: None,
+                    auth_credential: None,
                 }],
                 false,
                 Some(hold),

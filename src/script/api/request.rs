@@ -199,6 +199,9 @@ pub struct PyRequest {
     propagation_stopped: bool,
     /// Authenticated username (set after digest auth succeeds).
     auth_user: Option<String>,
+    /// The digest credential that verified (username as sent, realm). Unlike
+    /// `auth_user`, the script cannot rewrite it; `registrar.save()` keeps it.
+    auth_credential: Option<(String, Option<String>)>,
     /// Local domains from config (for `ruri.is_local`).
     local_domains: Option<LocalDomains>,
     /// Host/port pairs that identify this proxy for Route recognition
@@ -275,6 +278,7 @@ impl PyRequest {
             action: RequestAction::None,
             propagation_stopped: false,
             auth_user: None,
+            auth_credential: None,
             local_domains: None,
             self_identity: None,
             via_transport_override: None,
@@ -342,6 +346,7 @@ impl PyRequest {
             action: RequestAction::None,
             propagation_stopped: false,
             auth_user: None,
+            auth_credential: None,
             local_domains: Some(local_domains),
             self_identity: Some(Arc::new(identity)),
             via_transport_override: None,
@@ -453,6 +458,19 @@ impl PyRequest {
     /// Set the authenticated username (called from auth module after digest check).
     pub fn set_auth_user(&mut self, username: String) {
         self.auth_user = Some(username);
+    }
+
+    /// Record a verified digest: `username` as the device sent it, in
+    /// `realm`. Sets `auth_user` too, which the script may then rewrite.
+    pub fn set_authenticated(&mut self, username: String, realm: Option<String>) {
+        self.auth_user = Some(username.clone());
+        self.auth_credential = Some((username, realm));
+    }
+
+    /// The verified digest username and realm, as [`Self::set_authenticated`] recorded them.
+    pub fn auth_credential(&self) -> Option<(&str, Option<&str>)> {
+        let (username, realm) = self.auth_credential.as_ref()?;
+        Some((username, realm.as_deref()))
     }
 
     /// Get the authenticated username (Rust-side accessor).
@@ -1075,6 +1093,18 @@ impl PyRequest {
     #[setter(auth_user)]
     pub(crate) fn py_set_auth_user(&mut self, username: Option<String>) {
         self.auth_user = username;
+    }
+
+    /// The digest username the request verified with, exactly as the device
+    /// sent it. Read-only: assigning `request.auth_user` leaves it alone, and
+    /// `registrar.save()` stores both, so a binding stays traceable to (and
+    /// removable by) the credential that registered it. `None` until a digest
+    /// verifies.
+    #[getter(auth_username)]
+    fn py_auth_username(&self) -> Option<String> {
+        self.auth_credential
+            .as_ref()
+            .map(|(username, _)| username.clone())
     }
 
     /// Contact expires value — from the Contact header `expires` parameter,
@@ -2345,7 +2375,7 @@ mod tests {
             inbound_connection_id: None,
             params: Vec::new(),
             kind: crate::registrar::ContactKind::Ue,
-            auth_user: None,
+            auth: None,
         };
         super::super::registrar::PyContact::from_rust_contact(&contact)
     }

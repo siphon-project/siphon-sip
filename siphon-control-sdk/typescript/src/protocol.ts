@@ -1101,6 +1101,15 @@ export interface RegistrationContact {
   call_id?: string;
   /** The CSeq number of the REGISTER that last wrote the binding. */
   cseq?: number;
+  /** The identity the REGISTER authenticated as, when it authenticated. */
+  auth_user?: string;
+  /**
+   * The digest username the device answered with, verbatim. With several
+   * credentials registering one AoR, this is what tells the devices apart.
+   */
+  auth_username?: string;
+  /** The realm of that digest. */
+  auth_realm?: string;
 }
 
 /**

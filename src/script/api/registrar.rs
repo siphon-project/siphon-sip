@@ -213,6 +213,8 @@ pub struct PyContact {
     kind_value: crate::registrar::ContactKind,
     /// Identity the REGISTER that stored this binding authenticated as.
     auth_user_value: Option<String>,
+    /// The digest username that REGISTER verified with, as the device sent it.
+    auth_username_value: Option<String>,
     /// The binding's `+sip.instance` Contact parameter (RFC 5626), as sent.
     sip_instance_value: Option<String>,
     /// The binding's `reg-id` Contact parameter (RFC 5626).
@@ -396,6 +398,15 @@ impl PyContact {
         self.auth_user_value.as_deref()
     }
 
+    /// The digest username that REGISTER verified with, exactly as the device
+    /// sent it (``request.auth_username``). Differs from ``auth_user`` when the
+    /// script or ``auth.database.identity_column`` mapped the credential onto
+    /// an identity. ``None`` when no digest verified for it.
+    #[getter]
+    fn auth_username(&self) -> Option<&str> {
+        self.auth_username_value.as_deref()
+    }
+
     /// The binding's ``+sip.instance`` Contact parameter (RFC 5626 §4.1), as
     /// the REGISTER sent it (quotes and angle brackets included), or
     /// ``None``. Kept out of :attr:`params`; with :attr:`reg_id` it is what
@@ -491,7 +502,8 @@ impl PyContact {
             flow_value,
             params_value: contact.params.clone(),
             kind_value: contact.kind,
-            auth_user_value: contact.auth_user.as_deref().map(str::to_string),
+            auth_user_value: contact.auth_user().map(str::to_string),
+            auth_username_value: contact.auth_username().map(str::to_string),
             sip_instance_value: contact.sip_instance.as_deref().map(str::to_string),
             reg_id_value: contact.reg_id,
         }
@@ -784,6 +796,9 @@ impl PyRegistrar {
                 params: extra_params,
                 // This REGISTER's authenticated user only, never carried over.
                 auth_user: request.get_auth_user().map(str::to_string),
+                auth_credential: request
+                    .auth_credential()
+                    .map(|(username, realm)| (username.to_string(), realm.map(str::to_string))),
             });
         }
 
@@ -1271,6 +1286,7 @@ impl PyRegistrar {
                     flow: crate::registrar::FlowCapture::default(),
                     params,
                     auth_user: auth_user.clone(),
+                    auth_credential: None,
                 }
             })
             .collect();
@@ -1952,7 +1968,7 @@ mod tests {
 
             let bindings = registrar.lookup(IMPU);
             assert_eq!(bindings.len(), 1);
-            assert_eq!(bindings[0].auth_user.as_deref(), Some(IMPI));
+            assert_eq!(bindings[0].auth_user(), Some(IMPI));
             let py_reg = PyRegistrar::new(Arc::clone(&registrar));
             assert_eq!(py_reg.lookup_str(IMPU)[0].auth_user(), Some(IMPI));
         }
@@ -1968,7 +1984,7 @@ mod tests {
 
             let bindings = registrar.lookup(IMPU);
             assert_eq!(bindings.len(), 1, "the second save replaced the binding");
-            assert_eq!(bindings[0].auth_user, None);
+            assert_eq!(bindings[0].auth_user(), None);
         }
 
         #[test]
@@ -2642,6 +2658,7 @@ mod tests {
             params_value: vec![],
             kind_value: crate::registrar::ContactKind::Ue,
             auth_user_value: None,
+            auth_username_value: None,
             sip_instance_value: None,
             reg_id_value: None,
         };
@@ -3357,6 +3374,97 @@ mod tests {
         assert!(py_reg.lookup_str("sip:victim@example.com").is_empty());
     }
 
+    /// Several credentials register one AoR: the script reduces each to the
+    /// AoR's identity, and the binding still records which credential it was,
+    /// so it can be traced to (and removed by) that credential.
+    #[test]
+    fn save_keeps_the_digest_username_a_script_reduced() {
+        let registrar = Arc::new(Registrar::new(RegistrarConfig {
+            enforce_auth_aor_match: true,
+            ..Default::default()
+        }));
+        let py_reg = PyRegistrar::new(Arc::clone(&registrar));
+        let register = |contact: &str| {
+            let message = SipMessageBuilder::new()
+                .request(Method::Register, SipUri::new("example.com".to_string()))
+                .via("SIP/2.0/UDP 10.0.0.1:5060;branch=z9hG4bK".to_string())
+                .to("<sip:alice@example.com>".to_string())
+                .from("<sip:alice@example.com>;tag=t".to_string())
+                .call_id(format!("c-{contact}@h"))
+                .cseq("1 REGISTER".to_string())
+                .header("Contact", format!("<sip:{contact}@10.0.0.2:5060>"))
+                .content_length(0)
+                .build()
+                .unwrap();
+            PyRequest::new(
+                Arc::new(Mutex::new(message)),
+                "udp".to_string(),
+                "10.0.0.2".to_string(),
+                5060,
+            )
+        };
+
+        for (device, username) in [("desk", "alice-desk"), ("app", "alice-app")] {
+            let mut request = register(device);
+            request.set_authenticated(username.to_string(), Some("example.com".to_string()));
+            request.py_set_auth_user(Some("alice".to_string()));
+            assert!(matches!(
+                py_reg.save(&mut request, false, vec![], None),
+                Ok(true)
+            ));
+        }
+
+        let mut bindings = registrar.lookup("sip:alice@example.com");
+        bindings.sort_by_key(|binding| binding.uri.to_string());
+        assert_eq!(bindings.len(), 2);
+        for (binding, username) in bindings.iter().zip(["alice-app", "alice-desk"]) {
+            assert_eq!(binding.auth_user(), Some("alice"));
+            assert_eq!(binding.auth_username(), Some(username));
+            assert_eq!(binding.auth_realm(), Some("example.com"));
+        }
+        let mut seen: Vec<String> = py_reg
+            .lookup_str("sip:alice@example.com")
+            .iter()
+            .filter_map(|contact| contact.auth_username().map(str::to_string))
+            .collect();
+        seen.sort();
+        assert_eq!(seen, ["alice-app", "alice-desk"]);
+    }
+
+    /// A REGISTER saved without a verified digest records no credential, even
+    /// when the script set `auth_user` itself.
+    #[test]
+    fn save_without_a_verified_digest_records_no_credential() {
+        let registrar = Arc::new(Registrar::new(RegistrarConfig::default()));
+        let py_reg = PyRegistrar::new(Arc::clone(&registrar));
+        let message = SipMessageBuilder::new()
+            .request(Method::Register, SipUri::new("example.com".to_string()))
+            .via("SIP/2.0/UDP 10.0.0.1:5060;branch=z9hG4bK".to_string())
+            .to("<sip:bob@example.com>".to_string())
+            .from("<sip:bob@example.com>;tag=t".to_string())
+            .call_id("c@h".to_string())
+            .cseq("1 REGISTER".to_string())
+            .header("Contact", "<sip:bob@10.0.0.3:5060>".to_string())
+            .content_length(0)
+            .build()
+            .unwrap();
+        let mut request = PyRequest::new(
+            Arc::new(Mutex::new(message)),
+            "udp".to_string(),
+            "10.0.0.3".to_string(),
+            5060,
+        );
+        request.py_set_auth_user(Some("bob".to_string()));
+        assert!(matches!(
+            py_reg.save(&mut request, false, vec![], None),
+            Ok(true)
+        ));
+        let binding = &registrar.lookup("sip:bob@example.com")[0];
+        assert_eq!(binding.auth_user(), Some("bob"));
+        assert!(binding.auth_username().is_none());
+        assert!(binding.auth_realm().is_none());
+    }
+
     // -----------------------------------------------------------------------
     // Phase 2 — Path-token MT routing: Python surface
     // -----------------------------------------------------------------------
@@ -3383,7 +3491,7 @@ mod tests {
             inbound_connection_id: Some(0xc0ffee),
             params: Vec::new(),
             kind: crate::registrar::ContactKind::Ue,
-            auth_user: None,
+            auth: None,
         };
         let py = PyContact::from_rust_contact(&contact);
         let flow = py.flow().expect("flow should be present");
@@ -3445,7 +3553,7 @@ mod tests {
             inbound_connection_id: Some(0xc0ffee),
             params: Vec::new(),
             kind: crate::registrar::ContactKind::Ue,
-            auth_user: None,
+            auth: None,
         };
         let mut py = PyContact::from_rust_contact(&contact);
 
@@ -3494,7 +3602,7 @@ mod tests {
             inbound_connection_id: Some(7),
             params: Vec::new(),
             kind: crate::registrar::ContactKind::Ue,
-            auth_user: None,
+            auth: None,
         };
         let mut py = PyContact::from_rust_contact(&contact);
 
@@ -3533,7 +3641,7 @@ mod tests {
             inbound_connection_id: None,
             params: Vec::new(),
             kind: crate::registrar::ContactKind::Ue,
-            auth_user: None,
+            auth: None,
         };
         let py = PyContact::from_rust_contact(&contact);
         let flow = py.flow().expect("UDP flow should reconstitute");
@@ -3568,7 +3676,7 @@ mod tests {
             inbound_connection_id: None,
             params: Vec::new(),
             kind: crate::registrar::ContactKind::Ue,
-            auth_user: None,
+            auth: None,
         };
         let py = PyContact::from_rust_contact(&contact);
         assert!(py.flow().is_none());
@@ -3599,7 +3707,7 @@ mod tests {
             inbound_connection_id: Some(42),
             params: Vec::new(),
             kind: crate::registrar::ContactKind::Ue,
-            auth_user: None,
+            auth: None,
         };
         let py = PyContact::from_rust_contact(&contact);
         assert!(py.flow().is_none());

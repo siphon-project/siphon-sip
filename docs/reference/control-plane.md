@@ -902,6 +902,8 @@ A contact:
 | `reg_id` | the `reg-id` (RFC 5626), `null` when absent |
 | `path` | the binding's Path (RFC 3327), topmost first |
 | `call_id` / `cseq` | the Call-ID and CSeq number of the REGISTER that last wrote the binding |
+| `auth_user` | the identity that REGISTER authenticated as (its `request.auth_user`, what `registrar.enforce_auth_aor_match` compared); absent when it did not authenticate |
+| `auth_username` / `auth_realm` | the digest username the device answered with, verbatim, and the realm; absent when no digest verified. With several credentials registering one AoR, this is what tells the devices apart |
 
 **Staying whole.** Events can be lost: a connection's queue drops its oldest
 event when it overflows (`slow_consumer: drop_oldest`), siphon's own event task
