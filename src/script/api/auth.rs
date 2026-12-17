@@ -8,6 +8,8 @@
 
 #[cfg(test)]
 mod credential_cache_tests;
+#[cfg(test)]
+mod identity_tests;
 mod ims;
 mod integrity;
 mod local_aka;
@@ -25,6 +27,7 @@ use tracing::{debug, warn};
 use super::call::PyCall;
 use super::diameter_cx::cx_client;
 use super::request::PyRequest;
+use crate::auth::credential_cache::StoredCredential;
 use crate::auth::credential_cache::{CredentialCache, CredentialKey};
 use crate::auth::server::{ha1_column_for, CredentialLookup, DatabaseCredentials};
 use crate::auth::DigestAlgorithm;
@@ -176,6 +179,16 @@ impl AuthTarget<'_> {
         }
     }
 
+    /// Replace the authenticated identity, keeping the verified credential:
+    /// `auth.database.identity_column` mapping a credential onto the
+    /// identity it belongs to.
+    fn set_identity(&mut self, identity: String) {
+        match self {
+            AuthTarget::Request(request) => request.set_auth_user(identity),
+            AuthTarget::Call(call) => call.set_auth_user(identity),
+        }
+    }
+
     /// Arm the challenge response (401/407).  On a `Request` this is the same
     /// deferred reply `request.reply()` sets; on a `Call` it is the same
     /// deferred reject `call.reject()` sets, so the dispatcher answers the
@@ -232,7 +245,7 @@ struct DatabasePrelude {
     ha1_column: &'static str,
     cache_key: CredentialKey,
     /// `Some` when the TTL cache already holds the credential.
-    cached: Option<String>,
+    cached: Option<StoredCredential>,
 }
 
 /// What a digest decision needs off the message, read before the credential
@@ -932,6 +945,29 @@ impl CredentialCheck {
     }
 }
 
+/// A credential check and, when it verified against a database row that named
+/// one (`auth.database.identity_column`), the identity it maps to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Verdict {
+    pub(crate) check: CredentialCheck,
+    pub(crate) identity: Option<String>,
+}
+
+impl From<CredentialCheck> for Verdict {
+    fn from(check: CredentialCheck) -> Self {
+        Self {
+            check,
+            identity: None,
+        }
+    }
+}
+
+impl Verdict {
+    fn is_valid(&self) -> bool {
+        self.check.is_valid()
+    }
+}
+
 /// Result of one credential lookup against the HTTP auth backend.
 ///
 /// Split out of `Option<String>` for the same reason as [`CredentialCheck`]:
@@ -956,7 +992,7 @@ impl PyAuth {
         let read = Self::digest_read(target)?;
         let outcome = match &read.auth_header {
             Some(value) => self.validate_credentials_with(value, &realm, &read.method, supplied),
-            None => CredentialCheck::Absent,
+            None => CredentialCheck::Absent.into(),
         };
         self.digest_apply(target, &read, outcome, &realm, challenge_code)
     }
@@ -1003,7 +1039,7 @@ impl PyAuth {
                     )
                     .await
                 }
-                None => CredentialCheck::Absent,
+                None => CredentialCheck::Absent.into(),
             };
 
             Ok(crate::script::Deferred::build(move |python| {
@@ -1074,7 +1110,7 @@ impl PyAuth {
         &self,
         target: &mut AuthTarget<'_>,
         read: &DigestRead,
-        outcome: CredentialCheck,
+        outcome: Verdict,
         realm: &str,
         challenge_code: u16,
     ) -> PyResult<bool> {
@@ -1085,6 +1121,11 @@ impl PyAuth {
                 // Extract username from the Authorization header
                 if let Some(username) = extract_username(&value) {
                     target.set_authenticated(username, realm);
+                }
+                // The identity the credential's row maps it to: what
+                // `enforce_auth_aor_match`, the binding and the CDR read.
+                if let Some(identity) = outcome.identity {
+                    target.set_identity(identity);
                 }
 
                 // Strip Authorization/Proxy-Authorization after successful verification.
@@ -1137,7 +1178,7 @@ impl PyAuth {
                 let source_validated = target.transport_name() != "udp";
                 if let Some(ban) = crate::security::auto_ban() {
                     if let Ok(source) = target.source_ip_str().parse::<std::net::IpAddr>() {
-                        let newly_banned = match outcome {
+                        let newly_banned = match outcome.check {
                             CredentialCheck::Rejected if source_validated => {
                                 ban.record_strong_failure(source)
                             }
@@ -1157,7 +1198,7 @@ impl PyAuth {
                 // Counted regardless of ban weight, so the volume of every shape
                 // stays visible even where the policy declines to act on it.
                 if let Some(metrics) = crate::metrics::try_metrics() {
-                    match outcome {
+                    match outcome.check {
                         CredentialCheck::Rejected => metrics.credential_failures_total.inc(),
                         CredentialCheck::Absent => metrics.auth_failures_total.inc(),
                         // `auth_backend_errors_total` is incremented where the
@@ -1235,6 +1276,7 @@ impl PyAuth {
     /// Validate credentials by dispatching to the configured backend.
     fn validate_credentials(&self, auth_value: &str, realm: &str, method: &str) -> CredentialCheck {
         self.validate_credentials_with(auth_value, realm, method, None)
+            .check
     }
 
     /// [`Self::validate_credentials`], optionally against a credential the
@@ -1253,11 +1295,14 @@ impl PyAuth {
         realm: &str,
         method: &str,
         supplied: Option<&SuppliedSecret<'_>>,
-    ) -> CredentialCheck {
+    ) -> Verdict {
         match self.replay_or_supplied(auth_value, realm, method, supplied) {
-            Some(decided) => decided,
+            Some(decided) => decided.into(),
             None => match self.backend_type {
-                AuthBackendType::Http => self.validate_http_async(auth_value, realm, method).await,
+                AuthBackendType::Http => self
+                    .validate_http_async(auth_value, realm, method)
+                    .await
+                    .into(),
                 AuthBackendType::Database => {
                     self.validate_database_async(auth_value, realm, method)
                         .await
@@ -1273,16 +1318,17 @@ impl PyAuth {
         realm: &str,
         method: &str,
         supplied: Option<&SuppliedSecret<'_>>,
-    ) -> CredentialCheck {
+    ) -> Verdict {
         if let Some(decided) = self.replay_or_supplied(auth_value, realm, method, supplied) {
-            return decided;
+            return decided.into();
         }
 
         match self.backend_type {
             AuthBackendType::Static => {
                 CredentialCheck::from_verified(self.validate_static(auth_value, realm, method))
+                    .into()
             }
-            AuthBackendType::Http => self.validate_http(auth_value, realm, method),
+            AuthBackendType::Http => self.validate_http(auth_value, realm, method).into(),
             AuthBackendType::Database => self.validate_database(auth_value, realm, method),
             _ => {
                 // A backend siphon cannot dispatch to is an operator error, not
@@ -1292,7 +1338,7 @@ impl PyAuth {
                 if let Some(metrics) = crate::metrics::try_metrics() {
                     metrics.auth_backend_errors_total.inc();
                 }
-                CredentialCheck::Unavailable
+                CredentialCheck::Unavailable.into()
             }
         }
     }
@@ -1496,7 +1542,7 @@ impl PyAuth {
             &prelude.fields.username,
         );
         match self.settle_lookup(&prelude.cache_key, lookup, prelude.cached.is_some()) {
-            Ok(body) => self.http_finish(&prelude, body, realm, method),
+            Ok(body) => self.http_finish(&prelude, body.secret, realm, method),
             Err(decided) => decided,
         }
     }
@@ -1531,7 +1577,7 @@ impl PyAuth {
             )
             .await;
         match self.settle_lookup(&prelude.cache_key, lookup, prelude.cached.is_some()) {
-            Ok(body) => self.http_finish(&prelude, body, realm, method),
+            Ok(body) => self.http_finish(&prelude, body.secret, realm, method),
             Err(decided) => decided,
         }
     }
@@ -1582,7 +1628,9 @@ impl PyAuth {
         let cache_key = CredentialKey::new(realm, &fields.username, column);
 
         let cached = self
-            .cached_credential(&cache_key, database.cache_ttl_secs())
+            .credential_cache
+            .as_ref()
+            .and_then(|cache| cache.get_credential(&cache_key, database.cache_ttl_secs()))
             .inspect(|_| {
                 if let Some(metrics) = crate::metrics::try_metrics() {
                     metrics.auth_ha1_cache_hits_total.inc();
@@ -1600,36 +1648,44 @@ impl PyAuth {
     }
 
     /// Turn a looked-up credential into a verdict — the half after the database.
+    ///
+    /// A verified credential whose row named an identity
+    /// (`auth.database.identity_column`) carries it, so the request's
+    /// `auth_user` becomes that identity; a refused one carries nothing.
     fn database_finish(
         &self,
         prelude: &DatabasePrelude,
-        credential: String,
+        credential: StoredCredential,
         realm: &str,
         method: &str,
-    ) -> CredentialCheck {
+    ) -> Verdict {
         let fields = &prelude.fields;
+        let StoredCredential { secret, identity } = credential;
         let ha1 = if prelude.database.stores_ha1() {
             // Already H(A1). Algorithm-specific by construction (RFC 7616
             // §3.4.3), so it verifies only for clients answering with the
             // algorithm it was computed for.
-            credential
+            secret
         } else {
             crate::auth::hash_hex_public(
                 fields.algorithm,
-                format!("{}:{}:{}", fields.username, realm, credential).as_bytes(),
+                format!("{}:{}:{}", fields.username, realm, secret).as_bytes(),
             )
         };
 
         let valid = fields.verify(&ha1, method);
         debug!(username = %fields.username, valid, "database auth digest verification");
-        CredentialCheck::from_verified(valid)
+        Verdict {
+            check: CredentialCheck::from_verified(valid),
+            identity: identity.filter(|_| valid),
+        }
     }
 
     /// Database backend, blocking — siphon's own sync callers.
-    fn validate_database(&self, auth_value: &str, realm: &str, method: &str) -> CredentialCheck {
+    fn validate_database(&self, auth_value: &str, realm: &str, method: &str) -> Verdict {
         let prelude = match self.database_prelude(auth_value, realm) {
             Ok(prelude) => prelude,
-            Err(decided) => return decided,
+            Err(decided) => return decided.into(),
         };
         if let Some(cached) = &prelude.cached {
             let verdict = self.database_finish(&prelude, cached.clone(), realm, method);
@@ -1642,7 +1698,7 @@ impl PyAuth {
             .lookup(&prelude.fields.username, realm, prelude.ha1_column);
         match self.settle_lookup(&prelude.cache_key, lookup, prelude.cached.is_some()) {
             Ok(credential) => self.database_finish(&prelude, credential, realm, method),
-            Err(decided) => decided,
+            Err(decided) => decided.into(),
         }
     }
 
@@ -1653,10 +1709,10 @@ impl PyAuth {
         auth_value: &str,
         realm: &str,
         method: &str,
-    ) -> CredentialCheck {
+    ) -> Verdict {
         let prelude = match self.database_prelude(auth_value, realm) {
             Ok(prelude) => prelude,
-            Err(decided) => return decided,
+            Err(decided) => return decided.into(),
         };
         if let Some(cached) = &prelude.cached {
             let verdict = self.database_finish(&prelude, cached.clone(), realm, method);
@@ -1670,7 +1726,7 @@ impl PyAuth {
             .await;
         match self.settle_lookup(&prelude.cache_key, lookup, prelude.cached.is_some()) {
             Ok(credential) => self.database_finish(&prelude, credential, realm, method),
-            Err(decided) => decided,
+            Err(decided) => decided.into(),
         }
     }
 
@@ -1680,6 +1736,7 @@ impl PyAuth {
     }
 
     /// Store a credential the backend answered. No-op when caching is off.
+    #[cfg(test)]
     fn store_credential(&self, key: &CredentialKey, value: &str) {
         if let Some(cache) = self.credential_cache.as_ref() {
             cache.store(key, value);
@@ -1695,13 +1752,15 @@ impl PyAuth {
         key: &CredentialKey,
         lookup: CredentialLookup,
         revalidating: bool,
-    ) -> Result<String, CredentialCheck> {
+    ) -> Result<StoredCredential, CredentialCheck> {
         match lookup {
             CredentialLookup::Found(credential) => {
                 if revalidating {
                     debug!(username = %key.username(), "auth: re-read a cached credential that failed to verify");
                 }
-                self.store_credential(key, &credential);
+                if let Some(cache) = self.credential_cache.as_ref() {
+                    cache.store_credential(key, &credential);
+                }
                 Ok(credential)
             }
             CredentialLookup::NotFound => {
@@ -1794,7 +1853,7 @@ impl PyAuth {
         username: &str,
     ) -> CredentialLookup {
         match outcome {
-            Ok(Some(body)) => CredentialLookup::Found(body),
+            Ok(Some(body)) => CredentialLookup::Found(StoredCredential::secret(body)),
             Ok(None) => {
                 debug!(username = %username, "HTTP auth: user not found (non-success status)");
                 CredentialLookup::NotFound
@@ -4035,6 +4094,7 @@ mod tests {
             ha1,
             cache_ttl_secs: 300,
             timeout_ms: 2000,
+            identity_column: None,
         }
     }
 

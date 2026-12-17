@@ -872,9 +872,10 @@ auth:
   #                        # Your schema, not ours. Run as a prepared statement
   #                        # with $1 bound to the digest username and $2 to the
   #                        # realm when the statement references it, so a crafted
-  #                        # username is a parameter and never SQL. Must select
-  #                        # exactly one text column: the credential. A query
-  #                        # that does not bind $1 is refused at config load.
+  #                        # username is a parameter and never SQL. Selects one
+  #                        # text column, the credential (or one per hash, see
+  #                        # ha1), plus identity_column when set. A query that
+  #                        # does not bind $1 is refused at config load.
   #   ha1: false           # true = the columns are pre-hashed HA1 hex strings.
   #                        # An HA1 is bound to the hash it was computed with
   #                        # (RFC 7616 §3.4.3), so a single `ha1` column only
@@ -897,6 +898,22 @@ auth:
   #                        # by realm + username + H(A1) column; re-read once on
   #                        # a failed digest, flushed by the admin route.
   #   timeout_ms: 2000     # per-lookup deadline, connection included
+  #   identity_column: extension
+  #                        # optional. A text column of the query's result naming
+  #                        # who the credential belongs to, for several
+  #                        # credentials (a desk phone, a softphone, an app) that
+  #                        # register one AoR:
+  #                        #   query: "SELECT password, extension FROM sip_credentials
+  #                        #           WHERE username = $1"
+  #                        # A digest that verifies sets request.auth_user to it,
+  #                        # so registrar.enforce_auth_aor_match compares the AoR
+  #                        # with the identity, while request.auth_username and
+  #                        # the binding keep the username the device sent (what
+  #                        # DELETE /admin/registrations?auth_username= removes).
+  #                        # NULL keeps the digest username. Cached with the
+  #                        # credential. A column the query does not select, or
+  #                        # one that is not text, makes the lookup fail as an
+  #                        # unreachable database does (never scored as abuse).
   #
   # The connection is lazy and reconnects on its own, so a database that is
   # slow to come up does not hold up start-up and a restart does not wedge

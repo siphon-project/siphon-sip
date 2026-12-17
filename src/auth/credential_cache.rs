@@ -50,11 +50,32 @@ impl CredentialKey {
     }
 }
 
+/// What a credential source answered for one user: the credential, and what a
+/// database row may name beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StoredCredential {
+    /// The stored credential: an H(A1) hex string or a plaintext password.
+    pub(crate) secret: String,
+    /// The identity the credential maps to (`auth.database.identity_column`):
+    /// what `request.auth_user` becomes once the digest verifies. `None` keeps
+    /// the digest username.
+    pub(crate) identity: Option<String>,
+}
+
+impl StoredCredential {
+    /// A bare credential, with nothing named beside it.
+    pub(crate) fn secret(secret: impl Into<String>) -> Self {
+        Self {
+            secret: secret.into(),
+            identity: None,
+        }
+    }
+}
+
 /// One cached lookup, with when it was read so the TTL can be checked on use.
 #[derive(Debug, Clone)]
 struct CachedCredential {
-    /// The stored credential: an H(A1) hex string or a plaintext password.
-    value: String,
+    credential: StoredCredential,
     fetched_at: Instant,
 }
 
@@ -86,23 +107,39 @@ impl CredentialCache {
         Self::default()
     }
 
+    /// The cached secret for `key`, if it is still within `ttl_secs`.
+    pub(crate) fn get(&self, key: &CredentialKey, ttl_secs: u64) -> Option<String> {
+        self.get_credential(key, ttl_secs)
+            .map(|credential| credential.secret)
+    }
+
     /// The cached credential for `key`, if it is still within `ttl_secs`.
     /// An expired entry misses and is left for the next lookup to overwrite.
-    pub(crate) fn get(&self, key: &CredentialKey, ttl_secs: u64) -> Option<String> {
+    pub(crate) fn get_credential(
+        &self,
+        key: &CredentialKey,
+        ttl_secs: u64,
+    ) -> Option<StoredCredential> {
         if ttl_secs == 0 {
             return None;
         }
         let entry = self.entries.get(key)?;
         is_fresh(entry.fetched_at.elapsed(), Duration::from_secs(ttl_secs))
-            .then(|| entry.value.clone())
+            .then(|| entry.credential.clone())
+    }
+
+    /// Record a bare secret the backend answered, replacing any older entry.
+    #[cfg(test)]
+    pub(crate) fn store(&self, key: &CredentialKey, value: &str) {
+        self.store_credential(key, &StoredCredential::secret(value));
     }
 
     /// Record a lookup the backend answered, replacing any older entry.
-    pub(crate) fn store(&self, key: &CredentialKey, value: &str) {
+    pub(crate) fn store_credential(&self, key: &CredentialKey, credential: &StoredCredential) {
         self.entries.insert(
             key.clone(),
             CachedCredential {
-                value: value.to_string(),
+                credential: credential.clone(),
                 fetched_at: Instant::now(),
             },
         );
@@ -178,6 +215,22 @@ mod tests {
         cache.store(&alice, "deadbeef");
         assert_eq!(cache.get(&alice, 300).as_deref(), Some("deadbeef"));
         assert!(cache.get(&alice, 0).is_none(), "a ttl of 0 always misses");
+    }
+
+    /// A hit serves the identity the row named, not just the secret: a
+    /// registration answered from the cache must reduce to the same identity
+    /// as the one that read the database.
+    #[test]
+    fn a_cached_credential_keeps_its_identity() {
+        let cache = CredentialCache::new();
+        let desk = key("example.com", "alice-desk", None);
+        let stored = StoredCredential {
+            secret: "desk-secret".to_string(),
+            identity: Some("1001".to_string()),
+        };
+        cache.store_credential(&desk, &stored);
+        assert_eq!(cache.get_credential(&desk, 300), Some(stored));
+        assert_eq!(cache.get(&desk, 300).as_deref(), Some("desk-secret"));
     }
 
     /// The bug this key exists for: the same username in two realms is two
