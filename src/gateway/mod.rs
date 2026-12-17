@@ -24,6 +24,7 @@ use ipnet::IpNet;
 use tracing::{debug, error, info, warn};
 
 mod allow_methods;
+pub mod group_member;
 mod inbound_limit;
 #[cfg(test)]
 mod inbound_limit_tests;

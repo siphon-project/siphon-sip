@@ -179,6 +179,13 @@ reported as a failure. That is damage control, not a substitute for closing.
   identifies the tenant or account by that host. Only the host changes. Any target
   may also carry `"contact_user"`, the user part of that Contact
   (`<sip:trunk-7@sbc.example.net:5061;transport=tls>`), alone or beside `"contact_host"`.
+  A `dial` `{"uri"}` target may carry `"gateway_group"`, a configured gateway group
+  it goes through instead of a `"next_hop"`: a member of it is the next hop, the URI
+  stays the Request-URI, and the leg answers challenges with that group's
+  credentials alone. `gateway_group=` on `dial`, `originate`, `accept_refer` and
+  `replace_peer` does the same (on `dial` it is the default for every `{"uri"}`
+  target naming neither). Beside `next_hop` or on an `aor` it raises `ValueError`;
+  an unknown group is `not_found`, one with no member up `unavailable`.
   Any target may also carry `"verify_server"` (a bool): verify the server
   certificate when that leg opens a new outbound TLS connection, over the gateway it
   routes to and the server's `tls.verify_server`.

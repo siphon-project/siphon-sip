@@ -442,9 +442,16 @@ async fn an_originated_callee_takes_the_session_modification_named_for_it() {
             body: endpoint_sdp("192.0.2.1").into_bytes(),
             content_type: "application/sdp".to_string(),
         };
-        let prepared =
-            prepare_originate_with_contact_host(&dispatcher.state, params, None, None, None, named)
-                .expect("the originate stages");
+        let prepared = prepare_originate_with_contact_host(
+            &dispatcher.state,
+            params,
+            None,
+            None,
+            None,
+            named,
+            None,
+        )
+        .expect("the originate stages");
         let barred = named.is_some();
         assert_eq!(
             carries_a_session_timer(&prepared.invite),

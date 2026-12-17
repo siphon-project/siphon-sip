@@ -64,6 +64,11 @@ pub enum CallAction {
         /// re-INVITE or UPDATE, so siphon sends it none and runs no session
         /// timer toward it. `None` leaves it to the gateway the callee is in.
         session_modification: Option<crate::b2bua::session_modification::SessionModification>,
+        /// `gateway_group=`: the gateway group the B-leg is sent through. A
+        /// member of it, selected when the leg is sent, is the next hop while
+        /// `target` stays the Request-URI, and the leg answers its challenges
+        /// as that group's account alone.
+        gateway_group: Option<String>,
     },
     /// Fork to multiple targets.
     ///
@@ -111,6 +116,9 @@ pub enum CallAction {
         /// the reshape happens on the dispatcher side, where the triggered
         /// INVITE is built.
         number_shape: Option<super::numbers::NumberShape>,
+        /// `gateway_group=`: the gateway group the transfer's new leg is sent
+        /// through, as that group's account (see `CallAction::Dial`).
+        gateway_group: Option<String>,
     },
     /// Reject a REFER with a status code.
     RejectRefer { code: u16, reason: String },
@@ -1711,7 +1719,16 @@ impl PyCall {
     /// `"allowed"` overrides a barring gateway; `None` (the default) leaves it
     /// to `gateway.groups[].session_modification`. Another word is a
     /// `ValueError`.
-    #[pyo3(signature = (uri, timeout=30, max_duration=None, next_hop=None, flow=None, header_policy=None, copy=Vec::new(), strip=Vec::new(), translate=Vec::new(), route=Vec::new(), send_socket=None, auth_passthrough=false, number_policy=None, format=None, session_modification=None))]
+    ///
+    /// `gateway_group="trunk-b"` sends the leg through that configured gateway
+    /// group: a member of it (lowest priority tier first, as an LCR route) is
+    /// the next hop while `uri` stays the Request-URI, and a 401/407 on the leg
+    /// is answered with that group's credentials alone. For two trunks on one
+    /// carrier host with different accounts, where the host cannot say which
+    /// account a call is for. A group that is not configured is a `ValueError`
+    /// and one with every member down a `RuntimeError`, each naming the group;
+    /// it does not combine with `next_hop` or `flow`.
+    #[pyo3(signature = (uri, timeout=30, max_duration=None, next_hop=None, flow=None, header_policy=None, copy=Vec::new(), strip=Vec::new(), translate=Vec::new(), route=Vec::new(), send_socket=None, auth_passthrough=false, number_policy=None, format=None, session_modification=None, gateway_group=None))]
     #[allow(clippy::too_many_arguments)]
     fn dial(
         &mut self,
@@ -1730,8 +1747,21 @@ impl PyCall {
         number_policy: Option<&str>,
         format: Option<&str>,
         session_modification: Option<&str>,
+        gateway_group: Option<String>,
     ) -> PyResult<()> {
         super::request::validate_send_socket(send_socket.as_deref())?;
+        if gateway_group.is_some() && flow.is_some() {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "call.dial(): gateway_group sends the leg to a member of the group, flow over a \
+                 registered phone's connection: name one",
+            ));
+        }
+        super::gateway_group::check_available(
+            "call.dial",
+            gateway_group.as_deref(),
+            next_hop,
+            super::gateway_group::running_manager(),
+        )?;
         let session_modification = session_modification
             .map(crate::b2bua::session_modification::SessionModification::named)
             .transpose()
@@ -1761,6 +1791,7 @@ impl PyCall {
             send_socket,
             timeout,
             session_modification,
+            gateway_group,
         };
         if auth_passthrough {
             self.auth_passthrough_flag = true;
@@ -2720,7 +2751,13 @@ impl PyCall {
     ///       call.accept_refer(mode="script")       # 202 + NOTIFY 100 now
     ///       code = await add_to_conference(call.refer_to)
     ///       b2bua.complete_refer(call.call_id, code)
-    #[pyo3(signature = (target=None, next_hop=None, mode=None, profile=None, number_policy=None, format=None, timeout=None))]
+    ///
+    /// `gateway_group` sends the new leg through that gateway group, as on
+    /// `call.dial()`: a member of it is the next hop, the leg answers its
+    /// challenges as that group's account, and an unknown group is a
+    /// `ValueError`, one with every member down a `RuntimeError`. Terminate
+    /// mode only, and never with `next_hop`.
+    #[pyo3(signature = (target=None, next_hop=None, mode=None, profile=None, number_policy=None, format=None, timeout=None, gateway_group=None))]
     #[allow(clippy::too_many_arguments)]
     fn accept_refer(
         &mut self,
@@ -2731,16 +2768,18 @@ impl PyCall {
         number_policy: Option<&str>,
         format: Option<&str>,
         timeout: Option<u32>,
+        gateway_group: Option<String>,
     ) -> PyResult<()> {
         if mode == Some("script") {
             if target.is_some()
                 || next_hop.is_some()
+                || gateway_group.is_some()
                 || profile.is_some()
                 || number_policy.is_some()
                 || format.is_some()
             {
                 return Err(pyo3::exceptions::PyValueError::new_err(
-                    "accept_refer(mode=\"script\") dials nothing: target, next_hop, profile, number_policy and format do not apply",
+                    "accept_refer(mode=\"script\") dials nothing: target, next_hop, gateway_group, profile, number_policy and format do not apply",
                 ));
             }
             return match crate::dispatcher::b2bua_accept_refer_script(&self.id, timeout) {
@@ -2775,6 +2814,18 @@ impl PyCall {
         // re-resolves once it has the triggered INVITE to apply it to.
         let number_shape = super::numbers::NumberShape::from_args(number_policy, format)?;
         let _ = super::numbers::resolve_dial_shape(number_shape.as_ref())?;
+        if gateway_group.is_some() && mode == Some(ReferMode::Transparent) {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "accept_refer(mode=\"transparent\") relays the REFER and dials no leg: \
+                 gateway_group applies to mode=\"terminate\"",
+            ));
+        }
+        super::gateway_group::check_available(
+            "call.accept_refer",
+            gateway_group.as_deref(),
+            next_hop.as_deref(),
+            super::gateway_group::running_manager(),
+        )?;
         // A transfer siphon would dial toward a survivor whose media it cannot
         // move without a re-INVITE is refused now, not after the 202.
         if let Some(reason) = crate::dispatcher::b2bua_accept_refer_refusal(&self.id, mode) {
@@ -2789,6 +2840,7 @@ impl PyCall {
             mode,
             profile,
             number_shape,
+            gateway_group,
         };
         Ok(())
     }
@@ -3625,6 +3677,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -3637,6 +3690,7 @@ mod tests {
                 send_socket: None,
                 timeout: 30,
                 session_modification: None,
+                gateway_group: None,
             }
         );
         // No policy kwargs → no input captured (existing scripts pay zero cost)
@@ -3665,6 +3719,7 @@ mod tests {
             vec!["<sip:scscf.ims.mnc01.mcc001.3gppnetwork.org:6060;lr>".to_string()],
             None,
             false,
+            None,
             None,
             None,
             None,
@@ -3700,6 +3755,7 @@ mod tests {
                 route.into_iter().map(str::to_string).collect(),
                 None,
                 false,
+                None,
                 None,
                 None,
                 None,
@@ -3778,6 +3834,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -3790,8 +3847,162 @@ mod tests {
                 send_socket: None,
                 timeout: 30,
                 session_modification: None,
+                gateway_group: None,
             }
         );
+    }
+
+    /// `call.dial(gateway_group=…)` and `call.accept_refer(gateway_group=…)`
+    /// carry a configured group onto the action; a group that is not
+    /// configured is a `ValueError`, one with no member up a `RuntimeError`, a
+    /// group beside `next_hop` a `ValueError`. Run in its own process: the
+    /// gateway manager is process-global.
+    #[test]
+    fn call_dial_and_accept_refer_take_a_gateway_group() {
+        crate::own_process::run(
+            concat!(
+                module_path!(),
+                "::call_dial_and_accept_refer_take_a_gateway_group"
+            ),
+            dial_and_accept_refer_take_a_gateway_group,
+        );
+    }
+
+    fn dial_and_accept_refer_take_a_gateway_group() {
+        use crate::gateway::{Algorithm, Destination, DispatcherGroup, DispatcherManager};
+        let manager = DispatcherManager::new();
+        for (name, address) in [
+            ("trunk-b", "198.51.100.10:5060"),
+            ("trunk-down", "198.51.100.11:5060"),
+        ] {
+            manager.add_group(DispatcherGroup::new(
+                name.to_string(),
+                Algorithm::Weighted,
+                vec![Destination::new(
+                    format!("sip:{address}"),
+                    address.parse().expect("a literal address"),
+                    crate::transport::Transport::Udp,
+                    1,
+                    1,
+                )],
+            ));
+        }
+        manager
+            .get_group("trunk-down")
+            .expect("the group was just added")
+            .mark_down("sip:198.51.100.11:5060");
+        crate::script::api::set_gateway_manager(Arc::new(manager));
+        Python::initialize();
+
+        let new_call = || {
+            PyCall::new(
+                "test-id".to_string(),
+                Arc::new(Mutex::new(make_invite())),
+                "192.0.2.1".to_string(),
+                "udp".to_string(),
+            )
+        };
+        let dial = |call: &mut PyCall, group: &str, next_hop: Option<&str>| {
+            call.dial(
+                "sip:+15550100077@carrier.example",
+                30,
+                None,
+                next_hop,
+                None,
+                None,
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                None,
+                false,
+                None,
+                None,
+                None,
+                Some(group.to_string()),
+            )
+        };
+
+        let mut call = new_call();
+        dial(&mut call, "trunk-b", None).expect("a configured group dials");
+        assert!(matches!(
+            call.action(),
+            CallAction::Dial { gateway_group: Some(group), next_hop: None, .. } if group == "trunk-b"
+        ));
+        let mut call = new_call();
+        call.accept_refer(
+            None,
+            None,
+            Some("terminate"),
+            None,
+            None,
+            None,
+            None,
+            Some("trunk-b".to_string()),
+        )
+        .expect("a configured group accepts");
+        assert!(matches!(
+            call.action(),
+            CallAction::AcceptRefer { gateway_group: Some(group), .. } if group == "trunk-b"
+        ));
+
+        Python::attach(|python| {
+            let refusals = [
+                (
+                    dial(&mut new_call(), "trunk-z", None),
+                    "ValueError",
+                    "trunk-z",
+                ),
+                (
+                    dial(&mut new_call(), "trunk-down", None),
+                    "RuntimeError",
+                    "trunk-down",
+                ),
+                (
+                    dial(&mut new_call(), "trunk-b", Some("sip:198.51.100.9")),
+                    "ValueError",
+                    "next_hop",
+                ),
+                (
+                    new_call().accept_refer(
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some("trunk-z".to_string()),
+                    ),
+                    "ValueError",
+                    "trunk-z",
+                ),
+                (
+                    new_call().accept_refer(
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some("trunk-down".to_string()),
+                    ),
+                    "RuntimeError",
+                    "trunk-down",
+                ),
+            ];
+            for (result, kind, named) in refusals {
+                let error = result.expect_err("the group is refused");
+                let is_kind = if kind == "ValueError" {
+                    error.is_instance_of::<pyo3::exceptions::PyValueError>(python)
+                } else {
+                    error.is_instance_of::<pyo3::exceptions::PyRuntimeError>(python)
+                };
+                assert!(is_kind, "{kind} expected: {error}");
+                assert!(error.to_string().contains(named), "{error}");
+            }
+        });
     }
 
     #[test]
@@ -3816,6 +4027,7 @@ mod tests {
             vec![],
             None,
             false,
+            None,
             None,
             None,
             None,
@@ -3858,6 +4070,7 @@ mod tests {
             vec![],
             Some("udp:10.0.0.1:5060".to_string()),
             false,
+            None,
             None,
             None,
             None,
@@ -3905,6 +4118,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(call.max_duration_secs(), Some(3600));
@@ -3928,6 +4142,7 @@ mod tests {
                 vec![],
                 None,
                 false,
+                None,
                 None,
                 None,
                 None,
@@ -3955,6 +4170,7 @@ mod tests {
             vec![],
             None,
             false,
+            None,
             None,
             None,
             None,
@@ -4041,6 +4257,7 @@ mod tests {
             vec![],
             Some("not-a-socket".to_string()),
             false,
+            None,
             None,
             None,
             None,
@@ -4315,6 +4532,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
         assert!(call.auth_passthrough(), "auth_passthrough flag must be set");
@@ -4358,6 +4576,7 @@ mod tests {
             vec![],
             None,
             true,
+            None,
             None,
             None,
             None,
@@ -4405,6 +4624,7 @@ mod tests {
             vec![],
             None,
             false,
+            None,
             None,
             None,
             None,
@@ -4531,17 +4751,27 @@ mod tests {
                     None,
                     None,
                     None,
+                    None,
                 )
                 .expect_err("script mode dials nothing");
             assert!(refused.to_string().contains("dials nothing"), "{refused}");
             let refused = call
-                .accept_refer(None, None, Some("terminate"), None, None, None, Some(30))
+                .accept_refer(
+                    None,
+                    None,
+                    Some("terminate"),
+                    None,
+                    None,
+                    None,
+                    Some(30),
+                    None,
+                )
                 .expect_err("timeout is script mode's");
             assert!(refused.to_string().contains("timeout"), "{refused}");
             // No REFER awaiting a decision (no dispatcher here): never a
             // silent success.
             let refused = call
-                .accept_refer(None, None, Some("script"), None, None, None, None)
+                .accept_refer(None, None, Some("script"), None, None, None, None, None)
                 .expect_err("nothing to accept");
             assert!(refused.is_instance_of::<pyo3::exceptions::PyRuntimeError>(_py));
             assert_eq!(call.action(), &CallAction::None);
@@ -4557,7 +4787,7 @@ mod tests {
             "10.0.0.1".to_string(),
             "udp".to_string(),
         );
-        call.accept_refer(None, None, None, None, None, None, None)
+        call.accept_refer(None, None, None, None, None, None, None, None)
             .unwrap();
         assert_eq!(
             call.action(),
@@ -4567,6 +4797,7 @@ mod tests {
                 mode: None,
                 profile: None,
                 number_shape: None,
+                gateway_group: None,
             }
         );
     }
@@ -4588,6 +4819,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -4598,6 +4830,7 @@ mod tests {
                 mode: Some(ReferMode::Transparent),
                 profile: None,
                 number_shape: None,
+                gateway_group: None,
             }
         );
     }
@@ -4611,7 +4844,7 @@ mod tests {
             "10.0.0.1".to_string(),
             "udp".to_string(),
         );
-        call.accept_refer(None, None, Some("terminate"), None, None, None, None)
+        call.accept_refer(None, None, Some("terminate"), None, None, None, None, None)
             .unwrap();
         assert_eq!(
             call.action(),
@@ -4621,6 +4854,7 @@ mod tests {
                 mode: Some(ReferMode::Terminate),
                 profile: None,
                 number_shape: None,
+                gateway_group: None,
             }
         );
     }
@@ -4670,6 +4904,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -4680,6 +4915,7 @@ mod tests {
                 mode: Some(ReferMode::Terminate),
                 profile: Some("rtp_passthrough".to_string()),
                 number_shape: None,
+                gateway_group: None,
             }
         );
     }
@@ -4693,7 +4929,7 @@ mod tests {
             "10.0.0.1".to_string(),
             "udp".to_string(),
         );
-        let result = call.accept_refer(None, None, Some("bridge"), None, None, None, None);
+        let result = call.accept_refer(None, None, Some("bridge"), None, None, None, None, None);
         assert!(result.is_err());
         // The invalid call must not have mutated the action.
         assert_eq!(call.action(), &CallAction::None);
@@ -4712,7 +4948,7 @@ mod tests {
             "10.0.0.1".to_string(),
             "udp".to_string(),
         );
-        let result = call.accept_refer(None, None, None, None, Some("nope@2026"), None, None);
+        let result = call.accept_refer(None, None, None, None, Some("nope@2026"), None, None, None);
         assert!(result.is_err());
         assert_eq!(call.action(), &CallAction::None);
     }
@@ -4739,6 +4975,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -4749,6 +4986,7 @@ mod tests {
                 mode: Some(ReferMode::Terminate),
                 profile: None,
                 number_shape: None,
+                gateway_group: None,
             }
         );
     }

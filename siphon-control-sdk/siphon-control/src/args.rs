@@ -142,6 +142,8 @@ pub(crate) fn extract_dial_targets(items: &[Bound<'_, PyAny>]) -> PyResult<Vec<D
 /// `reroute_after_progress` (a `bool`, server default `True`) set `False` ends a
 /// sequential dial on this target once it has rung. `verify_server` (a bool)
 /// verifies the server certificate on the branch's outbound TLS.
+/// `gateway_group` (a `{uri}` target only, never beside `next_hop`) sends the
+/// branch through a member of that configured gateway group, as its account.
 ///
 /// A bare string is refused although the server accepts one as a URI. The two
 /// forms do entirely different things — an AoR forks to every contact over that
@@ -159,6 +161,7 @@ fn extract_dial_target(item: &Bound<'_, PyAny>) -> PyResult<DialTarget> {
     let uri = optional_string(dict, "uri")?;
     let aor = optional_string(dict, "aor")?;
     let next_hop = optional_string(dict, "next_hop")?;
+    let gateway_group = optional_string(dict, "gateway_group")?;
     let to = optional_string(dict, "to")?;
     let contact_host = optional_string(dict, "contact_host")?;
     let contact_user = optional_string(dict, "contact_user")?;
@@ -192,9 +195,17 @@ fn extract_dial_target(item: &Bound<'_, PyAny>) -> PyResult<DialTarget> {
                 "a dial target requires a string \"uri\" or \"aor\"",
             ))
         }
+        (Some(_), None) if gateway_group.is_some() && next_hop.is_some() => {
+            // Two answers to where the branch goes; the server refuses the pair.
+            return Err(PyValueError::new_err(
+                "a dial target names \"gateway_group\" or \"next_hop\", never both: \
+                 each says where the branch goes",
+            ));
+        }
         (Some(uri), None) => DialTarget::Uri {
             uri,
             next_hop,
+            gateway_group,
             headers: Vec::new(),
             identity: TargetIdentity::default(),
             to: None,
@@ -215,6 +226,14 @@ fn extract_dial_target(item: &Bound<'_, PyAny>) -> PyResult<DialTarget> {
                 return Err(PyValueError::new_err(
                     "an aor target takes no \"next_hop\": each of its branches routes \
                      over its own contact's captured flow",
+                ));
+            }
+            if gateway_group.is_some() {
+                // A registered phone is reached over the flow it registered on,
+                // never through a trunk's group; the server refuses the pair.
+                return Err(PyValueError::new_err(
+                    "an aor target takes no \"gateway_group\": each of its branches \
+                     routes over its own contact's captured flow",
                 ));
             }
             if !route.is_empty() {

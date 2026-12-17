@@ -409,8 +409,11 @@ impl Call {
     /// numbers in that leg's identity headers, and `format` gives one format
     /// instead (`"e164"`, `"plain"`, `"international"`, `"national"`); the
     /// server refuses the two together. `contact_host` / `contact_user` name
-    /// siphon's Contact on that leg, as on a `dial` target. All of these
-    /// and `aor` apply to `mode="terminate"`; `"transparent"` dials no leg.
+    /// siphon's Contact on that leg, as on a `dial` target. `gateway_group`
+    /// sends that leg through a member of the configured gateway group, as its
+    /// account, as on a `dial` target (not with `next_hop` or `aor`). All of
+    /// these and `aor` apply to `mode="terminate"`; `"transparent"` dials no
+    /// leg.
     ///
     /// `mode="controller"` is the transfer this app carries out itself: the
     /// server answers `202`, sends the first sipfrag NOTIFY and dials nothing.
@@ -425,7 +428,7 @@ impl Call {
         target=None, next_hop=None, mode=None, profile=None, *, aor=None, from_uri=None,
         from_display=None, p_asserted_identity=None, privacy=None, headers=None, timeout=None,
         number_policy=None, format=None, route=None, contact_host=None, contact_user=None,
-        session_modification=None,
+        session_modification=None, gateway_group=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn accept_refer<'py>(
@@ -448,11 +451,13 @@ impl Call {
         contact_host: Option<String>,
         contact_user: Option<String>,
         session_modification: Option<String>,
+        gateway_group: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
         if mode.as_deref() == Some("controller") {
             let dials_a_leg = target.is_some()
                 || aor.is_some()
                 || next_hop.is_some()
+                || gateway_group.is_some()
                 || profile.is_some()
                 || from_uri.is_some()
                 || from_display.is_some()
@@ -497,6 +502,7 @@ impl Call {
             contact_host,
             contact_user,
             session_modification: crate::args::session_modification_named(session_modification)?,
+            gateway_group,
         };
         let call = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
@@ -667,12 +673,14 @@ impl Call {
     /// identity headers, and `format` gives one format instead (`"e164"`,
     /// `"plain"`, `"international"`, `"national"`); the server refuses the two
     /// together. `contact_host` / `contact_user` name siphon's Contact on the
-    /// new leg, as on a `dial` target.
+    /// new leg, as on a `dial` target, and `gateway_group` sends it through a
+    /// member of that configured gateway group, as its account (not with
+    /// `next_hop` or `aor`).
     #[pyo3(signature = (
         target=None, next_hop=None, replace_a_leg=None, profile=None, timeout=None, *, aor=None,
         from_uri=None, from_display=None, p_asserted_identity=None, privacy=None, headers=None,
         number_policy=None, format=None, route=None, contact_host=None, contact_user=None,
-        session_modification=None,
+        session_modification=None, gateway_group=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn replace_peer<'py>(
@@ -695,6 +703,7 @@ impl Call {
         contact_host: Option<String>,
         contact_user: Option<String>,
         session_modification: Option<String>,
+        gateway_group: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let Some(target) = transfer_target("replace_peer", target, aor, route)? else {
             return Err(pyo3::exceptions::PyValueError::new_err(
@@ -716,6 +725,7 @@ impl Call {
             contact_host,
             contact_user,
             session_modification: crate::args::session_modification_named(session_modification)?,
+            gateway_group,
         };
         let call = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
@@ -1212,6 +1222,16 @@ impl Call {
     /// (``<sip:trunk-7@sbc.example.net:5061;transport=tls>``); an empty or
     /// invalid RFC 3261 user raises ``bad_request``.
     ///
+    /// A ``{"uri": ...}`` target may carry ``"gateway_group"``, a configured
+    /// gateway group the branch is sent through: a member of it (lowest
+    /// priority tier first, as an LCR route's) is the next hop while ``uri``
+    /// stays the Request-URI, and a 401/407 on the branch is answered with that
+    /// group's credentials alone. ``gateway_group`` on the dial is the group of
+    /// every ``{"uri": ...}`` target naming neither a group nor a ``next_hop``.
+    /// Beside ``next_hop`` or on an ``{"aor": ...}`` it raises ``ValueError``;
+    /// the server refuses a group it does not know with ``not_found`` and one
+    /// with every member down with ``unavailable``, before any branch rings.
+    ///
     /// Either form may carry ``"reroute_after_progress"``, a ``bool`` (anything
     /// else raises ``TypeError``), sent only when given. The server's default
     /// is ``True``: a sequential dial moves on when a phone rings out or is
@@ -1303,6 +1323,7 @@ impl Call {
         caller_contact_host=None,
         caller_contact_user=None,
         offer=None,
+        gateway_group=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn dial<'py>(
@@ -1324,6 +1345,7 @@ impl Call {
         caller_contact_host: Option<String>,
         caller_contact_user: Option<String>,
         offer: Option<String>,
+        gateway_group: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let options = DialOptions {
             strategy: extract_dial_strategy(strategy)?,
@@ -1341,6 +1363,7 @@ impl Call {
             caller_contact_host,
             caller_contact_user,
             offer: extract_dial_offer(offer)?,
+            gateway_group,
         };
         let dial_targets = extract_dial_targets(&targets)?;
         let call = self.inner.clone();

@@ -28,6 +28,7 @@ mod diameter_rx;
 pub mod diameter_server;
 pub mod flow_kind;
 pub mod gateway;
+mod gateway_group;
 pub mod ipsec;
 pub mod isc;
 pub mod lcr;

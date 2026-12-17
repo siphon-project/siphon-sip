@@ -3276,3 +3276,122 @@ def test_caller_contact_user_roundtrip():
                 await asyncio.wait_for(run_task, timeout=5)
 
     asyncio.run(scenario())
+
+
+def test_gateway_group_roundtrip():
+    """`gateway_group` goes out on a `dial` `{uri}` target, as the dial-level
+    default, on `originate` and on `accept_refer` / `replace_peer`. On an `aor`
+    target or beside `next_hop` it raises before a frame goes out."""
+
+    async def scenario():
+        frames = []
+
+        def reply(frame):
+            if frame["verb"] == "originate":
+                return {
+                    "channel": frame["args"]["channel"],
+                    "call_id": "call-uuid",
+                    "sip_call_id": "sipcid@host",
+                    "state": "calling",
+                }
+            return {"channel": "ch1", "state": frame["verb"], "targets": 1}
+
+        verbs = {"dial", "originate", "accept_refer", "replace_peer"}
+        stub = _verb_stub(verbs, reply, frames)
+        async with websockets.serve(
+            stub, "127.0.0.1", 0, subprotocols=[SUBPROTOCOL]
+        ) as server:
+            port = server.sockets[0].getsockname()[1]
+            url = f"ws://127.0.0.1:{port}/control/ws"
+            client = ControlClient(app=APP, token=TOKEN, url=url)
+            done = asyncio.get_event_loop().create_future()
+
+            async def drive(call):
+                await call.dial(
+                    [
+                        {"uri": "sip:+15550199@trunk.example", "gateway_group": "trunk-b"},
+                        {"uri": "sip:+15550100@trunk.example"},
+                    ],
+                    gateway_group="trunk-a",
+                )
+                with pytest.raises(ValueError, match="gateway_group"):
+                    await call.dial([{"aor": "sip:204@pbx.example", "gateway_group": "trunk-b"}])
+                with pytest.raises(ValueError, match="gateway_group"):
+                    await call.dial(
+                        [
+                            {
+                                "uri": "sip:+15550199@trunk.example",
+                                "gateway_group": "trunk-b",
+                                "next_hop": "sip:198.51.100.9",
+                            }
+                        ]
+                    )
+                await call.accept_refer(
+                    "sip:+15550100@trunk.example", mode="terminate", gateway_group="trunk-b"
+                )
+                await call.replace_peer("sip:+15550100@trunk.example", gateway_group="trunk-b")
+
+            @client.on_call
+            async def handle(call):
+                try:
+                    await drive(call)
+                except BaseException as error:  # noqa: BLE001
+                    if not done.done():
+                        done.set_exception(error)
+                    return
+                if not done.done():
+                    done.set_result(None)
+
+            await client.connect()
+            run_task = asyncio.ensure_future(client.run())
+            await asyncio.sleep(0.3)
+            await client.command("test_push_stasis")
+            await asyncio.wait_for(done, timeout=10)
+
+            await client.originate(
+                "out-1", "sip:+15550100@trunk.example", sdp="v=0\r\n", gateway_group="trunk-b"
+            )
+            with pytest.raises(ValueError, match="gateway_group"):
+                await client.originate(
+                    "out-2", aor="sip:201@example.com", media=True, gateway_group="trunk-b"
+                )
+            with pytest.raises(ValueError, match="gateway_group"):
+                await client.originate(
+                    "out-3",
+                    "sip:+15550100@trunk.example",
+                    sdp="v=0\r\n",
+                    next_hop="sip:198.51.100.9",
+                    gateway_group="trunk-b",
+                )
+
+            def args_of(verb):
+                return [frame["args"] for frame in frames if frame["verb"] == verb]
+
+            assert args_of("dial") == [
+                {
+                    "targets": [
+                        {"uri": "sip:+15550199@trunk.example", "gateway_group": "trunk-b"},
+                        "sip:+15550100@trunk.example",
+                    ],
+                    "gateway_group": "trunk-a",
+                }
+            ]
+            assert args_of("accept_refer") == [
+                {
+                    "target": "sip:+15550100@trunk.example",
+                    "mode": "terminate",
+                    "gateway_group": "trunk-b",
+                }
+            ]
+            assert args_of("replace_peer") == [
+                {"target": "sip:+15550100@trunk.example", "gateway_group": "trunk-b"}
+            ]
+            originates = args_of("originate")
+            assert len(originates) == 1
+            assert originates[0]["gateway_group"] == "trunk-b"
+
+            client.shutdown()
+            with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
+                await asyncio.wait_for(run_task, timeout=5)
+
+    asyncio.run(scenario())

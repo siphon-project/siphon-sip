@@ -549,7 +549,8 @@ impl ReplacementPlan<'_> {
                 shaped.headers.as_slice(),
                 // A registered contact's route set is its binding's Path.
                 dial.is_registered_contact(),
-                &crate::b2bua::leg_auth::LegAuth::default(),
+                // Through the gateway group the transfer named, as its account.
+                &super::dial_gateway_group::leg_auth_through(dial.gateway_group.as_deref()),
                 self.state,
             )
         });

@@ -22,9 +22,9 @@ use crate::gateway::{Algorithm, Destination, DispatcherGroup, DispatcherManager}
 use crate::log_capture::LogBuffer;
 
 /// One carrier host two gateway groups route to.
-const SHARED_HOST: &str = "203.0.113.10:5060";
+pub(super) const SHARED_HOST: &str = "203.0.113.10:5060";
 /// A host only `trunk-c` routes to.
-const OWN_HOST: &str = "203.0.113.20:5060";
+pub(super) const OWN_HOST: &str = "203.0.113.20:5060";
 const REALM: &str = "carrier.example";
 
 fn account(username: &str) -> crate::auth::StoredCredentials {
@@ -34,7 +34,7 @@ fn account(username: &str) -> crate::auth::StoredCredentials {
     }
 }
 
-fn destination_at(address: &str, username: Option<&str>) -> Destination {
+pub(super) fn destination_at(address: &str, username: Option<&str>) -> Destination {
     let destination = Destination::new(
         format!("sip:{address}"),
         address.parse().expect("a literal address"),
@@ -50,7 +50,7 @@ fn destination_at(address: &str, username: Option<&str>) -> Destination {
 
 /// `trunk-a` and `trunk-b` on [`SHARED_HOST`], with `first` and `second` as
 /// their accounts, and `trunk-c` alone on [`OWN_HOST`] as `alice-c`.
-fn gateways(first: Option<&str>, second: Option<&str>) -> Arc<DispatcherManager> {
+pub(super) fn gateways(first: Option<&str>, second: Option<&str>) -> Arc<DispatcherManager> {
     let manager = DispatcherManager::new();
     for (name, address, username) in [
         ("trunk-a", SHARED_HOST, first),
@@ -67,7 +67,7 @@ fn gateways(first: Option<&str>, second: Option<&str>) -> Arc<DispatcherManager>
 }
 
 /// The usual case under test: two accounts on one host.
-fn two_accounts() -> Arc<DispatcherManager> {
+pub(super) fn two_accounts() -> Arc<DispatcherManager> {
     gateways(Some("alice-a"), Some("alice-b"))
 }
 
@@ -79,12 +79,12 @@ fn challenge_header(status_code: u16) -> &'static str {
     }
 }
 
-fn challenge_value(nonce: &str) -> String {
+pub(super) fn challenge_value(nonce: &str) -> String {
     format!(r#"Digest realm="{REALM}", nonce="{nonce}", qop="auth", algorithm=MD5"#)
 }
 
 /// The carrier's `status_code` challenge to `invite`.
-fn challenge(invite: &SipMessage, status_code: u16, nonce: &str) -> SipMessage {
+pub(super) fn challenge(invite: &SipMessage, status_code: u16, nonce: &str) -> SipMessage {
     let mut response = carrier_response(invite, status_code, "Unauthorized");
     response
         .headers
@@ -94,7 +94,7 @@ fn challenge(invite: &SipMessage, status_code: u16, nonce: &str) -> SipMessage {
 
 /// The digest `username` a request answers a challenge with, from either
 /// credentials header; `None` when it carries neither.
-fn digest_username(message: &SipMessage) -> Option<String> {
+pub(super) fn digest_username(message: &SipMessage) -> Option<String> {
     let header = message
         .headers
         .get("Authorization")
@@ -429,7 +429,7 @@ async fn one_account_shared_by_two_groups_still_answers() {
 // A call siphon places
 // ---------------------------------------------------------------------------
 
-fn originate_to(host: &str) -> OriginateParams {
+pub(super) fn originate_to(host: &str) -> OriginateParams {
     OriginateParams {
         to: format!("sip:+15550100042@{host}"),
         to_display: None,
@@ -448,14 +448,16 @@ fn originate_to(host: &str) -> OriginateParams {
     }
 }
 
-fn originate_dispatcher(gateway: Arc<DispatcherManager>) -> super::test_dispatcher::TestDispatcher {
+pub(super) fn originate_dispatcher(
+    gateway: Arc<DispatcherManager>,
+) -> super::test_dispatcher::TestDispatcher {
     let mut dispatcher = super::test_dispatcher::test_dispatcher();
     dispatcher.state.gateway = Some(gateway);
     dispatcher
 }
 
 /// The callee of a placed call challenges its INVITE: what siphon sent back.
-fn originate_challenged(
+pub(super) fn originate_challenged(
     dispatcher: &super::test_dispatcher::TestDispatcher,
     prepared: &PreparedOriginate,
     host: &str,
@@ -481,7 +483,7 @@ fn originate_challenged(
     super::session_timer_tests::wire(dispatcher)
 }
 
-fn sent_invite(sent: &[(SocketAddr, SipMessage)]) -> Option<&SipMessage> {
+pub(super) fn sent_invite(sent: &[(SocketAddr, SipMessage)]) -> Option<&SipMessage> {
     sent.iter()
         .map(|(_, message)| message)
         .find(|message| message.method() == Some(&Method::Invite))

@@ -314,6 +314,13 @@ pub struct Route {
     /// which `caller_id` (a number) cannot carry.
     #[serde(skip)]
     pub presented_from: Option<String>,
+    /// Whether this attempt goes through `gateway_group` or not at all, set
+    /// for a sequential `dial` target that named its group. Not part of the
+    /// LCR API, whose route falls back to its `next_hop` or `ruri` when its
+    /// group has no member: a target's URI is a number at the carrier, and a
+    /// leg sent to its host would answer no challenge as the group's account.
+    #[serde(skip)]
+    pub gateway_group_required: bool,
     /// The `From` host this attempt pins over the B-leg host rewrite, set with
     /// `presented_from` when the target's `from` named one. Not part of the
     /// LCR API.

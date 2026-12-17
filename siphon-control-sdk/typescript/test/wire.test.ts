@@ -1887,6 +1887,59 @@ describe("contactUser rides beside contactHost everywhere it does", () => {
   });
 });
 
+describe("gatewayGroup names the configured group a leg goes through", () => {
+  it("a dial target sends gateway_group, and refuses it on an aor or beside nextHop", () => {
+    expect(
+      dialArgs([
+        { uri: "sip:+15550199@trunk.example", gatewayGroup: "trunk-b" },
+        { uri: "sip:1001@pbx.example" },
+      ]),
+    ).toEqual({
+      targets: [{ uri: "sip:+15550199@trunk.example", gateway_group: "trunk-b" }, "sip:1001@pbx.example"],
+    });
+    expect(() => dialArgs([{ aor: "sip:204@pbx.example", gatewayGroup: "trunk-b" } as never])).toThrow(
+      /gatewayGroup/,
+    );
+    expect(() =>
+      dialArgs([{ uri: "sip:1001@pbx.example", gatewayGroup: "trunk-b", nextHop: "sip:sbc" }]),
+    ).toThrow(/gatewayGroup/);
+    expect(() => dialArgs([{ uri: "sip:1001@pbx.example", gatewayGroup: "" }])).toThrow(/gatewayGroup/);
+  });
+
+  it("dial sends a dial-level default beside each target's own", () => {
+    expect(
+      dialArgs([{ uri: "sip:+15550199@trunk.example", gatewayGroup: "trunk-b" }, { uri: "sip:+15550100@trunk.example" }], {
+        gatewayGroup: "trunk-a",
+      }),
+    ).toEqual({
+      targets: [{ uri: "sip:+15550199@trunk.example", gateway_group: "trunk-b" }, "sip:+15550100@trunk.example"],
+      gateway_group: "trunk-a",
+    });
+  });
+
+  it("originate sends gateway_group", () => {
+    expect(
+      originateArgs("out-1", "sip:+15550100@trunk.example", { sdp: "v=0\r\n" }, { gatewayGroup: "trunk-b" }),
+    ).toEqual({
+      channel: "out-1",
+      to: "sip:+15550100@trunk.example",
+      sdp: "v=0\r\n",
+      gateway_group: "trunk-b",
+    });
+  });
+
+  it("acceptRefer and replacePeer send gateway_group", async () => {
+    const transport = new RecordingTransport();
+    const call = makeCall(transport);
+    await call.acceptRefer({ mode: "terminate", target: "sip:+15550100@trunk.example", gatewayGroup: "trunk-b" });
+    await call.replacePeer("sip:+15550100@trunk.example", { gatewayGroup: "trunk-b" });
+    expect(transport.calls.map((recorded) => recorded.args)).toEqual([
+      { mode: "terminate", target: "sip:+15550100@trunk.example", gateway_group: "trunk-b" },
+      { target: "sip:+15550100@trunk.example", gateway_group: "trunk-b" },
+    ]);
+  });
+});
+
 describe("an anchored originate can offer early", () => {
   it("sends offer: early beside media: true, and nothing for a plain anchor", async () => {
     const recorded: Array<{ args: unknown }> = [];

@@ -106,6 +106,23 @@ impl Parked {
         assert!(dialled, "the dial found its call");
     }
 
+    /// Dial `targets` as a controller's `dial` would, returning its refusal.
+    pub(super) fn dial_targets(
+        &self,
+        targets: Vec<DialTarget>,
+        parallel: bool,
+    ) -> Result<bool, DialError> {
+        b2bua_dial_call_with_state(
+            &self.sip_call_id,
+            targets,
+            parallel,
+            30,
+            &[],
+            &DialShaping::default(),
+            &self.dispatcher.state,
+        )
+    }
+
     pub(super) fn wire(&self) -> Vec<Sent> {
         let mut sent = Vec::new();
         while let Ok(outbound) = self.dispatcher.udp.try_recv() {

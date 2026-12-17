@@ -306,6 +306,9 @@ pub struct OriginateOptions {
     /// [`SipClient::originate_aor`]) a re-INVITE or UPDATE. See
     /// [`OriginateOptions::session_modification`].
     pub session_modification: Option<crate::SessionModification>,
+    /// The gateway group the call is sent through. See
+    /// [`OriginateOptions::gateway_group`].
+    pub gateway_group: Option<String>,
 }
 
 impl OriginateOptions {
@@ -395,6 +398,21 @@ impl OriginateOptions {
         self
     }
 
+    /// Send the call through this configured gateway group: a member of it
+    /// (lowest priority tier first, as an LCR route's) is the next hop while
+    /// `to` stays the Request-URI, and a 401/407 is answered with that group's
+    /// credentials alone.
+    ///
+    /// For one URI only: the server refuses it on
+    /// [`SipClient::originate_aor`], whose phones are reached over their own
+    /// flows, and beside [`OriginateOptions::next_hop`], with `bad_request`. A
+    /// group it does not know is `not_found`, one with every member down
+    /// `unavailable`, before anything is sent.
+    pub fn gateway_group(mut self, group: impl Into<String>) -> Self {
+        self.gateway_group = Some(group.into());
+        self
+    }
+
     pub(crate) fn insert_into(&self, args: &mut serde_json::Map<String, serde_json::Value>) {
         if let Some(setting) = self.session_modification {
             args.insert("session_modification".to_string(), json!(setting.as_str()));
@@ -412,6 +430,7 @@ impl OriginateOptions {
         put("on_lost", &self.on_lost);
         put("contact_host", &self.contact_host);
         put("contact_user", &self.contact_user);
+        put("gateway_group", &self.gateway_group);
         if let Some(privacy) = self.privacy {
             args.insert("privacy".to_string(), json!(privacy.as_str()));
         }
@@ -1179,6 +1198,35 @@ mod tests {
         assert_eq!(sent[1].3["contact_host"], json!("sbc.example.net"));
         assert_eq!(sent[1].3["contact_user"], json!("trunk-7"));
         assert!(sent[2].3.get("contact_user").is_none());
+    }
+
+    /// The gateway group an originate is sent through rides its arguments, and
+    /// stays off the wire when it was not asked for.
+    #[tokio::test]
+    async fn originate_sends_the_gateway_group_it_was_given() {
+        let recorder = Arc::new(Recorder {
+            sent: Mutex::new(Vec::new()),
+            result: json!({}),
+        });
+        let transport: Arc<dyn CommandTransport> = recorder.clone();
+        for options in [
+            OriginateOptions::default().gateway_group("trunk-b"),
+            OriginateOptions::default(),
+        ] {
+            originate_on(
+                &transport,
+                "cb-1",
+                "sip:+15550100@trunk.example",
+                OriginateMedia::sdp("v=0\r\n"),
+                options,
+            )
+            .await
+            .expect("originate");
+        }
+        let sent = recorder.sent.lock().unwrap().clone();
+        assert_eq!(sent[0].3["gateway_group"], json!("trunk-b"));
+        assert!(sent[0].3.get("next_hop").is_none());
+        assert!(sent[1].3.get("gateway_group").is_none());
     }
 
     /// An AoR originate carries the Contact user on the wire like a single one.

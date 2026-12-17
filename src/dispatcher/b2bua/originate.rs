@@ -250,17 +250,21 @@ pub fn prepare_originate(
 /// a request it originates to its S-CSCF with the session case in the Route
 /// entry (TS 24.229 §5.7.3), which steering the INVITE there cannot say. Its
 /// `session_modification` bars or allows re-INVITEs and UPDATEs toward the
-/// callee (`b2bua.originate(session_modification=…)`).
+/// callee (`b2bua.originate(session_modification=…)`), and its `gateway_group`
+/// sends it through a member of that group, as its account
+/// (`b2bua.originate(gateway_group=…)`).
 pub fn b2bua_originate_with_route(
     params: OriginateParams,
     (route, session_modification): (
         Vec<String>,
         Option<crate::b2bua::session_modification::SessionModification>,
     ),
+    gateway_group: Option<&str>,
 ) -> Result<PreparedOriginate, OriginateError> {
     let route = OriginateRoute {
         route,
         session_modification,
+        auth: super::dial_gateway_group::leg_auth_through(gateway_group),
         ..OriginateRoute::default()
     };
     let Some(control) = B2BUA_CONTROL.get() else {
@@ -315,6 +319,8 @@ pub fn prepare_originate_routed(
     mut params: OriginateParams,
     route: &OriginateRoute,
 ) -> Result<PreparedOriginate, OriginateError> {
+    // Through a gateway group: to a member of it, never its URI's host.
+    super::dial_gateway_group::originate_through_group(&mut params, route, state)?;
     let (request_uri, request_uri_field) = match route.request_uri.as_deref() {
         Some(contact) => (contact, "contact"),
         None => (params.to.as_str(), "to"),
