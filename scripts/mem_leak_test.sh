@@ -17,6 +17,14 @@
 # succeed. The idle gap must exceed the transaction timeout + sweep interval
 # (~62 s) so completed-call state is reclaimed before each measurement.
 #
+# After the idle gap, memory is only sampled once siphon_transactions_active is
+# back at its baseline. A fixed idle is not enough for every scenario: an
+# abandoned subscription is ended by the 30 s sweep with a terminating NOTIFY
+# (RFC 6665 §4.4.1) that runs Timer F (32 s) against the vanished subscriber
+# and is reaped on a later sweep, up to ~105 s after the burst. Sampled before
+# that, those in-flight transactions read as growth. A store that never drains
+# within DRAIN_TIMEOUT_SECS is itself a leak and fails the run.
+#
 # Scenarios (extend freely — each just needs a *_burst function):
 #   invite    — INVITE → 200 → ACK → BYE → 200 (proxy/B2BUA call path)
 #   register  — auth'd REGISTER churn (registrar + REGISTER dispatch path,
@@ -37,7 +45,9 @@
 #   ./scripts/mem_leak_test.sh [cycles] [calls_per_cycle] [cps] [idle_secs]
 #
 # Env: ALLOC_BUDGET_MB (default 8), PYBLOCKS_BUDGET (default 50000),
-#      MODE (proxy|b2bua), TRANSPORT (udp|tcp), METRICS_PORT (8889)
+#      MODE (proxy|b2bua), TRANSPORT (udp|tcp), METRICS_PORT (8889),
+#      DRAIN_TIMEOUT_SECS (default 120, the longest wait after the idle gap
+#      for siphon_transactions_active to return to baseline)
 
 set -euo pipefail
 
@@ -47,6 +57,7 @@ CPS=${3:-1000}
 IDLE_SECS=${4:-65}
 ALLOC_BUDGET_MB=${ALLOC_BUDGET_MB:-8}
 PYBLOCKS_BUDGET=${PYBLOCKS_BUDGET:-50000}
+DRAIN_TIMEOUT_SECS=${DRAIN_TIMEOUT_SECS:-120}
 METRICS_PORT="${METRICS_PORT:-8889}"
 PROXY="127.0.0.1:5060"
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -133,6 +144,19 @@ echo "[+] bob1 registered, UAS up"
 
 read_gauge() { curl -s "http://127.0.0.1:${METRICS_PORT}/metrics" 2>/dev/null | awk -v m="siphon_$1" '$1==m {print $2}'; }
 
+# Waits until siphon_transactions_active is at or below $1, polling every 5 s
+# (the gauge is republished on the 30 s sweep). Echoes the seconds waited, or
+# "timeout" if it is still above $1 after DRAIN_TIMEOUT_SECS.
+wait_for_transactions_drain() {
+    local target=$1 waited=0 active
+    while :; do
+        active=$(read_gauge transactions_active)
+        if [ -n "$active" ] && [ "$active" -le "$target" ]; then echo "$waited"; return; fi
+        if [ "$waited" -ge "$DRAIN_TIMEOUT_SECS" ]; then echo "timeout"; return; fi
+        sleep 5; waited=$((waited + 5))
+    done
+}
+
 # --- Scenario bursts (each fires CALLS_PER_CYCLE work units; echoes failed count) ---
 burst_invite() {
     sipp -sf sipp/invite_uac_fast.xml "$PROXY" -m "$CALLS_PER_CYCLE" -r "$CPS" -t "$SIPP_T" \
@@ -164,10 +188,12 @@ burst_invite > /dev/null; burst_register > /dev/null
 sleep "$IDLE_SECS"
 ALLOC_BASE=$(read_gauge memory_allocated_bytes)
 PY_BASE=$(read_gauge python_allocated_blocks)
-echo "[=] baseline: allocated=$((ALLOC_BASE/1048576)) MB  python_blocks=$PY_BASE  dialog=$(read_gauge proxy_dialog_sessions)"
+TXN_BASE=$(read_gauge transactions_active)
+[ -n "$TXN_BASE" ] || { echo "FAIL: siphon_transactions_active not exported"; exit 1; }
+echo "[=] baseline: allocated=$((ALLOC_BASE/1048576)) MB  python_blocks=$PY_BASE  dialog=$(read_gauge proxy_dialog_sessions)  transactions=$TXN_BASE"
 echo ""
 
-FAILED_TOTAL=0; LEAK=0
+FAILED_TOTAL=0; LEAK=0; UNDRAINED=0
 for scenario in invite register subscribe; do
     echo "--- scenario: $scenario ---"
     for cycle in $(seq 1 "$CYCLES"); do
@@ -185,18 +211,22 @@ for scenario in invite register subscribe; do
             FAILED_TOTAL=$((FAILED_TOTAL + ${f:-0}))
         fi
         sleep "$IDLE_SECS"
+        drained=$(wait_for_transactions_drain "$TXN_BASE")
+        [ "$drained" = "timeout" ] && UNDRAINED=1
         alloc=$(read_gauge memory_allocated_bytes); pyb=$(read_gauge python_allocated_blocks)
         dialog=$(read_gauge proxy_dialog_sessions); subs=$(read_gauge subscribe_dialogs)
+        txns=$(read_gauge transactions_active)
         da=$(( (alloc - ALLOC_BASE) / 1048576 )); dp=$(( pyb - PY_BASE ))
         # Both dialog stores must drain to 0 after the idle window.
         { [ "${dialog:-0}" -ne 0 ] || [ "${subs:-0}" -ne 0 ]; } && LEAK=1
-        printf "  %-9s cyc %d/%d: allocated=%d MB (Δ%+d)  python_blocks=%s (Δ%+d)  dialog=%s  subs=%s  failed=%s\n" \
-            "$scenario" "$cycle" "$CYCLES" "$((alloc/1048576))" "$da" "${pyb:-?}" "$dp" "${dialog:-?}" "${subs:-?}" "${f:-0}"
+        printf "  %-9s cyc %d/%d: allocated=%d MB (Δ%+d)  python_blocks=%s (Δ%+d)  dialog=%s  subs=%s  txns=%s (drain +%ss)  failed=%s\n" \
+            "$scenario" "$cycle" "$CYCLES" "$((alloc/1048576))" "$da" "${pyb:-?}" "$dp" "${dialog:-?}" "${subs:-?}" "${txns:-?}" "$drained" "${f:-0}"
     done
 done
 
 ALLOC_FIN=$(read_gauge memory_allocated_bytes); PY_FIN=$(read_gauge python_allocated_blocks)
 DIALOG_FIN=$(read_gauge proxy_dialog_sessions); SUBS_FIN=$(read_gauge subscribe_dialogs)
+TXN_FIN=$(read_gauge transactions_active)
 ALLOC_GROWTH=$(( (ALLOC_FIN - ALLOC_BASE) / 1048576 )); PY_GROWTH=$(( PY_FIN - PY_BASE ))
 
 echo ""
@@ -204,13 +234,15 @@ echo "--- Results ---"
 echo "  jemalloc allocated:  $((ALLOC_BASE/1048576)) → $((ALLOC_FIN/1048576)) MB  (Δ ${ALLOC_GROWTH}, budget ${ALLOC_BUDGET_MB})"
 echo "  python blocks:       $PY_BASE → $PY_FIN  (Δ ${PY_GROWTH}, budget ${PYBLOCKS_BUDGET})"
 echo "  dialog_sessions:     final=$DIALOG_FIN    subscribe_dialogs: final=$SUBS_FIN   (both must be 0)"
+echo "  transactions_active: $TXN_BASE → $TXN_FIN   (must return to baseline within ${DRAIN_TIMEOUT_SECS}s of each idle gap)"
 echo "  failed calls:        $FAILED_TOTAL"
 echo ""
 
 STATUS=0
 [ "$FAILED_TOTAL" -ne 0 ] && { echo "=== FAIL: $FAILED_TOTAL failed calls ==="; STATUS=1; }
 { [ "$LEAK" -ne 0 ] || [ "${DIALOG_FIN:-1}" -ne 0 ] || [ "${SUBS_FIN:-1}" -ne 0 ]; } && { echo "=== FAIL: a dialog store did not drain to 0 (dialog=$DIALOG_FIN subs=$SUBS_FIN) ==="; STATUS=1; }
+[ "$UNDRAINED" -ne 0 ] && { echo "=== FAIL: siphon_transactions_active did not return to $TXN_BASE within ${DRAIN_TIMEOUT_SECS}s after an idle gap (stranded transactions) ==="; STATUS=1; }
 [ "$ALLOC_GROWTH" -gt "$ALLOC_BUDGET_MB" ] && { echo "=== FAIL: jemalloc allocated grew ${ALLOC_GROWTH} MB (Rust leak) ==="; STATUS=1; }
 [ "$PY_GROWTH" -gt "$PYBLOCKS_BUDGET" ] && { echo "=== FAIL: python blocks grew ${PY_GROWTH} (Python leak) ==="; STATUS=1; }
-[ "$STATUS" -eq 0 ] && echo "=== PASS: rust+python allocations flat, dialog+subscribe stores drain to 0, 0 failed ==="
+[ "$STATUS" -eq 0 ] && echo "=== PASS: rust+python allocations flat, dialog+subscribe stores drain to 0, transactions back to baseline, 0 failed ==="
 exit $STATUS
