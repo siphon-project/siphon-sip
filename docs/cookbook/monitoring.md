@@ -76,7 +76,8 @@ admin:
 | `GET /admin/ready` | readiness — `200`, or **`503` while draining** (SIGTERM) or while the Redis of a `cache:` entry marked `required_for_readiness: true` is unreachable (no cache is marked by default), or until the registrar backend has answered when `registrar.redis.required_for_readiness: true` (off by default) |
 | `GET /admin/stats` | uptime + active registration count |
 | `GET /admin/registrations[/{aor}]` | inspect bindings |
-| `DELETE /admin/registrations/{aor}` | force-unregister |
+| `DELETE /admin/registrations/{aor}` | force-unregister; `?contact=<uri>` removes only the binding at that Contact |
+| `DELETE /admin/registrations?auth_username=<u>[&realm=<r>]` | remove every binding that digest credential registered, under any AoR, and announce each AoR's change as a de-REGISTER would (reg-event, `RegistrationChanged`, `@registrar.on_change`). For revoking one device of several registering an AoR. `400` naming the parameter for a missing or unknown one, `404` when nothing matched |
 | `GET /admin/bans` / `DELETE /admin/bans/{ip}` | list / lift auto-bans (`404` on both when `security.failed_auth_ban` is off, so an empty list always means "watching, nothing banned") |
 | `GET /admin/rate-limit/bans` | list the sources `security.rate_limit` has banned, each with `expires_remaining` seconds (`404` when `rate_limit` is off) |
 | `GET /admin/logs` | retained log lines (WARN+, plus down to `admin.log_tail.retain_level`); filters `level`, `contains`, `call_id`, paging `limit` + `before=<seq>` |

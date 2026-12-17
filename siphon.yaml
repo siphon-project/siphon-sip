@@ -1873,6 +1873,10 @@ auth:
 #   GET    /admin/registrations       list all AoRs + their contacts
 #   GET    /admin/registrations/{aor} one AoR's contacts
 #   DELETE /admin/registrations/{aor} force-unregister an AoR
+#          (?contact=<uri>: only the binding at that Contact)
+#   DELETE /admin/registrations?auth_username=<u>[&realm=<r>]
+#                                     remove every binding that digest credential
+#                                     registered, under any AoR (revoke one device)
 #   GET    /admin/bans                list active auto-bans + remaining TTL
 #                                     (404 when security.failed_auth_ban is off)
 #   DELETE /admin/bans/{ip}           lift an auto-ban (also clears the kernel set)

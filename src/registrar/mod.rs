@@ -10,6 +10,7 @@ mod aor;
 pub mod backend;
 pub mod backend_status;
 pub(crate) mod contact_index;
+mod credential_bindings;
 pub mod event_hold;
 mod late_attach;
 pub(crate) mod proxy_grant;
@@ -28,6 +29,7 @@ use dashmap::DashMap;
 use tokio::sync::broadcast;
 
 pub use aor::{normalize_aor, normalize_aor_cow, Aor};
+pub use credential_bindings::RemovedBinding;
 pub use event_hold::{RegisterEventHold, RegisterExchange};
 pub(crate) use shared::block_on_shared;
 pub use shared::SharedReader;
