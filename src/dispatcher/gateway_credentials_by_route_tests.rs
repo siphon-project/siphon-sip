@@ -876,3 +876,62 @@ async fn per_leg_credentials_drain_with_their_calls() {
         "a leg's credentials outlived its call"
     );
 }
+
+/// A call siphon answered itself has no callee leg, so the account the script
+/// set for it can only be meant for the one peer it has: a challenge to an
+/// in-dialog request siphon sends that peer (a REFER moving the call away) is
+/// answered with it. Once the call has a callee leg the script's account is that
+/// leg's, and the caller is never handed it.
+#[test]
+fn a_call_without_a_callee_leg_answers_its_peer_with_the_scripts_account() {
+    let dispatcher = super::test_dispatcher::test_dispatcher();
+    let state = &dispatcher.state;
+    let call_id = state.call_actors.create_call(Leg::new_a_leg(
+        "answered-locally@192.0.2.10".to_string(),
+        "caller-tag".to_string(),
+        "z9hG4bK-answered-locally".to_string(),
+        LegTransport {
+            remote_addr: "192.0.2.10:5060".parse().expect("a literal address"),
+            connection_id: ConnectionId::default(),
+            transport: Transport::Udp,
+            local_addr: None,
+        },
+    ));
+    state
+        .call_actors
+        .get_call_mut(&call_id)
+        .expect("the call exists")
+        .outbound_credentials = Some(Arc::new(account("transfer-account")));
+
+    let leg = state
+        .call_actors
+        .clone_leg(&call_id, true)
+        .expect("the A-leg");
+    let answer = crate::dispatcher::b2bua::dialog_leg_credentials(&call_id, true, &leg, state);
+    assert_eq!(
+        answer
+            .as_ref()
+            .map(|credentials| credentials.username.as_str()),
+        Some("transfer-account"),
+        "the only peer of a single-leg call was not answered with the script's account"
+    );
+
+    let mut callee = Leg::new_a_leg(
+        "answered-locally@192.0.2.10".to_string(),
+        "callee-tag".to_string(),
+        "z9hG4bK-callee".to_string(),
+        leg.transport.clone(),
+    );
+    callee.side = crate::b2bua::actor::LegSide::B;
+    state
+        .call_actors
+        .get_call_mut(&call_id)
+        .expect("the call exists")
+        .b_legs
+        .push(callee);
+    let answer = crate::dispatcher::b2bua::dialog_leg_credentials(&call_id, true, &leg, state);
+    assert!(
+        answer.is_none(),
+        "the caller was handed the account the script set for the callee leg"
+    );
+}

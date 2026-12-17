@@ -192,9 +192,11 @@ pub fn retry_challenged_in_dialog_request(
 
 /// The credentials that answer a challenge from the far end of one dialog leg:
 /// the leg's own (its gateway's, or the script's, decided when the leg was
-/// built), else what its peer is known by. Never the call's or the other
-/// leg's: an A-leg peer challenging siphon must not be handed the credentials
-/// of the trunk the B-leg went to.
+/// built), else what its peer is known by. Never the other leg's: an A-leg
+/// peer challenging siphon must not be handed the credentials of the trunk the
+/// B-leg went to. The one exception is a call with no B-leg at all (one siphon
+/// answered itself): the account the script set for it can only be meant for
+/// the one peer it has, the trunk a REFER moving the call away goes to.
 pub fn dialog_leg_credentials(
     call_id: &str,
     on_a_leg: bool,
@@ -204,6 +206,13 @@ pub fn dialog_leg_credentials(
     leg.credentials
         .as_ref()
         .map(|own| Arc::clone(&own.credentials))
+        .or_else(|| {
+            on_a_leg
+                .then(|| state.call_actors.get_call(call_id))
+                .flatten()
+                .filter(|call| call.b_legs.is_empty())
+                .and_then(|call| call.outbound_credentials.clone())
+        })
         .or_else(|| peer_credentials(call_id, on_a_leg, leg, state))
 }
 
