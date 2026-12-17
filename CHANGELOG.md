@@ -13,6 +13,8 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+## [1.24.2] — 2026-12-17
+
 ### Fixed
 
 - B2BUA: the answer a party gives in its `200` to a re-INVITE siphon sent with what the media engine had already settled (the re-INVITE that re-points the surviving party after a transfer or a `Replaces` takeover, a session refresh, a colleague put back after `adopt_peer`) is no longer sent to the engine as an `answer`. The engine had no offer open for it and refused it, so a survivor whose `200` named a new address, port, codec or key kept getting media where it no longer was, and the call went one-way or silent after the transfer. A `200` that repeats the party's description (the same `o=`, RFC 3264 §8, or only its version stepped) now sends the engine nothing; one that changes it is taken in place under that party's tag, so media follows it and the ports it was signalled stay. An engine that refuses it ends the call after the `200` is ACKed (Q.850 cause 47).
