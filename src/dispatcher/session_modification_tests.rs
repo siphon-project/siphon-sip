@@ -487,6 +487,7 @@ fn dial_callee_named(
         named,
         &[],
         false,
+        &crate::b2bua::leg_auth::LegAuth::default(),
         &dispatcher.state
     ));
 }

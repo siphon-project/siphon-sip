@@ -534,6 +534,7 @@ fn dial_named(
         named,
         &[],
         false,
+        &crate::b2bua::leg_auth::LegAuth::default(),
         &dispatcher.state
     ));
     let mut sent = requests(&wire(dispatcher), CALLEE, Method::Invite);

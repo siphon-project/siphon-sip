@@ -1038,6 +1038,9 @@ pub struct DialBranchPayload {
 pub enum DialBranchCause {
     /// The far end sent a final non-2xx; `code` / `reason` are its own.
     Rejected,
+    /// It ended on a final `401` / `407` that went unanswered: the leg had no
+    /// credentials for the challenge, or the ones it had were refused.
+    Unauthorized,
     /// It rang out (`408`).
     Timeout,
     /// The server CANCELled it (`487`): another branch answered, a 6xx ended
@@ -1057,6 +1060,7 @@ impl DialBranchCause {
     pub fn as_str(&self) -> &str {
         match self {
             DialBranchCause::Rejected => "rejected",
+            DialBranchCause::Unauthorized => "unauthorized",
             DialBranchCause::Timeout => "timeout",
             DialBranchCause::Cancelled => "cancelled",
             DialBranchCause::Unsent => "unsent",
@@ -1070,6 +1074,7 @@ impl From<&str> for DialBranchCause {
     fn from(token: &str) -> Self {
         match token {
             "rejected" => DialBranchCause::Rejected,
+            "unauthorized" => DialBranchCause::Unauthorized,
             "timeout" => DialBranchCause::Timeout,
             "cancelled" => DialBranchCause::Cancelled,
             "unsent" => DialBranchCause::Unsent,
@@ -1952,7 +1957,14 @@ mod tests {
         .unwrap();
         assert!(older.branches.is_empty());
 
-        for token in ["rejected", "timeout", "cancelled", "unsent"] {
+        for token in [
+            "rejected",
+            "unauthorized",
+            "timeout",
+            "cancelled",
+            "unsent",
+            "bridge_failed",
+        ] {
             assert_eq!(DialBranchCause::from(token).as_str(), token);
         }
         assert_eq!(

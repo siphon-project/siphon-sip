@@ -24,10 +24,16 @@ fn give_credentials(dispatcher: &TestDispatcher, call_id: &str) {
         .call_actors
         .get_call_mut(call_id)
         .expect("the call exists");
-    call.outbound_credentials = Some(Arc::new(crate::auth::StoredCredentials {
-        username: "trunk1".to_string(),
-        secret: crate::auth::StoredSecret::Password("secret123".to_string()),
-    }));
+    // The callee's leg holds them, as a leg dialled to a gateway with an
+    // `auth:` block (or on a call the script gave credentials) does.
+    let callee = call.winning_b_leg_mut().expect("the callee's leg");
+    callee.credentials = Some(Arc::new(crate::b2bua::leg_auth::LegCredentials::new(
+        Arc::new(crate::auth::StoredCredentials {
+            username: "trunk1".to_string(),
+            secret: crate::auth::StoredSecret::Password("secret123".to_string()),
+        }),
+        crate::b2bua::leg_auth::CredentialSource::Script,
+    )));
 }
 
 fn challenge_header(status_code: u16, nonce: &str) -> (&'static str, String) {

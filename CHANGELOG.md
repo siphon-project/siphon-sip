@@ -13,6 +13,18 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Fixed
+
+- B2BUA: an ambiguous credential lookup. When several gateway groups route to one carrier host, each with its own account on it, a leg's 401/407 was answered with whichever group's credentials the lookup met first, so a call could authenticate as another group's account. A leg routed through a gateway group (an LCR route's `gateway_group`) now answers with that group's credentials alone; a leg that names no group answers with the host's credentials only when every group on it holds the same ones.
+- B2BUA: credentials are per leg. Each outbound leg decides what answers its challenges when it is built: its own, else the script's `call.set_credentials()`, else its gateway's. A call ringing two groups in parallel or one after another answers each branch with its own account, the 401/407 retry cap (2) is counted per leg, and an in-dialog challenge (a re-INVITE, UPDATE or REFER siphon sends) is answered with the challenged leg's credentials, else its peer gateway's within the leg's group. A caller challenging siphon's request on the caller's dialog is no longer answered with the credentials of the trunk the callee leg went to. An `originate` keeps the gateway's credentials on the placed leg, never on the call.
+- B2BUA: a transfer target (a siphon-terminated `accept_refer`, `replace_peer`) that challenges its INVITE with 401/407 is answered with its leg's credentials, as any B-leg is, and its answer completes the transfer. A target with no credentials fails the transfer as before.
+
+### Changed
+
+- B2BUA: a leg that names no gateway group, sent to a host several groups share with different credentials (one holding none counts as different), answers a challenge with none and logs an error naming the groups and the host. Route such a leg through its gateway group. This changes behaviour for a controller that `dial`s or `originate`s to a host several of its groups share: those legs used to authenticate with one of the accounts, picked by lookup order.
+- Control plane: a `dial` branch or an `originate` that ends on a final 401/407 nobody answered reports cause `unauthorized` (`DialBranchFailed`, `DialFailed` branches, `StasisEnd` reason) instead of `rejected`. The Rust (`DialBranchCause::Unauthorized`) and TypeScript control SDKs carry it; an older client sees it as an unknown cause.
+- Known, unchanged: the other lookups that match a gateway destination by host or address (a destination's `verify_server`, the cached resolved address, and which listener a group's traffic uses) still take the first match when several groups share a host.
+
 ## [1.24.2] — 2026-12-17
 
 ### Fixed

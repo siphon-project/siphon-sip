@@ -1268,7 +1268,8 @@ fn dial_parallel(
             target.verify_server,
             target.session_modification,
             &headers,
-            target.aor.is_some(), // an AoR's route set is its binding's Path
+            target.aor.is_some(),
+            &crate::b2bua::leg_auth::LegAuth::default(), // an AoR's route set is its binding's Path
             state,
         ) {
             sent += 1;

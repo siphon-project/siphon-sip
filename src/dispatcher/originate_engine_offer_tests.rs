@@ -355,10 +355,13 @@ async fn a_challenged_early_offer_retries_with_the_same_offer() {
         .call_actors
         .get_call_mut(&prepared.internal_call_id)
     {
-        call.outbound_credentials = Some(Arc::new(crate::auth::StoredCredentials {
-            username: "trunk1".to_string(),
-            secret: crate::auth::StoredSecret::Password("secret123".to_string()),
-        }));
+        call.a_leg.credentials = Some(Arc::new(crate::b2bua::leg_auth::LegCredentials::new(
+            Arc::new(crate::auth::StoredCredentials {
+                username: "trunk1".to_string(),
+                secret: crate::auth::StoredSecret::Password("secret123".to_string()),
+            }),
+            crate::b2bua::leg_auth::CredentialSource::Leg,
+        )));
     }
     let mut challenge = build_response(&invite, 401, "Unauthorized", None, &[]);
     challenge.headers.set(

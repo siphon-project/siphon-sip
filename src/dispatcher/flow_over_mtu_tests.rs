@@ -100,6 +100,7 @@ fn dial(lab: &Lab, flow: &crate::script::api::registrar::PyFlow, invite: &SipMes
             None,
             &[],
             false,
+            &crate::b2bua::leg_auth::LegAuth::default(),
             &lab.state,
         )
     })

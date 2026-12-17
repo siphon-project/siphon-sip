@@ -195,6 +195,7 @@ async fn a_verified_callers_sec_agree_is_removed_from_the_b_leg() {
         None,
         &[],
         false,
+        &crate::b2bua::leg_auth::LegAuth::default(),
         &dispatcher.state,
     );
     assert!(dialled);

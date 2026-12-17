@@ -359,6 +359,7 @@ fn failure_of(
         Some(outcome) => (
             match outcome.cause {
                 DialBranchCause::Rejected | DialBranchCause::Answered => "rejected",
+                DialBranchCause::Unauthorized => "unauthorized",
                 DialBranchCause::Timeout => "ring timeout",
                 DialBranchCause::Cancelled => "cancelled",
                 DialBranchCause::Unsent => "unsent",
@@ -1259,6 +1260,9 @@ fn place_leg(
         verify_server: target.verify_server,
         media_flags: legs.media_flags.clone(),
         session_modification: target.session_modification,
+        // The target names no gateway group of its own: its credentials are
+        // whatever the gateway its URI routes to holds, if only one does.
+        auth: crate::b2bua::leg_auth::LegAuth::default(),
     };
     let prepared = match prepare_originate_routed(state, params, &route) {
         Ok(prepared) => prepared,

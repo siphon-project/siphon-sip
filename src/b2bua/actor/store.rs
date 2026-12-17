@@ -655,29 +655,6 @@ impl CallActorStore {
             .is_some_and(by_branch::mark_auth_challenged)
     }
 
-    /// Current count of credentialed outbound INVITEs sent on the 401/407
-    /// auto-retry path for this call (0 if the call is unknown). Read by the
-    /// dispatcher's retry cap before deciding whether to re-auth or surface the
-    /// failure.
-    pub fn auth_retry_count(&self, call_id: &str) -> u32 {
-        self.calls
-            .get(call_id)
-            .map_or(0, |call| call.auth_retry_count)
-    }
-
-    /// Increment and return the per-call credentialed-retry counter. Called
-    /// once per committed retry (after the per-leg dedup), so retransmitted
-    /// challenges don't inflate it.
-    pub fn incr_auth_retry_count(&self, call_id: &str) -> u32 {
-        match self.calls.get_mut(call_id) {
-            Some(mut call) => {
-                call.auth_retry_count = call.auth_retry_count.saturating_add(1);
-                call.auth_retry_count
-            }
-            None => 0,
-        }
-    }
-
     /// Look up internal call ID by SIP Call-ID.
     ///
     /// For a caller that has a Call-ID and nothing else: a script, a control

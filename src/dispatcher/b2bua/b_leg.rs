@@ -4,94 +4,128 @@ use crate::dispatcher::*;
 
 use super::contact_user::presented_contact_user;
 
-/// Give a call the credentials of the gateway destination its B-leg is going
-/// to, when it has none of its own.
-///
-/// Matched on where the leg is actually being sent: by configured hostname
-/// first (a gateway FQDN, reached at whatever the health prober last resolved
-/// it to), then by resolved address, which is how a destination configured as
-/// a bare `IP:port` is found. Both directions matter because a destination
-/// carries an `address_str` only when it was configured as a hostname.
-///
-/// Silent when there is no gateway for this destination, when it has no
-/// credentials, or when the call already has some: each is the ordinary case
-/// for a call that is not going to an authenticating trunk.
-fn stamp_gateway_credentials(
+/// The credentials a B-leg answers its challenges with, decided as the leg is
+/// built: the leg's own (`leg_auth`), else the ones the script set on the call
+/// (`call.set_credentials()`), else those of the gateway destination the leg
+/// belongs to ([`gateway_credentials`], within the leg's gateway group when it
+/// is known). `None` when nothing applies, and when the gateway lookup is
+/// ambiguous, which is logged as an error: a host two groups share with
+/// different accounts cannot say which account this leg speaks for.
+pub(crate) fn decide_leg_credentials(
     call_id: &str,
+    leg_auth: &crate::b2bua::leg_auth::LegAuth,
     routing_uri: &str,
     destination: std::net::SocketAddr,
     state: &DispatcherState,
-) {
-    let Some(manager) = crate::script::api::gateway_manager() else {
-        return;
-    };
-    let Some((group, credentials)) = gateway_credentials_for(manager, routing_uri, destination)
-    else {
-        return;
-    };
-
-    let Some(mut call) = state.call_actors.get_call_mut(call_id) else {
-        return;
-    };
-    if call.outbound_credentials.is_some() {
-        return;
+) -> Option<Arc<crate::b2bua::leg_auth::LegCredentials>> {
+    use crate::b2bua::leg_auth::{CredentialSource, LegCredentials};
+    if let Some(own) = leg_auth.credentials.as_ref() {
+        return Some(Arc::clone(own));
     }
-
-    debug!(
-        call_id = %call_id,
-        group = %group,
-        username = %credentials.username,
-        "B2BUA: this gateway's configured credentials will answer its challenges"
-    );
-    call.outbound_credentials = Some(credentials);
-}
-
-/// The credentials of the configured gateway an originate is aimed at, if any.
-///
-/// The originate twin of the stamp `b2bua_send_b_leg_invite` does for a dialled
-/// leg, and matched the same way: by configured hostname, then by resolved
-/// address.
-pub(super) fn originate_gateway_credentials(
-    routing_uri: &str,
-    destination: SocketAddr,
-) -> Option<Arc<crate::auth::StoredCredentials>> {
-    let manager = crate::script::api::gateway_manager()?;
-    let (group, credentials) = gateway_credentials_for(manager, routing_uri, destination)?;
-    debug!(
-        %group,
-        username = %credentials.username,
-        "originate: this gateway's configured credentials will answer its challenges"
-    );
-    Some(credentials)
-}
-
-/// The gateway group and credentials for the destination a leg is going to.
-///
-/// Split out from [`stamp_gateway_credentials`] so the matching is testable
-/// against a manager built in the test, rather than the process-global one.
-pub(crate) fn gateway_credentials_for(
-    manager: &crate::gateway::DispatcherManager,
-    routing_uri: &str,
-    destination: std::net::SocketAddr,
-) -> Option<(String, Arc<crate::auth::StoredCredentials>)> {
+    let script = state
+        .call_actors
+        .get_call(call_id)
+        .and_then(|call| call.outbound_credentials.clone());
+    if let Some(credentials) = script {
+        return Some(Arc::new(LegCredentials::new(
+            credentials,
+            CredentialSource::Script,
+        )));
+    }
+    let manager = state.gateway.as_ref()?;
     let host_port = crate::gateway::extract_address_from_uri(routing_uri);
-    let (group, gateway_destination) = manager
-        .hostname_destination_for(&host_port)
-        .or_else(|| manager.destination_for_address(destination))?;
-
-    Some((group, destination_credentials(&gateway_destination)?))
+    match gateway_credentials(
+        manager,
+        leg_auth.gateway_group.as_deref(),
+        Some(&host_port),
+        destination,
+    ) {
+        GatewayCredentials::Found { group, credentials } => {
+            debug!(
+                call_id = %call_id,
+                group = %group,
+                username = %credentials.username,
+                "B2BUA: this gateway's configured credentials will answer the leg's challenges"
+            );
+            Some(Arc::new(LegCredentials::new(
+                credentials,
+                CredentialSource::Gateway { group },
+            )))
+        }
+        GatewayCredentials::None => None,
+        GatewayCredentials::Ambiguous { groups } => {
+            error!(
+                call_id = %call_id,
+                next_hop = %host_port,
+                %destination,
+                groups = %groups.join(","),
+                "B2BUA: several gateway groups hold different credentials for this leg's \
+                 next hop and the leg names no group, so none will answer its challenges; \
+                 route the leg through its gateway group"
+            );
+            None
+        }
+    }
 }
 
-/// The credentials of the gateway whose address is `peer`, matched on that
-/// address alone: for a peer that challenges siphon inside a dialog, whose
-/// Contact it writes itself and so must not choose which gateway's credentials
-/// answer it.
-pub(crate) fn gateway_credentials_at(
+/// What the gateway configuration says answers a leg's digest challenges.
+#[derive(Debug)]
+pub(crate) enum GatewayCredentials {
+    /// The destination the leg belongs to, and its credentials.
+    Found {
+        group: String,
+        credentials: Arc<crate::auth::StoredCredentials>,
+    },
+    /// No gateway destination is the leg's, or the one that is holds no
+    /// credentials: the ordinary case for a leg not going to a trunk that
+    /// authenticates.
+    None,
+    /// Several destinations could be the leg's and they hold different
+    /// credentials (one holding none counts as different). The host cannot say
+    /// which account the leg speaks for, so none answers: handing over one
+    /// account's secret on another's call is worse than the call failing.
+    Ambiguous { groups: Vec<String> },
+}
+
+/// The credentials of the gateway destination a leg belongs to.
+///
+/// `group` is the gateway group the leg was routed through, when it is known:
+/// only that group's destinations are then considered. `host_port` is the next
+/// hop the leg was sent to (`None` for a peer challenging inside a dialog,
+/// whose Contact it writes itself and so must not choose the account), and
+/// `address` where it was sent or where the challenge came from. Matched on
+/// the configured hostname first, then on the resolved address
+/// ([`crate::gateway::DispatcherManager::destinations_for_next_hop`]), and
+/// never resolved by taking the first match.
+pub(crate) fn gateway_credentials(
     manager: &crate::gateway::DispatcherManager,
-    peer: std::net::SocketAddr,
-) -> Option<(String, Arc<crate::auth::StoredCredentials>)> {
-    let (group, gateway_destination) = manager.destination_for_address(peer)?;
-    Some((group, destination_credentials(&gateway_destination)?))
+    group: Option<&str>,
+    host_port: Option<&str>,
+    address: std::net::SocketAddr,
+) -> GatewayCredentials {
+    let matches = manager.destinations_for_next_hop(group, host_port, address);
+    let mut resolved = matches
+        .iter()
+        .map(|(name, destination)| (name, destination_credentials(destination)));
+    let Some((first_group, first)) = resolved.next() else {
+        return GatewayCredentials::None;
+    };
+    let mut groups = vec![first_group.clone()];
+    let mut differ = false;
+    for (name, credentials) in resolved {
+        if !groups.contains(name) {
+            groups.push(name.clone());
+        }
+        differ |= credentials.as_deref() != first.as_deref();
+    }
+    match first {
+        _ if differ => GatewayCredentials::Ambiguous { groups },
+        Some(credentials) => GatewayCredentials::Found {
+            group: first_group.clone(),
+            credentials,
+        },
+        None => GatewayCredentials::None,
+    }
 }
 
 /// A gateway destination's own credentials, or else those of the outbound
@@ -151,6 +185,7 @@ pub fn b2bua_send_b_leg_invite(
     session_modification: Option<crate::b2bua::session_modification::SessionModification>,
     extra_headers: &[(String, String)],
     route_from_path: bool,
+    leg_auth: &crate::b2bua::leg_auth::LegAuth,
     state: &DispatcherState,
 ) -> bool {
     b2bua_dial_b_leg(
@@ -174,6 +209,7 @@ pub fn b2bua_send_b_leg_invite(
         session_modification,
         extra_headers,
         route_from_path,
+        leg_auth,
         state,
     )
     .is_some()
@@ -254,6 +290,10 @@ pub fn b2bua_dial_b_leg(
     // address siphon has for it, so a Path never makes the INVITE's first hop a
     // proxy whose dialog's remote target is the Contact.
     route_from_path: bool,
+    // The leg's gateway group and credentials of its own, when its placer
+    // knows them: what answers its digest challenges
+    // ([`decide_leg_credentials`]).
+    leg_auth: &crate::b2bua::leg_auth::LegAuth,
     state: &DispatcherState,
 ) -> Option<String> {
     // Checked where every caller converges, so no path can put a port or a
@@ -308,11 +348,13 @@ pub fn b2bua_dial_b_leg(
     };
     let routing_uri = routing_uri.as_str();
 
-    // A B-leg going to a configured gateway that challenges answers with that
+    // What answers this leg's challenges, decided now and kept on the leg: a
+    // B-leg going to a configured gateway that challenges answers with that
     // gateway's own credentials, so a trunk authenticates without a script
-    // doing it per call. A credential the script set with `set_credentials()`
-    // wins — it is the more specific instruction.
-    stamp_gateway_credentials(call_id, routing_uri, destination, state);
+    // doing it per call. Credentials the leg was given, then a script's
+    // `set_credentials()`, win — they are the more specific instruction.
+    let leg_credentials =
+        decide_leg_credentials(call_id, leg_auth, routing_uri, destination, state);
 
     // RFC 3261 §18.1.1 — bias an over-MTU UDP B-leg INVITE to TCP.  Skipped for a
     // flow-pinned B-leg.  The length is measured on the A-leg request as an
@@ -899,6 +941,8 @@ pub fn b2bua_dial_b_leg(
             .then_some((destination, outbound_transport));
     b_leg.dialog.local_contact = Some(b_contact_value);
     b_leg.session_modification = Some(session_modification);
+    b_leg.credentials = leg_credentials;
+    b_leg.gateway_group = leg_auth.gateway_group.clone();
     // Store From/To URIs for mid-dialog requests (BYE, re-INVITE).
     // These must match the dialog-creating INVITE's From/To exactly.
     b_leg.dialog.local_from_uri = b_leg_invite.headers.from().cloned();
@@ -1384,19 +1428,30 @@ mod tests {
         manager
     }
 
+    fn address(text: &str) -> std::net::SocketAddr {
+        text.parse().expect("test address")
+    }
+
+    fn found(lookup: GatewayCredentials) -> (String, Arc<StoredCredentials>) {
+        match lookup {
+            GatewayCredentials::Found { group, credentials } => (group, credentials),
+            other => panic!("expected credentials, got {other:?}"),
+        }
+    }
+
     #[test]
     fn a_gateway_matched_by_hostname_supplies_its_credentials() {
         let manager = manager_with(vec![hostname_destination(true)]);
 
-        let (group, found) = gateway_credentials_for(
+        let (group, credentials) = found(gateway_credentials(
             &manager,
-            "sip:gw1.carrier.example:5060",
-            "203.0.113.10:5060".parse().expect("test address"),
-        )
-        .expect("the gateway's credentials");
+            None,
+            Some("gw1.carrier.example:5060"),
+            address("203.0.113.10:5060"),
+        ));
 
         assert_eq!(group, "carriers");
-        assert_eq!(found.username, "trunk1");
+        assert_eq!(credentials.username, "trunk1");
     }
 
     #[test]
@@ -1405,26 +1460,29 @@ mod tests {
         // match cannot find it — the address match is what covers it.
         let manager = manager_with(vec![address_destination()]);
 
-        let (_, found) = gateway_credentials_for(
+        let (_, credentials) = found(gateway_credentials(
             &manager,
-            "sip:203.0.113.20:5060",
-            "203.0.113.20:5060".parse().expect("test address"),
-        )
-        .expect("the gateway's credentials");
+            None,
+            Some("203.0.113.20:5060"),
+            address("203.0.113.20:5060"),
+        ));
 
-        assert_eq!(found.username, "trunk1");
+        assert_eq!(credentials.username, "trunk1");
     }
 
     #[test]
     fn a_gateway_without_credentials_supplies_none() {
         let manager = manager_with(vec![hostname_destination(false)]);
 
-        assert!(gateway_credentials_for(
-            &manager,
-            "sip:gw1.carrier.example:5060",
-            "203.0.113.10:5060".parse().expect("test address"),
-        )
-        .is_none());
+        assert!(matches!(
+            gateway_credentials(
+                &manager,
+                None,
+                Some("gw1.carrier.example:5060"),
+                address("203.0.113.10:5060"),
+            ),
+            GatewayCredentials::None
+        ));
     }
 
     /// Inside a dialog only the address the peer sends from picks the gateway:
@@ -1432,34 +1490,170 @@ mod tests {
     #[test]
     fn a_challenging_peer_is_matched_on_its_address_alone() {
         let manager = manager_with(vec![hostname_destination(true)]);
-        let gateway: std::net::SocketAddr = "203.0.113.10:5060".parse().expect("test address");
-        let elsewhere: std::net::SocketAddr = "198.51.100.7:5060".parse().expect("test address");
+        let gateway = address("203.0.113.10:5060");
+        let elsewhere = address("198.51.100.7:5060");
 
-        assert!(gateway_credentials_at(&manager, gateway).is_some());
-        assert!(gateway_credentials_at(&manager, elsewhere).is_none());
+        found(gateway_credentials(&manager, None, None, gateway));
+        assert!(matches!(
+            gateway_credentials(&manager, None, None, elsewhere),
+            GatewayCredentials::None
+        ));
         // Where the Contact-host match would have found it.
-        assert!(
-            gateway_credentials_for(&manager, "sip:gw1.carrier.example:5060", elsewhere).is_some()
-        );
+        found(gateway_credentials(
+            &manager,
+            None,
+            Some("gw1.carrier.example:5060"),
+            elsewhere,
+        ));
     }
 
     #[test]
     fn a_challenging_peer_at_a_gateway_without_credentials_gets_none() {
         let manager = manager_with(vec![hostname_destination(false)]);
-        let gateway: std::net::SocketAddr = "203.0.113.10:5060".parse().expect("test address");
-        assert!(gateway_credentials_at(&manager, gateway).is_none());
+        assert!(matches!(
+            gateway_credentials(&manager, None, None, address("203.0.113.10:5060")),
+            GatewayCredentials::None
+        ));
     }
 
     #[test]
     fn a_destination_in_no_group_supplies_none() {
         let manager = manager_with(vec![hostname_destination(true)]);
 
-        assert!(gateway_credentials_for(
+        assert!(matches!(
+            gateway_credentials(
+                &manager,
+                None,
+                Some("elsewhere.example:5060"),
+                address("198.51.100.7:5060"),
+            ),
+            GatewayCredentials::None
+        ));
+    }
+
+    fn named(username: &str) -> StoredCredentials {
+        StoredCredentials {
+            username: username.to_string(),
+            secret: StoredSecret::Password(format!("{username}-secret")),
+        }
+    }
+
+    /// Two groups whose destinations are one carrier host, each with its own
+    /// account on it.
+    fn two_groups_on_one_host(first: Option<&str>, second: Option<&str>) -> DispatcherManager {
+        let manager = DispatcherManager::new();
+        for (name, username) in [("trunk-a", first), ("trunk-b", second)] {
+            let destination = Destination::new(
+                "sip:gw1.carrier.example:5060".to_string(),
+                "203.0.113.10:5060".parse().expect("test address"),
+                Transport::Udp,
+                1,
+                1,
+            )
+            .with_address_str("gw1.carrier.example:5060".to_string());
+            let destination = match username {
+                Some(username) => destination.with_credentials(named(username)),
+                None => destination,
+            };
+            manager.add_group(DispatcherGroup::new(
+                name.to_string(),
+                Algorithm::Weighted,
+                vec![destination],
+            ));
+        }
+        manager
+    }
+
+    #[test]
+    fn a_host_two_groups_share_with_different_accounts_answers_with_neither() {
+        let manager = two_groups_on_one_host(Some("account-a"), Some("account-b"));
+        let lookup = gateway_credentials(
             &manager,
-            "sip:elsewhere.example:5060",
-            "198.51.100.7:5060".parse().expect("test address"),
-        )
-        .is_none());
+            None,
+            Some("gw1.carrier.example:5060"),
+            address("203.0.113.10:5060"),
+        );
+        let GatewayCredentials::Ambiguous { mut groups } = lookup else {
+            panic!("expected an ambiguous lookup, got {lookup:?}");
+        };
+        groups.sort();
+        assert_eq!(groups, ["trunk-a", "trunk-b"]);
+    }
+
+    /// A peer challenging inside a dialog, at an address two groups share, is
+    /// refused the same way as the next hop of a new leg.
+    #[test]
+    fn a_challenging_peer_two_groups_share_with_different_accounts_gets_neither() {
+        let manager = two_groups_on_one_host(Some("account-a"), Some("account-b"));
+        assert!(matches!(
+            gateway_credentials(&manager, None, None, address("203.0.113.10:5060")),
+            GatewayCredentials::Ambiguous { .. }
+        ));
+    }
+
+    /// One group holding credentials and the other none is as ambiguous as two
+    /// different accounts: the leg may belong to the group that has none.
+    #[test]
+    fn a_host_one_group_holds_credentials_for_and_one_not_answers_with_neither() {
+        let manager = two_groups_on_one_host(Some("account-a"), None);
+        assert!(matches!(
+            gateway_credentials(
+                &manager,
+                None,
+                Some("gw1.carrier.example:5060"),
+                address("203.0.113.10:5060"),
+            ),
+            GatewayCredentials::Ambiguous { .. }
+        ));
+    }
+
+    #[test]
+    fn a_host_two_groups_share_with_one_account_answers_with_it() {
+        let manager = two_groups_on_one_host(Some("account-a"), Some("account-a"));
+        let (_, credentials) = found(gateway_credentials(
+            &manager,
+            None,
+            Some("gw1.carrier.example:5060"),
+            address("203.0.113.10:5060"),
+        ));
+        assert_eq!(credentials.username, "account-a");
+    }
+
+    #[test]
+    fn a_named_group_picks_its_own_account_on_a_shared_host() {
+        let manager = two_groups_on_one_host(Some("account-a"), Some("account-b"));
+        for (group, username) in [("trunk-a", "account-a"), ("trunk-b", "account-b")] {
+            let (matched, credentials) = found(gateway_credentials(
+                &manager,
+                Some(group),
+                Some("gw1.carrier.example:5060"),
+                address("203.0.113.10:5060"),
+            ));
+            assert_eq!(matched, group);
+            assert_eq!(credentials.username, username);
+            // A peer inside a dialog on that leg, by address alone.
+            let (_, credentials) = found(gateway_credentials(
+                &manager,
+                Some(group),
+                None,
+                address("203.0.113.10:5060"),
+            ));
+            assert_eq!(credentials.username, username);
+        }
+    }
+
+    #[test]
+    fn a_named_group_without_the_host_supplies_none() {
+        let manager = two_groups_on_one_host(Some("account-a"), Some("account-b"));
+        assert!(matches!(
+            gateway_credentials(
+                &manager,
+                Some("trunk-elsewhere"),
+                Some("gw1.carrier.example:5060"),
+                address("203.0.113.10:5060"),
+            ),
+            GatewayCredentials::None
+        ));
     }
 
     #[test]

@@ -270,6 +270,8 @@ mod gateway_allow_methods_tests;
 #[cfg(test)]
 mod gateway_call_listener_tests;
 #[cfg(test)]
+mod gateway_credentials_by_route_tests;
+#[cfg(test)]
 mod gateway_proxy_listener_tests;
 #[cfg(test)]
 mod handover_no_controller_tests;

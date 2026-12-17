@@ -1532,7 +1532,7 @@ events on your id:
 |---|---|---|
 | `ChannelStateChange` | `{state:"ringing"\|"progress", code, early_media, sdp?}` | a 1xx from the callee (`progress` when it carried SDP) |
 | `ChannelStateChange` | `{state:"answered", code, sdp?}` | the callee answered; siphon has ACKed |
-| `StasisEnd` | `{reason:"rejected", code, response}` | the callee rejected it — the SIP cause, since there is no A-leg it was relayed to |
+| `StasisEnd` | `{reason:"rejected", code, response}` | the callee rejected it — the SIP cause, since there is no A-leg it was relayed to. `reason` is `unauthorized` when it ended on a `401`/`407` nobody answered: the leg had no credentials for it, or they were refused |
 | `StasisEnd` | `{reason:"cancelled", code:487, response}` | the leg was abandoned before answer (RFC 3261 §9.1) |
 | `StasisEnd` | `{reason:"bye", initiator:"callee"}` / `{reason:"ring timeout"}` / `{reason:<hangup reason>}` | the call ended |
 
@@ -1670,10 +1670,10 @@ The events arrive on your channel id:
 |---|---|---|
 | `DialBranch` | `{leg_id, leg_sip_call_id, target, aor}` | a phone's INVITE was built (the later phones of a sequential group included) |
 | `ChannelStateChange` | `{state:"ringing"\|"progress", code, early_media, sdp?, leg_id, leg_sip_call_id, target, aor}` | a phone sent a 1xx, as a plain originate reports its callee's, naming the phone |
-| `DialBranchFailed` | `{leg_id, leg_sip_call_id, target, aor, code, reason, cause}` | a phone ended without answering: `rejected`, `timeout`, `cancelled` (another answered, or the group ended) or `unsent` |
+| `DialBranchFailed` | `{leg_id, leg_sip_call_id, target, aor, code, reason, cause}` | a phone ended without answering: `rejected`, `unauthorized` (a `401`/`407` its leg had no credentials for, or whose credentials were refused), `timeout`, `cancelled` (another answered, or the group ended), `unsent` or `bridge_failed` |
 | `DialAnswered` | `{leg_id, leg_sip_call_id, target, aor, code}` | a phone answered and won |
 | `ChannelStateChange` | `{state:"answered", code, sdp?}` | right after `DialAnswered`, as for a plain originate |
-| `StasisEnd` | `{reason, code, response}` | nobody answered: `rejected` with the best of the phones' statuses (RFC 3261 §16.7 step 6), `ring timeout` (408), `cancelled` (487), `unsent`, or `media_failed` when the winner's media could not be anchored |
+| `StasisEnd` | `{reason, code, response}` | nobody answered: `rejected` with the best of the phones' statuses (RFC 3261 §16.7 step 6), `unauthorized` when that status is an unanswered `401`/`407`, `ring timeout` (408), `cancelled` (487), `unsent`, `bridge_failed`, or `media_failed` when the winner's media could not be anchored |
 
 While the phones ring, the channel is bound to the group: an event's `call_id`
 and `sip_call_id` carry the `group_id`, since no single dialog is the call yet,
@@ -1943,7 +1943,7 @@ the caller's own.
 | event | payload | when |
 |---|---|---|
 | `DialBranch` | `{leg_id, leg_sip_call_id, target, aor?}` | a branch was created; its INVITE goes out next |
-| `DialBranchFailed` | `{leg_id, leg_sip_call_id, target, aor?, code, reason, cause}` | a branch ended without answering. `cause` is `rejected` (the far end's final non-2xx, `code`/`reason` its own), `timeout` (`408`, it rang out), `cancelled` (`487`, siphon CANCELled it: another branch answered, a `6xx` ended the fork, or the caller hung up) or `unsent` (`503`, the INVITE never reached the transport) |
+| `DialBranchFailed` | `{leg_id, leg_sip_call_id, target, aor?, code, reason, cause}` | a branch ended without answering. `cause` is `rejected` (the far end's final non-2xx, `code`/`reason` its own), `unauthorized` (a final `401`/`407` the leg had no credentials for, or whose credentials were refused), `timeout` (`408`, it rang out), `cancelled` (`487`, siphon CANCELled it: another branch answered, a `6xx` ended the fork, or the caller hung up), `unsent` (`503`, the INVITE never reached the transport) or `bridge_failed` (a bridge dial's phone answered and its bridge to the caller failed) |
 | `DialAnswered` | `{leg_id, leg_sip_call_id, target, aor?, code}` | this branch answered; sent before the branches it beat are reported `cancelled` |
 | `DialFailed` | `{code, reason, timed_out, branches, unsupported?}` | nobody answered. `branches` lists every branch the dial rang as `{leg_id, leg_sip_call_id, target, aor?, code, reason, cause}`. `unsupported` is present only when the dial was refused before any branch was rung (see below) |
 
@@ -2260,8 +2260,8 @@ being bridged is seen through. `DialFailed` comes only once nothing is left.
 | `ChannelBridged` | as for `bridge`, on both channels | the bridge formed |
 | `DialFailed` | `{code, reason, cause, timed_out, branches}` | nobody answered; the ringback is already stopped, and nothing was sent to the caller. `branches` entries are `{leg_id, leg_sip_call_id, target, aor?, code, reason, cause}` |
 
-`cause` on `DialFailed` says how the dial ended: `rejected`, `ring timeout`,
-`unsent`, `bridge_failed`, the `reason` a [`cancel_dial`](#cancel_dial--stop-a-dial-and-keep-the-caller)
+`cause` on `DialFailed` says how the dial ended: `rejected`, `unauthorized`,
+`ring timeout`, `unsent`, `bridge_failed`, the `reason` a [`cancel_dial`](#cancel_dial--stop-a-dial-and-keep-the-caller)
 named (`cancelled` when it named none), or `caller_hangup` when the caller went
 away while the phones rang.
 In that last case every phone is CANCELled (RFC 3261 §9.1) and `DialFailed`
