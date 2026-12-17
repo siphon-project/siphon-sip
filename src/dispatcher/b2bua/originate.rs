@@ -264,7 +264,7 @@ pub fn b2bua_originate_with_route(
     let route = OriginateRoute {
         route,
         session_modification,
-        auth: super::dial_gateway_group::leg_auth_through(gateway_group),
+        auth: super::dial_gateway_group::leg_auth(gateway_group, None),
         ..OriginateRoute::default()
     };
     let Some(control) = B2BUA_CONTROL.get() else {

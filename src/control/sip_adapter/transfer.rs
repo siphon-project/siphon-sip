@@ -127,6 +127,21 @@ pub(super) fn parse_transfer_dial(
             super::routing::GATEWAY_GROUP_WITH_NEXT_HOP
         )));
     }
+    // Digest credentials of the new leg's own, on the verb or its target as the
+    // Contact parts are, the target's winning.
+    let credentials = {
+        let on_target = match args.get("target").and_then(|target| target.as_object()) {
+            Some(target) => super::credentials::parse_credentials(target)
+                .map_err(|error| bad(format!("{verb} args.target {error}")))?,
+            None => None,
+        };
+        let on_verb = match args.as_object() {
+            Some(object) => super::credentials::parse_credentials(object)
+                .map_err(|error| bad(format!("{verb} args.{error}")))?,
+            None => None,
+        };
+        on_target.or(on_verb)
+    };
     // Whether the new party may be sent a re-INVITE or UPDATE, on the verb or
     // its target as the Contact parts are.
     let session_modification = {
@@ -179,6 +194,7 @@ pub(super) fn parse_transfer_dial(
             contact_user: contact_user.clone(),
             session_modification,
             gateway_group: gateway_group.clone(),
+            credentials: credentials.clone(),
             ..Default::default()
         },
     };
@@ -215,6 +231,12 @@ pub(super) fn parse_transfer_dial(
                 return Err(bad(format!(
                     "{verb} args.{}",
                     super::routing::GATEWAY_GROUP_WITH_AOR
+                )));
+            }
+            if credentials.is_some() {
+                return Err(bad(format!(
+                    "{verb} args.{}",
+                    super::credentials::CREDENTIALS_WITH_AOR
                 )));
             }
             if args.get("next_hop").is_some_and(|value| !value.is_null()) {
@@ -552,10 +574,11 @@ fn transparent_dial_refusal(which: &str) -> ControlResult {
 }
 
 /// The arguments of `accept_refer` that describe the leg a transfer dials.
-const DIAL_ARGUMENTS: [&str; 11] = [
+const DIAL_ARGUMENTS: [&str; 12] = [
     "target",
     "next_hop",
     "gateway_group",
+    "credentials",
     "profile",
     "number_policy",
     "format",
@@ -638,7 +661,7 @@ pub(super) fn accept_refer_controller(
         return ControlResult::error_with_details(
             ControlErrorCode::BadRequest,
             format!(
-                "accept_refer mode \"controller\" dials no leg, so args.{name} has nothing to apply to: target, next_hop, gateway_group, profile, number_policy, format, from, from_display, p_asserted_identity, privacy and headers belong to mode \"terminate\""
+                "accept_refer mode \"controller\" dials no leg, so args.{name} has nothing to apply to: target, next_hop, gateway_group, credentials, profile, number_policy, format, from, from_display, p_asserted_identity, privacy and headers belong to mode \"terminate\""
             ),
             serde_json::json!({
                 "verb": "accept_refer",

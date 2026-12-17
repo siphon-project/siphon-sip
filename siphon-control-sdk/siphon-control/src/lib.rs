@@ -85,10 +85,11 @@ use siphon_control_client::{ClientConfig, ControlError as ClientError, ServerCon
 
 mod args;
 mod call;
+mod credentials;
 mod replies;
 
 use args::{
-    extract_aor_ring, extract_dial_offer, extract_headers, extract_privacy, extract_session_timer,
+    extract_aor_ring, extract_dial_offer, extract_privacy, extract_session_timer,
     extract_string_pairs, optional_media_flags, originate_media,
 };
 use call::Call;
@@ -442,6 +443,11 @@ impl ControlClient {
     /// group's credentials alone; it goes with `to` only and never with
     /// `next_hop` (`ValueError`). A group the server does not know is
     /// `ControlError` `not_found`, one with every member down `unavailable`.
+    /// `credentials=Credentials("+15550100", password, realm=None)` (or a dict)
+    /// answers the callee's challenges, and those of the call's dialog, ahead
+    /// of the gateway's, with `to` only (`ValueError` with `aor`). Their
+    /// `realm` limits them to challenges naming it; the password is never
+    /// shown in a `repr()` or an error.
     ///
     /// `aor=` in place of `to` rings every phone registered at the AoR, each over
     /// its own flow and Path (RFC 5626 §5.3, RFC 3327 §5.3), as a `dial` to an
@@ -494,6 +500,7 @@ impl ControlClient {
         offer=None,
         session_modification=None,
         gateway_group=None,
+        credentials=None,
     ))]
     fn originate<'py>(
         &self,
@@ -526,7 +533,16 @@ impl ControlClient {
         offer: Option<String>,
         session_modification: Option<String>,
         gateway_group: Option<String>,
+        credentials: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let credentials = crate::credentials::extract_credentials(credentials.as_ref())?;
+        if credentials.is_some() && aor.is_some() {
+            // A registered phone is not an account's trunk; the server refuses
+            // the pair.
+            return Err(PyValueError::new_err(
+                "originate credentials go with to=: aor= reaches each phone over its own flow",
+            ));
+        }
         if gateway_group.is_some() && (aor.is_some() || next_hop.is_some()) {
             // A trunk's group is for one URI, and says where the call goes as a
             // next hop would; the server refuses either pair.
@@ -570,10 +586,7 @@ impl ControlClient {
             next_hop,
             p_asserted_identity,
             privacy,
-            headers: headers
-                .map(|headers| extract_headers(&headers))
-                .transpose()?
-                .unwrap_or_default(),
+            headers: crate::args::optional_headers(headers)?,
             timeout,
             on_lost,
             vars: vars
@@ -587,6 +600,7 @@ impl ControlClient {
             contact_user,
             session_modification: crate::args::session_modification_named(session_modification)?,
             gateway_group,
+            credentials,
         };
         let inner = Arc::clone(&self.inner);
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
@@ -1224,6 +1238,7 @@ fn siphon_control(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<ControlClient>()?;
     module.add_class::<ControlServer>()?;
     module.add_class::<Call>()?;
+    module.add_class::<credentials::Credentials>()?;
     module.add("ControlError", module.py().get_type::<ControlError>())?;
     module.add_function(wrap_pyfunction!(is_transfer_final, module)?)?;
     module.add_function(wrap_pyfunction!(transfer_outcome, module)?)?;
@@ -1249,6 +1264,7 @@ fn siphon_control(module: &Bound<'_, PyModule>) -> PyResult<()> {
                 "ControlServer",
                 "Call",
                 "ControlError",
+                "Credentials",
                 "is_transfer_final",
                 "transfer_outcome",
             ],

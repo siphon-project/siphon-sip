@@ -300,6 +300,8 @@ mod lcr_ring_timeout_tests;
 #[cfg(test)]
 mod lcr_route_bookkeeping_tests;
 #[cfg(test)]
+mod leg_credentials_tests;
+#[cfg(test)]
 mod li_conference_tests;
 #[cfg(test)]
 mod li_mid_call_relay_tests;

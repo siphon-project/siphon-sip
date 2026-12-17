@@ -95,6 +95,12 @@ Every verb the server's `sip` adapter describes has a typed method:
   `TransferDial { gateway_group, .. }` do the same for an originate and a
   transfer's new leg. An unknown group is `not_found`, one with no member up
   `unavailable`.
+  `DialTarget::uri(..).credentials(Credentials::new(user, password).realm(..))`
+  gives a leg digest credentials of its own: it answers its challenges, and
+  its dialog's, with them ahead of its group's. `DialOptions::credentials(..)`,
+  `OriginateOptions::credentials(..)` and `TransferDial { credentials, .. }`
+  take them too. With a realm a challenge naming another goes unanswered and the
+  leg ends `unauthorized`. `Credentials`' `Debug` prints the password as `***`.
   `DialTarget::reroute_after_progress(false)` ends a sequential dial on that
   target once it has rung (a 101-199): its ring timeout, busy or other failure
   is the dial's and no later target is rung, for a hunt across several routes

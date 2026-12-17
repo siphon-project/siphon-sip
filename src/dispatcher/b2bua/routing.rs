@@ -443,11 +443,13 @@ pub fn b2bua_advance_route_with_numbers(
             );
         }
         // A leg sent to a group member answers challenges with that group's
-        // credentials alone; a leg on an explicit next_hop names no group.
-        let leg_auth = match (route.gateway_group.as_deref(), group_member.is_some()) {
-            (Some(group), true) => crate::b2bua::leg_auth::LegAuth::through_group(group),
-            _ => crate::b2bua::leg_auth::LegAuth::default(),
-        };
+        // credentials alone; a leg on an explicit next_hop names no group. A
+        // target's own credentials outrank either.
+        let group = route
+            .gateway_group
+            .as_deref()
+            .filter(|_| group_member.is_some());
+        let leg_auth = crate::b2bua::leg_auth::LegAuth::new(group, route.credentials.clone());
         let next_hop = group_member.or_else(|| route.next_hop.clone());
         if next_hop.is_none() && route.ruri.is_none() {
             debug!(

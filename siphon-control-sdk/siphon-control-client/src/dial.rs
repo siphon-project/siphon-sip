@@ -45,6 +45,9 @@ pub enum DialTarget {
         /// The gateway group this branch is sent through. See
         /// [`DialTarget::uri_through`].
         gateway_group: Option<String>,
+        /// Digest credentials this branch answers its challenges with. See
+        /// [`DialTarget::credentials`].
+        credentials: Option<crate::Credentials>,
         /// Headers injected on this branch's INVITE, over the command's.
         headers: Vec<(String, String)>,
         /// Calling identity for this branch alone, over the dial's.
@@ -115,6 +118,10 @@ pub enum DialTarget {
         /// Whether siphon may re-INVITE or UPDATE every branch the AoR
         /// expands to. See [`DialTarget::session_modification`].
         session_modification: Option<crate::SessionModification>,
+        /// Sent so the server can refuse it: a registered phone is reached
+        /// over its own flow, not as an account. See
+        /// [`DialTarget::credentials`].
+        credentials: Option<crate::Credentials>,
     },
 }
 
@@ -144,6 +151,7 @@ impl DialTarget {
             uri: uri.into(),
             next_hop: None,
             gateway_group: None,
+            credentials: None,
             headers: Vec::new(),
             identity: TargetIdentity::default(),
             to: None,
@@ -168,6 +176,7 @@ impl DialTarget {
             uri: uri.into(),
             next_hop: Some(next_hop.into()),
             gateway_group: None,
+            credentials: None,
             headers: Vec::new(),
             identity: TargetIdentity::default(),
             to: None,
@@ -200,6 +209,7 @@ impl DialTarget {
             uri: uri.into(),
             next_hop: None,
             gateway_group: Some(gateway_group.into()),
+            credentials: None,
             headers: Vec::new(),
             identity: TargetIdentity::default(),
             to: None,
@@ -237,6 +247,7 @@ impl DialTarget {
             uri: uri.into(),
             next_hop: None,
             gateway_group: None,
+            credentials: None,
             headers: Vec::new(),
             identity: TargetIdentity::default(),
             to: None,
@@ -266,6 +277,7 @@ impl DialTarget {
             offer: None,
             verify_server: None,
             session_modification: None,
+            credentials: None,
         }
     }
 
@@ -395,6 +407,25 @@ impl DialTarget {
         self
     }
 
+    /// Answer this branch's 401/407 challenges, and those of its dialog, with
+    /// `credentials`: ahead of the credentials of the gateway it goes to and of
+    /// any a script set on the call. Beside [`DialTarget::uri_via`]'s next hop
+    /// or [`DialTarget::uri_through`]'s group alike.
+    ///
+    /// For a carrier that puts every account behind one host, each with its own
+    /// password. A URI target only: the server refuses it on an
+    /// [`DialTarget::aor`] target with `bad_request`. The password is never
+    /// logged or echoed by the server, and [`crate::Credentials`]' `Debug`
+    /// does not print it.
+    pub fn credentials(mut self, given: crate::Credentials) -> Self {
+        match &mut self {
+            Self::Uri { credentials, .. } | Self::Aor { credentials, .. } => {
+                *credentials = Some(given);
+            }
+        }
+        self
+    }
+
     /// Whether a sequential dial still moves on from this target (from every
     /// branch an AoR expands to) once it has rung: sent the far end's 101-199.
     ///
@@ -500,6 +531,7 @@ impl DialTarget {
                 uri,
                 next_hop,
                 gateway_group,
+                credentials,
                 headers,
                 identity,
                 to,
@@ -518,6 +550,7 @@ impl DialTarget {
                 // silently dropped on the way out.
                 if next_hop.is_none()
                     && gateway_group.is_none()
+                    && credentials.is_none()
                     && headers.is_empty()
                     && identity == &TargetIdentity::default()
                     && to.is_none()
@@ -538,6 +571,9 @@ impl DialTarget {
                 }
                 if let Some(group) = gateway_group {
                     object.insert("gateway_group".to_string(), json!(group));
+                }
+                if let Some(credentials) = credentials {
+                    object.insert("credentials".to_string(), credentials.to_json());
                 }
                 if !route.is_empty() {
                     object.insert("route".to_string(), json!(route));
@@ -569,8 +605,12 @@ impl DialTarget {
                 reroute_after_progress,
                 verify_server,
                 session_modification,
+                credentials,
             } => {
                 object.insert("aor".to_string(), json!(aor));
+                if let Some(credentials) = credentials {
+                    object.insert("credentials".to_string(), credentials.to_json());
+                }
                 if let Some(setting) = session_modification {
                     object.insert("session_modification".to_string(), json!(setting.as_str()));
                 }
@@ -843,6 +883,10 @@ pub struct DialOptions {
     /// a group nor a next hop of its own (`gateway_group`). See
     /// [`DialTarget::uri_through`]. An AoR target's phones take none.
     pub gateway_group: Option<String>,
+    /// The credentials every URI target answers its challenges with that
+    /// names none of its own (`credentials`). See [`DialTarget::credentials`].
+    /// An AoR target's phones take none.
+    pub credentials: Option<crate::Credentials>,
 }
 
 impl DialOptions {
@@ -925,6 +969,13 @@ impl DialOptions {
         self
     }
 
+    /// Answer every URI target's challenges with these credentials unless it
+    /// names its own ([`DialTarget::credentials`]).
+    pub fn credentials(mut self, credentials: crate::Credentials) -> Self {
+        self.credentials = Some(credentials);
+        self
+    }
+
     fn insert_into(&self, args: &mut serde_json::Map<String, serde_json::Value>) {
         if let Some(strategy) = self.strategy {
             args.insert("strategy".to_string(), json!(strategy.as_str()));
@@ -947,6 +998,9 @@ impl DialOptions {
             if let Some(value) = value {
                 args.insert(name.to_string(), json!(value));
             }
+        }
+        if let Some(credentials) = &self.credentials {
+            args.insert("credentials".to_string(), credentials.to_json());
         }
         if let Some(privacy) = self.privacy {
             args.insert("privacy".to_string(), json!(privacy.as_str()));
@@ -1336,6 +1390,7 @@ mod tests {
             uri: "sip:alice@ims.example.test".to_string(),
             next_hop: Some("sip:192.0.2.10:5060".to_string()),
             gateway_group: None,
+            credentials: None,
             headers: Vec::new(),
             identity: TargetIdentity::default(),
             to: None,
@@ -1451,6 +1506,50 @@ mod tests {
             DialTarget::uri("sip:+15550199@trunk.example").to_json(),
             json!("sip:+15550199@trunk.example")
         );
+    }
+
+    /// A target's credentials go out as the object the server reads, beside a
+    /// next hop, never as the bare URI, which would drop them; an AoR target
+    /// sends them too so the server can refuse them. `Debug` never prints the
+    /// password.
+    #[test]
+    fn a_target_with_credentials_carries_them_on_the_wire() {
+        let credentials = crate::Credentials::new("org-7", "leg-secret");
+        let target = DialTarget::uri_via("sip:+15550199@carrier.example", "sip:198.51.100.9")
+            .credentials(credentials.clone());
+        assert_eq!(
+            target.to_json(),
+            json!({
+                "uri": "sip:+15550199@carrier.example",
+                "next_hop": "sip:198.51.100.9",
+                "credentials": {"username": "org-7", "password": "leg-secret"}
+            })
+        );
+        assert_eq!(
+            DialTarget::uri("sip:+15550199@carrier.example")
+                .credentials(credentials.clone())
+                .to_json()["credentials"]["username"],
+            json!("org-7")
+        );
+        assert_eq!(
+            DialTarget::aor("sip:3207@siphon.example.com")
+                .credentials(credentials.clone())
+                .to_json()["credentials"]["username"],
+            json!("org-7")
+        );
+        assert!(!format!("{target:?}").contains("leg-secret"));
+
+        let mut args = serde_json::Map::new();
+        let options = DialOptions::default().credentials(credentials.realm("carrier.example"));
+        options.insert_into(&mut args);
+        assert_eq!(
+            serde_json::Value::Object(args),
+            json!({ "credentials": {"username": "org-7", "password": "leg-secret", "realm": "carrier.example"} })
+        );
+        assert!(!format!("{options:?}").contains("leg-secret"));
+        let mut args = serde_json::Map::new();
+        DialOptions::default().insert_into(&mut args);
+        assert!(args.get("credentials").is_none());
     }
 
     /// The dial's own gateway group rides its arguments, and stays off the

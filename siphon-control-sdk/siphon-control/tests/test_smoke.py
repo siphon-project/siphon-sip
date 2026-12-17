@@ -3395,3 +3395,135 @@ def test_gateway_group_roundtrip():
                 await asyncio.wait_for(run_task, timeout=5)
 
     asyncio.run(scenario())
+
+
+def test_credentials_roundtrip():
+    """`credentials` goes out on a `dial` `{uri}` target (a `Credentials` or a
+    dict), as the dial-level default, on `originate` and on `accept_refer` /
+    `replace_peer`. On an `aor` target it raises before a frame goes out, and
+    neither its `repr()` nor any error shows the password."""
+    from siphon_control import Credentials
+
+    secret = "leg-secret-password"
+    account = Credentials("org-7", secret, realm="carrier.example")
+    assert secret not in repr(account)
+    assert account.username == "org-7"
+    assert account.realm == "carrier.example"
+    with pytest.raises(ValueError, match="password") as refused:
+        Credentials("org-7", "")
+    assert secret not in str(refused.value)
+
+    async def scenario():
+        frames = []
+
+        def reply(frame):
+            if frame["verb"] == "originate":
+                return {
+                    "channel": frame["args"]["channel"],
+                    "call_id": "call-uuid",
+                    "sip_call_id": "sipcid@host",
+                    "state": "calling",
+                }
+            return {"channel": "ch1", "state": frame["verb"], "targets": 1}
+
+        verbs = {"dial", "originate", "accept_refer", "replace_peer"}
+        stub = _verb_stub(verbs, reply, frames)
+        async with websockets.serve(
+            stub, "127.0.0.1", 0, subprotocols=[SUBPROTOCOL]
+        ) as server:
+            port = server.sockets[0].getsockname()[1]
+            url = f"ws://127.0.0.1:{port}/control/ws"
+            client = ControlClient(app=APP, token=TOKEN, url=url)
+            done = asyncio.get_event_loop().create_future()
+
+            async def drive(call):
+                await call.dial(
+                    [
+                        {
+                            "uri": "sip:+15550199@carrier.example",
+                            "next_hop": "sip:198.51.100.9",
+                            "credentials": account,
+                        },
+                        {"uri": "sip:+15550100@carrier.example"},
+                    ],
+                    credentials={"username": "org-8", "password": secret},
+                )
+                with pytest.raises(ValueError, match="credentials") as refused:
+                    await call.dial([{"aor": "sip:204@pbx.example", "credentials": account}])
+                assert secret not in str(refused.value)
+                with pytest.raises(TypeError, match="credentials") as refused:
+                    await call.dial([{"uri": "sip:+15550199@carrier.example", "credentials": secret}])
+                assert secret not in str(refused.value)
+                await call.accept_refer(
+                    "sip:+15550100@carrier.example", mode="terminate", credentials=account
+                )
+                with pytest.raises(ValueError, match="controller"):
+                    await call.accept_refer(mode="controller", credentials=account)
+                await call.replace_peer("sip:+15550100@carrier.example", credentials=account)
+
+            @client.on_call
+            async def handle(call):
+                try:
+                    await drive(call)
+                except BaseException as error:  # noqa: BLE001
+                    if not done.done():
+                        done.set_exception(error)
+                    return
+                if not done.done():
+                    done.set_result(None)
+
+            await client.connect()
+            run_task = asyncio.ensure_future(client.run())
+            await asyncio.sleep(0.3)
+            await client.command("test_push_stasis")
+            await asyncio.wait_for(done, timeout=10)
+
+            await client.originate(
+                "out-1", "sip:+15550100@carrier.example", sdp="v=0\r\n", credentials=account
+            )
+            with pytest.raises(ValueError, match="credentials") as refused:
+                await client.originate(
+                    "out-2", aor="sip:201@example.com", media=True, credentials=account
+                )
+            assert secret not in str(refused.value)
+
+            def args_of(verb):
+                return [frame["args"] for frame in frames if frame["verb"] == verb]
+
+            wire_account = {
+                "username": "org-7",
+                "password": secret,
+                "realm": "carrier.example",
+            }
+            assert args_of("dial") == [
+                {
+                    "targets": [
+                        {
+                            "uri": "sip:+15550199@carrier.example",
+                            "next_hop": "sip:198.51.100.9",
+                            "credentials": wire_account,
+                        },
+                        "sip:+15550100@carrier.example",
+                    ],
+                    "credentials": {"username": "org-8", "password": secret},
+                }
+            ]
+            assert args_of("accept_refer") == [
+                {
+                    "target": "sip:+15550100@carrier.example",
+                    "mode": "terminate",
+                    "credentials": wire_account,
+                }
+            ]
+            assert args_of("replace_peer") == [
+                {"target": "sip:+15550100@carrier.example", "credentials": wire_account}
+            ]
+            originates = args_of("originate")
+            assert len(originates) == 1
+            assert originates[0]["credentials"] == wire_account
+
+            client.shutdown()
+            with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
+                await asyncio.wait_for(run_task, timeout=5)
+
+    asyncio.run(scenario())

@@ -55,6 +55,7 @@
 mod caller_contact;
 mod cancel_dial;
 mod client;
+mod credentials;
 mod dial;
 mod drop_call;
 mod error;
@@ -69,6 +70,7 @@ mod stream;
 mod transfer;
 
 pub use client::{ClientConfig, ClientEvent, ControlClient, EventStream};
+pub use credentials::Credentials;
 pub use error::ControlError;
 pub use server::{ControlServer, ServerConfig};
 pub use session_modification::SessionModification;

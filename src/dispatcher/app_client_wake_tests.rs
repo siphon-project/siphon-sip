@@ -260,7 +260,7 @@ fn controller(dispatcher: &Arc<DispatcherState>) -> Controller {
                       contact_user,
                       media_flags,
                       session_modification,
-                      gateway_group| {
+                      auth| {
                     prepare_originate_with_contact_host(
                         &staged_on,
                         params,
@@ -268,7 +268,7 @@ fn controller(dispatcher: &Arc<DispatcherState>) -> Controller {
                         contact_user,
                         media_flags,
                         session_modification,
-                        gateway_group,
+                        auth,
                     )
                 },
             ),

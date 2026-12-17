@@ -14,6 +14,8 @@
 
 import type { ControlClient, ClientConfig, ClientEvent } from "./client";
 import { ControlClient as ControlClientImpl } from "./client";
+import type { Credentials } from "./credentials";
+import { credentialsToWire } from "./credentials";
 import { ControlError } from "./errors";
 import { AsyncQueue } from "./internal";
 import {
@@ -370,6 +372,12 @@ export interface TransferIdentity {
    * is `not_found`, one with every member down `unavailable`.
    */
   gatewayGroup?: string;
+  /**
+   * Digest credentials the new leg answers its 401/407 challenges with,
+   * ahead of its gateway group's and any a script set. Not with an `{ aor }`
+   * target (`bad_request`).
+   */
+  credentials?: Credentials;
 }
 
 function insertTransferIdentity(
@@ -388,6 +396,8 @@ function insertTransferIdentity(
   if (identity?.contactHost !== undefined) args.contact_host = identity.contactHost;
   if (identity?.contactUser !== undefined) args.contact_user = identity.contactUser;
   if (identity?.gatewayGroup !== undefined) args.gateway_group = identity.gatewayGroup;
+  const credentials = credentialsToWire(identity?.credentials, "a transfer's");
+  if (credentials !== undefined) args.credentials = credentials;
   const sessionModification = sessionModificationToWire(identity?.sessionModification);
   if (sessionModification !== undefined) args.session_modification = sessionModification;
 }
@@ -734,6 +744,11 @@ export interface OriginateOptions {
    * with `unavailable`.
    */
   gatewayGroup?: string;
+  /**
+   * Digest credentials the call answers its 401/407 challenges with, ahead of
+   * its gateway group's. For {@link SipClient.originate} only.
+   */
+  credentials?: Credentials;
 }
 
 /**
@@ -809,6 +824,12 @@ export function originateAorArgs(
   options?: OriginateOptions,
   ring?: OriginateRing,
 ): Record<string, unknown> {
+  if (options?.credentials !== undefined) {
+    throw new TypeError(
+      'an originate to an aor takes no "credentials": each phone is reached over ' +
+        "the flow it registered on",
+    );
+  }
   const args = originateCommonArgs({ channel, aor }, media, options);
   if (ring?.strategy !== undefined) args.strategy = ring.strategy;
   if (ring?.totalTimeout !== undefined) args.total_timeout = ring.totalTimeout;
@@ -851,6 +872,8 @@ function originateCommonArgs(
   if (options.contactHost !== undefined) args.contact_host = options.contactHost;
   if (options.contactUser !== undefined) args.contact_user = options.contactUser;
   if (options.gatewayGroup !== undefined) args.gateway_group = options.gatewayGroup;
+  const credentials = credentialsToWire(options.credentials, "an originate's");
+  if (credentials !== undefined) args.credentials = credentials;
   const sessionModification = sessionModificationToWire(options.sessionModification);
   if (sessionModification !== undefined) args.session_modification = sessionModification;
   if (options.sessionTimer === "off") {
@@ -896,6 +919,14 @@ export type DialTarget =
        * `unavailable`.
        */
       gatewayGroup?: string;
+      /**
+       * Digest credentials this branch answers its 401/407 challenges with,
+       * and its dialog's later ones, ahead of its gateway group's and any a
+       * script set. With a `realm` a challenge naming another is not answered
+       * and the branch ends `unauthorized`. For a carrier with one host and
+       * an account per number.
+       */
+      credentials?: Credentials;
       /** Headers injected on this branch's INVITE, over the command's. */
       headers?: Record<string, string>;
       /**
@@ -1120,6 +1151,11 @@ export interface DialOptions {
    * `gatewayGroup`). An `{ aor }` target's phones take none.
    */
   gatewayGroup?: string;
+  /**
+   * The {@link Credentials} every `{ uri }` target answers its challenges with
+   * that has none of its own. An `{ aor }` target's phones take none.
+   */
+  credentials?: Credentials;
 }
 
 /**
@@ -1246,6 +1282,10 @@ function dialTargetToWire(target: DialTarget): unknown {
   if (gatewayGroup !== undefined && (typeof gatewayGroup !== "string" || gatewayGroup === "")) {
     throw new TypeError('a dial target\'s "gatewayGroup" is a gateway group name string');
   }
+  const credentials = credentialsToWire(
+    (target as { credentials?: unknown }).credentials,
+    "a dial target's",
+  );
   const headers = (target as { headers?: Record<string, string> }).headers;
   const to = (target as { to?: unknown }).to;
   const route = routeSetToWire((target as { route?: unknown }).route);
@@ -1298,6 +1338,12 @@ function dialTargetToWire(target: DialTarget): unknown {
           "its own contact's captured flow",
       );
     }
+    if (credentials !== undefined) {
+      throw new TypeError(
+        'an aor target takes no "credentials": each phone is reached over the ' +
+          "flow it registered on",
+      );
+    }
     const object: Record<string, unknown> = { aor };
     if (headers !== undefined) object.headers = headers;
     if (to !== undefined) object.to = to;
@@ -1325,6 +1371,7 @@ function dialTargetToWire(target: DialTarget): unknown {
   if (
     nextHop === undefined &&
     gatewayGroup === undefined &&
+    credentials === undefined &&
     headers === undefined &&
     to === undefined &&
     route === undefined &&
@@ -1342,6 +1389,7 @@ function dialTargetToWire(target: DialTarget): unknown {
   if (sessionModification !== undefined) object.session_modification = sessionModification;
   if (nextHop !== undefined) object.next_hop = nextHop;
   if (gatewayGroup !== undefined) object.gateway_group = gatewayGroup;
+  if (credentials !== undefined) object.credentials = credentials;
   if (headers !== undefined) object.headers = headers;
   if (to !== undefined) object.to = to;
   if (route !== undefined) object.route = route;
@@ -1400,6 +1448,8 @@ export function dialArgs(
     args.caller_contact_user = options.callerContactUser;
   }
   if (options.gatewayGroup !== undefined) args.gateway_group = options.gatewayGroup;
+  const credentials = credentialsToWire(options.credentials, "a dial's");
+  if (credentials !== undefined) args.credentials = credentials;
   return args;
 }
 

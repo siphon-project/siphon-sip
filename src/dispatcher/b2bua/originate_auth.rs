@@ -62,6 +62,17 @@ pub(super) fn retry_originate_with_credentials(
     else {
         return false;
     };
+    // Credentials the leg was given for one realm answer that realm alone: a
+    // challenge naming another is the call's final answer.
+    if !super::reinvite_auth::leg_answers_realm(leg, &challenge.realm) {
+        warn!(
+            call_id = %internal_call_id,
+            status = status_code,
+            realm = %challenge.realm,
+            "originate: the leg's credentials are for another realm, not answering the challenge"
+        );
+        return false;
+    }
 
     let Some(target_uri) = leg.dialog.target_uri.clone() else {
         return false;

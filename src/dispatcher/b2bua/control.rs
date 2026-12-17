@@ -1286,6 +1286,7 @@ fn sequential_dial_routes(
                 // as for an LCR carrier, and never the URI's host instead.
                 gateway_group_required: target.gateway_group.is_some(),
                 gateway_group: target.gateway_group,
+                credentials: target.credentials,
                 timeout_secs: Some(timeout_secs),
                 headers: merged_headers(
                     extra_headers,

@@ -91,6 +91,13 @@ pub fn retry_challenged_in_dialog_request(
             "B2BUA: in-dialog request challenged, not retried: the challenge cannot be read");
         return false;
     };
+    // Credentials the leg was given for one realm answer that realm alone.
+    if !leg_answers_realm(&leg, &challenge.realm) {
+        warn!(%call_id, status = status_code, %tracking, realm = %challenge.realm,
+            "B2BUA: in-dialog request challenged, not retried: the leg's credentials are for \
+             another realm");
+        return false;
+    }
 
     // RFC 7616 §3.3: nc starts at 1 for a fresh nonce and counts up on reuse.
     let nonce_count = state
@@ -214,6 +221,14 @@ pub fn dialog_leg_credentials(
                 .and_then(|call| call.outbound_credentials.clone())
         })
         .or_else(|| peer_credentials(call_id, on_a_leg, leg, state))
+}
+
+/// Whether a challenge naming `realm` on `leg` may be answered: always, unless
+/// the leg's own credentials are bound to another realm.
+pub fn leg_answers_realm(leg: &Leg, realm: &str) -> bool {
+    leg.credentials
+        .as_ref()
+        .is_none_or(|own| own.answers_realm(realm))
 }
 
 /// Credentials for a challenge from the peer of a call that carries none of

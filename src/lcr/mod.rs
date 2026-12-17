@@ -321,6 +321,11 @@ pub struct Route {
     /// leg sent to its host would answer no challenge as the group's account.
     #[serde(skip)]
     pub gateway_group_required: bool,
+    /// Digest credentials this attempt answers its challenges with, set for a
+    /// sequential `dial` target that named its own. Not part of the LCR API,
+    /// and never serialised: it holds a password.
+    #[serde(skip)]
+    pub credentials: Option<std::sync::Arc<crate::b2bua::leg_auth::LegCredentials>>,
     /// The `From` host this attempt pins over the B-leg host rewrite, set with
     /// `presented_from` when the target's `from` named one. Not part of the
     /// LCR API.

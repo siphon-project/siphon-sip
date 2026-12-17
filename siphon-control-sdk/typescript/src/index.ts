@@ -46,6 +46,7 @@
  */
 
 export { ControlError } from "./errors";
+export { Credentials } from "./credentials";
 export type { ControlErrorCode, ControlErrorKind } from "./errors";
 
 export {
