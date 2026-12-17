@@ -47,6 +47,8 @@ use super::profile::{NgFlags, WsTeeDirection, WsVadEngine};
 /// requests start at 1.
 const HANDSHAKE_REQUEST_ID: u64 = 0;
 
+#[cfg(test)]
+mod affinity_tests;
 mod app_association;
 mod conference;
 mod connection;
@@ -1239,7 +1241,14 @@ impl SiphonRtpClientSet {
     /// Select a client by call-id affinity or weighted round-robin; under a
     /// leg's per-call scope, by the leg's own affinity.
     fn select(&self, call_id: &str) -> &Arc<SiphonRtpClient> {
-        self.select_key(&per_call::scoped_key(
+        &self.clients[self.pick(call_id)]
+    }
+
+    /// The index [`Self::select`] chooses for `call_id`: a command that binds
+    /// affinity sends to this index and then binds this index, never one
+    /// recomputed after its await (another call may have picked in between).
+    fn pick(&self, call_id: &str) -> usize {
+        self.pick_key(&per_call::scoped_key(
             call_id,
             per_call::frame_scope().as_ref(),
         ))
@@ -1248,45 +1257,41 @@ impl SiphonRtpClientSet {
     /// Select a client by the affinity of `call_id`, a key as
     /// [`per_call::scoped_key`] makes one, or weighted round-robin.
     fn select_key(&self, call_id: &str) -> &Arc<SiphonRtpClient> {
+        &self.clients[self.pick_key(call_id)]
+    }
+
+    /// The index [`Self::select_key`] chooses for `call_id`.
+    fn pick_key(&self, call_id: &str) -> usize {
         if self.clients.len() == 1 {
-            return &self.clients[0];
+            return 0;
         }
         if let Some(index) = self.affinity.get(call_id) {
-            return &self.clients[*index];
+            return *index;
         }
         let tick = self.counter.fetch_add(1, Ordering::Relaxed);
         let position = (tick % self.total_weight as u64) as u32;
-        let index = self
-            .cumulative_weights
+        self.cumulative_weights
             .iter()
             .position(|&cumulative| position < cumulative)
-            .unwrap_or(0);
-        &self.clients[index]
+            .unwrap_or(0)
     }
 
-    /// Record call-id affinity after the first command (multi-instance only);
-    /// under a leg's per-call scope, the leg's.
-    fn bind_affinity(&self, call_id: &str) {
-        self.bind_affinity_key(&per_call::scoped_key(
-            call_id,
-            per_call::frame_scope().as_ref(),
-        ));
+    /// Bind call-id affinity (under a per-call scope, the leg's) to `index`.
+    fn bind_affinity(&self, call_id: &str, index: usize) {
+        self.bind_affinity_key(
+            &per_call::scoped_key(call_id, per_call::frame_scope().as_ref()),
+            index,
+        );
     }
 
-    /// Record the affinity of `call_id`, a key as [`per_call::scoped_key`]
-    /// makes one.
-    fn bind_affinity_key(&self, call_id: &str) {
+    /// Bind the affinity of `call_id`, a key as [`per_call::scoped_key`] makes
+    /// one, to `index`. A binding already there (a concurrent first command
+    /// for the same call, or an association) wins.
+    fn bind_affinity_key(&self, call_id: &str, index: usize) {
         if self.clients.len() <= 1 || self.affinity.contains_key(call_id) {
             return;
         }
-        let tick = self.counter.load(Ordering::Relaxed).wrapping_sub(1);
-        let position = (tick % self.total_weight as u64) as u32;
-        let index = self
-            .cumulative_weights
-            .iter()
-            .position(|&cumulative| position < cumulative)
-            .unwrap_or(0);
-        self.affinity.insert(call_id.to_string(), index);
+        self.affinity.entry(call_id.to_string()).or_insert(index);
     }
 
     /// Send an `offer`, binding call-id affinity to the selected instance.
@@ -1342,11 +1347,11 @@ impl SiphonRtpClientSet {
         offer_sdp: &str,
         flags: &NgFlags,
     ) -> Result<String, RtpEngineError> {
-        let result = self
-            .select(call_id)
+        let index = self.pick(call_id);
+        let result = self.clients[index]
             .answer_local(call_id, from_tag, offer_sdp, flags)
             .await?;
-        self.bind_affinity(call_id);
+        self.bind_affinity(call_id, index);
         self.calls.answered_locally(call_id, from_tag, flags);
         Ok(result)
     }
