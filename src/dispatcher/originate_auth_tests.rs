@@ -38,8 +38,8 @@ fn originate_params() -> OriginateParams {
     }
 }
 
-/// Stage an originate, optionally holding credentials for the trunk — what a
-/// gateway destination's `auth:` block, or a script, supplies.
+/// Stage an originate, optionally holding credentials for the trunk on the
+/// placed leg, where the gateway destination's `auth:` block puts them.
 fn originate_to_trunk(dispatcher: &TestDispatcher, with_credentials: bool) -> PreparedOriginate {
     let prepared =
         prepare_originate(&dispatcher.state, originate_params()).expect("the originate stages");
@@ -49,7 +49,10 @@ fn originate_to_trunk(dispatcher: &TestDispatcher, with_credentials: bool) -> Pr
             .call_actors
             .get_call_mut(&prepared.internal_call_id)
         {
-            call.outbound_credentials = Some(credentials());
+            call.a_leg.credentials = Some(Arc::new(crate::b2bua::leg_auth::LegCredentials::new(
+                credentials(),
+                crate::b2bua::leg_auth::CredentialSource::Leg,
+            )));
         }
     }
     let _ = wire(dispatcher);

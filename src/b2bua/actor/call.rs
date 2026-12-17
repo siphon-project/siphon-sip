@@ -383,14 +383,6 @@ pub struct CallActor {
     /// The option tags of the `Require` the caller sent, read at INVITE receipt
     /// before the script runs: the ones a 420 may refuse it for.
     pub a_leg_required: Option<Vec<String>>,
-    /// Number of credentialed outbound INVITEs already sent on the 401/407
-    /// auto-retry path for this call. Capped (see `MAX_B2BUA_AUTH_RETRIES` in
-    /// the dispatcher): once the cap is hit, a further challenge is treated as a
-    /// persistent auth failure and surfaced upstream rather than re-authed.
-    /// Counts committed retries only (one per retry leg) — retransmitted
-    /// challenges are absorbed by the per-leg [`Leg::auth_challenged`] guard
-    /// before they reach the counter, so the cap reflects real attempts.
-    pub auth_retry_count: u32,
     /// Wall-clock deadline by which this call must be answered, set from the
     /// script's `call.fork(timeout=…)` / `call.dial(timeout=…)` when the B-leg
     /// INVITE(s) go out. The orphan sweep fails the call (CANCEL pending legs,
@@ -621,7 +613,6 @@ impl CallActor {
             prack_bridge: super::PrackBridge::default(),
             sec_agree_verified: false,
             a_leg_required: None,
-            auth_retry_count: 0,
             answer_deadline: None,
             answered_at: None,
             max_duration_secs: None,
@@ -815,7 +806,19 @@ impl CallActor {
             // plane named this leg by its id when it was dialled, and the retry's
             // outcome has to settle that branch rather than one nobody was told of.
             leg.id = self.b_legs[index].id.clone();
+            let new_branch = leg.branch.clone();
             let old_branch = std::mem::replace(&mut self.b_legs[index], leg).branch;
+            // A replacement target is told apart by its INVITE's Via branch,
+            // so a target re-sent with credentials goes on being one: under
+            // the same lock, or its answer would be taken for the call's.
+            for target in self
+                .refer_subscriptions
+                .iter_mut()
+                .flat_map(|subscription| subscription.targets.iter_mut())
+                .filter(|target| target.branch == old_branch)
+            {
+                target.branch = new_branch.clone();
+            }
             self.b_leg_status[index] = BLegStatus::Trying;
             self.b_leg_handles[index] = None;
             Some(old_branch)

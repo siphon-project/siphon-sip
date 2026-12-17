@@ -218,6 +218,7 @@ impl Sequence {
                     None,
                     &[],
                     false,
+                    &crate::b2bua::leg_auth::LegAuth::default(),
                     &sequence.dispatcher.state,
                 );
                 assert!(dialled, "the branch to {address} was not dialled");

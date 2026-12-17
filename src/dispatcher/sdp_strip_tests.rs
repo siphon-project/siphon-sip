@@ -485,6 +485,7 @@ pub(super) fn dial_callee(dispatcher: &TestDispatcher, call_id: &str, invite: &S
             None,
             &[],
             false,
+            &crate::b2bua::leg_auth::LegAuth::default(),
             &dispatcher.state
         ),
         "the callee was not dialled"

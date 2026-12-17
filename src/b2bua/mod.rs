@@ -22,6 +22,7 @@ pub mod actor;
 pub mod bridge;
 pub mod header_policy;
 pub mod inflight;
+pub mod leg_auth;
 pub mod reoffer;
 pub mod retransmit;
 pub mod session_modification;

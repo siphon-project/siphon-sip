@@ -147,6 +147,7 @@ impl Call {
                 None,
                 &[],
                 false,
+                &crate::b2bua::leg_auth::LegAuth::default(),
                 &state,
             )
         };
@@ -868,6 +869,7 @@ async fn a_stream_flow_dial_advertises_the_public_listener_and_keeps_its_connect
             None,
             &[],
             false,
+            &crate::b2bua::leg_auth::LegAuth::default(),
             &state
         ));
         let sent = outbound.try_recv().unwrap();
@@ -942,6 +944,7 @@ async fn a_registrant_flow_dial_rides_the_sa_and_carries_its_route_set() {
             None,
             &[],
             false,
+            &crate::b2bua::leg_auth::LegAuth::default(),
             &state,
         );
         (dialled, udp)

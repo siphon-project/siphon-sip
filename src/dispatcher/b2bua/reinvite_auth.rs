@@ -66,11 +66,7 @@ pub fn retry_challenged_in_dialog_request(
     let Some(leg) = state.call_actors.clone_leg(call_id, retry.on_a_leg) else {
         return false;
     };
-    let Some(credentials) = snapshot
-        .outbound_credentials
-        .clone()
-        .or_else(|| peer_credentials(call_id, retry.on_a_leg, &leg, state))
-    else {
+    let Some(credentials) = dialog_leg_credentials(call_id, retry.on_a_leg, &leg, state) else {
         // Name what was looked for, so a carrier's challenge from an address
         // no registration or gateway knows is plain in the log.
         warn!(%call_id, status = status_code, %tracking,
@@ -194,6 +190,32 @@ pub fn retry_challenged_in_dialog_request(
     sent
 }
 
+/// The credentials that answer a challenge from the far end of one dialog leg:
+/// the leg's own (its gateway's, or the script's, decided when the leg was
+/// built), else what its peer is known by. Never the other leg's: an A-leg
+/// peer challenging siphon must not be handed the credentials of the trunk the
+/// B-leg went to. The one exception is a call with no B-leg at all (one siphon
+/// answered itself): the account the script set for it can only be meant for
+/// the one peer it has, the trunk a REFER moving the call away goes to.
+pub fn dialog_leg_credentials(
+    call_id: &str,
+    on_a_leg: bool,
+    leg: &Leg,
+    state: &DispatcherState,
+) -> Option<Arc<crate::auth::StoredCredentials>> {
+    leg.credentials
+        .as_ref()
+        .map(|own| Arc::clone(&own.credentials))
+        .or_else(|| {
+            on_a_leg
+                .then(|| state.call_actors.get_call(call_id))
+                .flatten()
+                .filter(|call| call.b_legs.is_empty())
+                .and_then(|call| call.outbound_credentials.clone())
+        })
+        .or_else(|| peer_credentials(call_id, on_a_leg, leg, state))
+}
+
 /// Credentials for a challenge from the peer of a call that carries none of
 /// its own, which is every call a trunk sent siphon: the outbound registration
 /// the call came in on (its Request-URI user is the registered Contact user,
@@ -215,7 +237,7 @@ pub fn peer_credentials(
         debug!(%call_id, "B2BUA: answering the in-dialog challenge with the credentials of the registration the call came in on");
         return registration;
     }
-    peer_gateway_credentials(leg)
+    peer_gateway_credentials(call_id, leg, state)
 }
 
 /// The user part of the Request-URI of the INVITE that opened the call.
@@ -225,13 +247,30 @@ pub fn inbound_request_user(call_id: &str, state: &DispatcherState) -> Option<St
     invite.request_uri()?.user.clone()
 }
 
-/// The credentials of the configured gateway this leg's peer is, for a call
+/// The credentials of the configured gateway this leg's peer is, for a leg
 /// that carries none of its own: a call the trunk sent siphon has no outbound
-/// credentials, yet the trunk may challenge siphon's re-INVITE on it.
-fn peer_gateway_credentials(leg: &Leg) -> Option<Arc<crate::auth::StoredCredentials>> {
-    let manager = crate::script::api::gateway_manager()?;
-    let (group, credentials) = gateway_credentials_at(manager, leg.transport.remote_addr)?;
-    debug!(%group, username = %credentials.username,
-        "B2BUA: answering the in-dialog challenge with the peer gateway's credentials");
-    Some(credentials)
+/// credentials, yet the trunk may challenge siphon's re-INVITE on it. Limited
+/// to the leg's gateway group when it names one; an address several groups
+/// share with different credentials answers with none.
+fn peer_gateway_credentials(
+    call_id: &str,
+    leg: &Leg,
+    state: &DispatcherState,
+) -> Option<Arc<crate::auth::StoredCredentials>> {
+    let manager = state.gateway.as_ref()?;
+    let peer = leg.transport.remote_addr;
+    match gateway_credentials(manager, leg.gateway_group.as_deref(), None, peer) {
+        GatewayCredentials::Found { group, credentials } => {
+            debug!(%call_id, %group, username = %credentials.username,
+                "B2BUA: answering the in-dialog challenge with the peer gateway's credentials");
+            Some(credentials)
+        }
+        GatewayCredentials::None => None,
+        GatewayCredentials::Ambiguous { groups } => {
+            error!(%call_id, %peer, groups = %groups.join(","),
+                "B2BUA: several gateway groups hold different credentials for this peer, \
+                 so none will answer its in-dialog challenge");
+            None
+        }
+    }
 }

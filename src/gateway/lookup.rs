@@ -86,6 +86,60 @@ impl DispatcherManager {
         None
     }
 
+    /// Every destination a next hop may belong to, for finding the credentials
+    /// that answer its challenges: on the configured hostname first (`host_port`
+    /// as [`extract_address_from_uri`] normalises it, `None` inside a dialog,
+    /// where only the address a peer sends from counts), then, when no hostname
+    /// matches, on the resolved `address`. Only `group`'s destinations when the
+    /// group the leg was routed through is known.
+    ///
+    /// All of them, not the first: two groups may name one host, and which of
+    /// them a leg belongs to is not something the host can say.
+    pub fn destinations_for_next_hop(
+        &self,
+        group: Option<&str>,
+        host_port: Option<&str>,
+        address: SocketAddr,
+    ) -> Vec<(String, Arc<Destination>)> {
+        let candidates = || {
+            self.groups
+                .iter()
+                .filter(|entry| group.is_none_or(|name| entry.key() == name))
+                .flat_map(|entry| {
+                    let name = entry.key().clone();
+                    entry
+                        .value()
+                        .all_destinations()
+                        .iter()
+                        .map(|destination| (name.clone(), Arc::clone(destination)))
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        if let Some(host_port) = host_port {
+            let by_hostname: Vec<_> = candidates()
+                .into_iter()
+                .filter(|(_, destination)| {
+                    destination
+                        .address_str
+                        .as_deref()
+                        .is_some_and(|configured| configured.eq_ignore_ascii_case(host_port))
+                        // A proxied destination is reached at the proxy; the
+                        // next hop a leg carries is still its own `uri`.
+                        || (destination.proxy.is_some()
+                            && destination.uri_host_port().eq_ignore_ascii_case(host_port))
+                })
+                .collect();
+            if !by_hostname.is_empty() {
+                return by_hostname;
+            }
+        }
+        candidates()
+            .into_iter()
+            .filter(|(_, destination)| destination.address() == address)
+            .collect()
+    }
+
     /// The `verify_server` setting of the gateway destination a next hop
     /// belongs to, matched the way an outbound leg finds its credentials: on
     /// the configured hostname first (`host_port` as

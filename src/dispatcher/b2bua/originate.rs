@@ -139,6 +139,9 @@ pub struct OriginateRoute {
     /// `session_modification`); `None` takes the default of the gateway group
     /// the leg routes to (see `session_modification_bar`).
     pub session_modification: Option<crate::b2bua::session_modification::SessionModification>,
+    /// The gateway group the leg routes through and any credentials of its
+    /// own: what answers the callee's 401/407 on this leg alone.
+    pub auth: crate::b2bua::leg_auth::LegAuth,
 }
 
 /// Why an originate was refused. Each variant maps to its own control-plane
@@ -529,6 +532,19 @@ pub fn prepare_originate_routed(
     );
     leg.dialog.local_contact = Some(contact);
     leg.session_modification = Some(session_modification);
+    // An originate aimed at a configured gateway answers that gateway's
+    // challenges with its credentials. The `originate` verb carries none of
+    // its own: a controller should not be shipping trunk passwords over the
+    // control rail when the gateway already holds them. They belong to this
+    // leg alone, never to the call.
+    leg.credentials = super::b_leg::decide_leg_credentials(
+        &sip_call_id,
+        &route.auth,
+        &routing_uri,
+        destination,
+        state,
+    );
+    leg.gateway_group = route.auth.gateway_group.clone();
     leg.dialog.local_from_uri = invite.headers.from().cloned();
     leg.dialog.remote_to_uri = invite.headers.to().cloned();
     if !invite.body.is_empty() {
@@ -583,12 +599,6 @@ pub fn prepare_originate_routed(
         // What a refresh, a bridge re-INVITE and the 2xx read the call's session
         // timer policy from.
         call.session_timer_override = params.session_timer.clone();
-        // An originate aimed at a configured gateway answers that gateway's
-        // challenges with its credentials. The `originate` verb carries none of
-        // its own — a controller should not be shipping trunk passwords over
-        // the control rail when the gateway already holds them.
-        call.outbound_credentials =
-            super::b_leg::originate_gateway_credentials(&routing_uri, destination);
     }
     state
         .call_event_receivers
@@ -1308,7 +1318,7 @@ pub fn handle_originated_call_response(
     );
     control_notify_terminated_with_cause(
         &sip_call_id,
-        "rejected",
+        crate::b2bua::actor::DialBranchCause::of_final_status(status_code).as_str(),
         Some(status_code),
         Some(&reason_phrase),
     );

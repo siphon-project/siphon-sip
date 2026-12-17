@@ -67,7 +67,8 @@ pub(super) fn failure_from_outcome(
 }
 
 /// An originated leg the far end failed with the final `message` (its
-/// `status_code` and `reason_phrase`): ended as rejected, a `503` carrying
+/// `status_code` and `reason_phrase`): ended as rejected (unauthorized on an
+/// unanswered 401 / 407), a `503` carrying
 /// `Retry-After` noted as such.
 pub fn originate_group_leg_rejected(
     state: &DispatcherState,
@@ -79,7 +80,11 @@ pub fn originate_group_leg_rejected(
     originate_group_leg_failed(
         state,
         internal_call_id,
-        DialBranchOutcome::new(status_code, reason_phrase, DialBranchCause::Rejected),
+        DialBranchOutcome::new(
+            status_code,
+            reason_phrase,
+            DialBranchCause::of_final_status(status_code),
+        ),
         crate::b2bua::actor::is_retry_elsewhere(status_code, message),
     );
 }

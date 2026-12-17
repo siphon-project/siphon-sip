@@ -87,6 +87,7 @@ async fn ringing_and_anchored(engine: &NativeTestEngine) -> Sequence {
             None,
             &[],
             false,
+            &crate::b2bua::leg_auth::LegAuth::default(),
             &sequence.dispatcher.state,
         )
     };

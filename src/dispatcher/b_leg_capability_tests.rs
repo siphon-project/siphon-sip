@@ -149,6 +149,7 @@ fn b_leg_invite_bytes(caller: &str, policy: Option<ResolvedPolicy>) -> Vec<u8> {
         None,
         &[],
         false,
+        &crate::b2bua::leg_auth::LegAuth::default(),
         &dispatcher.state,
     );
     assert!(dialled, "the B-leg INVITE was not sent");

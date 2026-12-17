@@ -1185,6 +1185,7 @@ pub fn apply_routing_action(
                 session_modification,
                 &[],
                 false,
+                &crate::b2bua::leg_auth::LegAuth::default(),
                 state,
             );
             if sent {
@@ -1248,7 +1249,8 @@ pub fn apply_routing_action(
                     None,
                     None,
                     &[],
-                    true, // the branch's route set is its binding's Path
+                    true,
+                    &crate::b2bua::leg_auth::LegAuth::default(), // the branch's route set is its binding's Path
                     state,
                 ) {
                     branches_sent += 1;

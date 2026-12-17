@@ -113,6 +113,7 @@ fn dial(sequence: &Sequence, address: &str) -> SipMessage {
             None,
             &[],
             false,
+            &crate::b2bua::leg_auth::LegAuth::default(),
             &sequence.dispatcher.state,
         )
     };

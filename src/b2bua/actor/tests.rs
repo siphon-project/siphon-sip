@@ -2412,24 +2412,17 @@ fn try_mark_auth_challenged_dedupes_per_leg() {
     assert!(!store.try_mark_auth_challenged(&call_id, 99));
 }
 
-/// The per-call credentialed-retry counter backs the dispatcher's auth
-/// retry cap: it starts at 0, increments once per committed retry, and is
-/// readable without mutation. Unknown calls read 0 and increment to 0.
+/// Credentials, a gateway group and the credentialed-retry count belong to
+/// each leg, and a leg starts with none of them: what answers a challenge is
+/// decided when the dispatcher builds the leg, never inherited from the call.
 #[test]
-fn auth_retry_count_increments_and_caps() {
+fn a_new_leg_carries_no_credentials_and_no_auth_retries() {
     let store = CallActorStore::new();
     let call_id = store.create_call(make_a_leg());
-
-    assert_eq!(store.auth_retry_count(&call_id), 0);
-    assert_eq!(store.incr_auth_retry_count(&call_id), 1);
-    assert_eq!(store.incr_auth_retry_count(&call_id), 2);
-    // Reading does not mutate.
-    assert_eq!(store.auth_retry_count(&call_id), 2);
-    assert_eq!(store.incr_auth_retry_count(&call_id), 3);
-
-    // Unknown call: read 0, increment is a no-op returning 0.
-    assert_eq!(store.auth_retry_count("nope"), 0);
-    assert_eq!(store.incr_auth_retry_count("nope"), 0);
+    let call = store.get_call(&call_id).expect("call");
+    assert!(call.a_leg.credentials.is_none());
+    assert!(call.a_leg.gateway_group.is_none());
+    assert_eq!(call.a_leg.auth_retries, 0);
 }
 
 #[test]

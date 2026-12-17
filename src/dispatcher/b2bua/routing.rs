@@ -10,8 +10,8 @@ use crate::dispatcher::*;
 /// pools). `None` when the group is unknown or entirely down — the caller skips
 /// that carrier. The transport is baked into the URI so a TLS/TCP carrier pool
 /// routes over the right protocol even if the configured URI omitted it.
-pub fn b2bua_resolve_gateway_member(group: &str) -> Option<String> {
-    let manager = crate::script::api::gateway_manager()?;
+pub fn b2bua_resolve_gateway_member(group: &str, state: &DispatcherState) -> Option<String> {
+    let manager = state.gateway.as_ref()?;
     let destination = manager.select(group, None, None)?;
     let uri = destination.uri.clone();
     if destination.transport == crate::transport::Transport::Udp
@@ -38,7 +38,7 @@ pub fn b2bua_status_reroutes(call_id: &str, status: u16, state: &DispatcherState
             return route.reroute_causes.contains(&status);
         }
         if let Some(group) = route.gateway_group.as_deref() {
-            if let Some(manager) = crate::script::api::gateway_manager() {
+            if let Some(manager) = state.gateway.as_ref() {
                 let group_causes = manager.group_reroute_causes(group);
                 if !group_causes.is_empty() {
                     return group_causes.contains(&status);
@@ -431,7 +431,7 @@ pub fn b2bua_advance_route_with_numbers(
         let group_member = route
             .gateway_group
             .as_deref()
-            .and_then(b2bua_resolve_gateway_member);
+            .and_then(|group| b2bua_resolve_gateway_member(group, state));
         if route.gateway_group.is_some() && group_member.is_none() {
             warn!(
                 call_id = %call_id,
@@ -440,6 +440,12 @@ pub fn b2bua_advance_route_with_numbers(
                 "LCR: gateway group unknown or all members down — falling back to next_hop / skipping carrier",
             );
         }
+        // A leg sent to a group member answers challenges with that group's
+        // credentials alone; a leg on an explicit next_hop names no group.
+        let leg_auth = match (route.gateway_group.as_deref(), group_member.is_some()) {
+            (Some(group), true) => crate::b2bua::leg_auth::LegAuth::through_group(group),
+            _ => crate::b2bua::leg_auth::LegAuth::default(),
+        };
         let next_hop = group_member.or_else(|| route.next_hop.clone());
         if next_hop.is_none() && route.ruri.is_none() {
             debug!(
@@ -533,6 +539,7 @@ pub fn b2bua_advance_route_with_numbers(
             route.session_modification,
             &extra_headers,
             !route.route.is_empty() && !route.named_route,
+            &leg_auth,
             state,
         );
         if !sent {
