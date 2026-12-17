@@ -9,7 +9,7 @@
 #[cfg(test)]
 mod credential_cache_tests;
 #[cfg(test)]
-mod identity_tests;
+mod database_row_tests;
 mod ims;
 mod integrity;
 mod local_aka;
@@ -921,10 +921,33 @@ pub(crate) enum CredentialCheck {
     /// an unparseable or over-long header, a username the backend answered for
     /// and denied, or a forged/stale/replayed nonce (RFC 7616 §3.3).
     Rejected,
+    /// The digest verified against a database credential that is past its
+    /// `auth.database.expires_column`. Refused with a 401 like `Rejected`, but
+    /// the device knew the password: it is a lapsed account, not a guess, so it
+    /// never feeds the auto-ban. A wrong password on an expired credential is
+    /// `Rejected`, so guessing at one scores as any other guess.
+    Expired,
     /// The credential source could not answer — a transport error or timeout
     /// reaching the HTTP backend, or no usable backend configured. Says nothing
     /// about the peer, so it must never feed the auto-ban.
     Unavailable,
+}
+
+/// Score a challenge's outcome towards the failed-auth ban; whether the source
+/// is now banned. See the challenge arm of `digest_apply` for why each
+/// outcome weighs what it does.
+fn score_challenge(
+    ban: &crate::security::AutoBanStore,
+    check: CredentialCheck,
+    source_validated: bool,
+    source: std::net::IpAddr,
+) -> bool {
+    match check {
+        CredentialCheck::Rejected if source_validated => ban.record_strong_failure(source),
+        CredentialCheck::Rejected => ban.record_failure(source),
+        CredentialCheck::Absent => ban.record_missing_credentials(source),
+        CredentialCheck::Expired | CredentialCheck::Unavailable | CredentialCheck::Valid => false,
+    }
 }
 
 impl CredentialCheck {
@@ -1173,19 +1196,16 @@ impl PyAuth {
                 //  * `Unavailable` — our own credential source could not
                 //    answer. Nothing about the peer, so it counts nothing; an
                 //    auth-backend outage must not read as an attack.
+                //  * `Expired` — the right password on a credential past its
+                //    `expires_column`: a lapsed account, not a guess, so it
+                //    counts nothing.
                 //  * `Valid` never reaches here.
                 // trusted_cidrs are exempt inside the store.
                 let source_validated = target.transport_name() != "udp";
                 if let Some(ban) = crate::security::auto_ban() {
                     if let Ok(source) = target.source_ip_str().parse::<std::net::IpAddr>() {
-                        let newly_banned = match outcome.check {
-                            CredentialCheck::Rejected if source_validated => {
-                                ban.record_strong_failure(source)
-                            }
-                            CredentialCheck::Rejected => ban.record_failure(source),
-                            CredentialCheck::Absent => ban.record_missing_credentials(source),
-                            CredentialCheck::Unavailable | CredentialCheck::Valid => false,
-                        };
+                        let newly_banned =
+                            score_challenge(ban, outcome.check, source_validated, source);
                         if newly_banned {
                             tracing::warn!(
                                 source = %source,
@@ -1206,7 +1226,9 @@ impl PyAuth {
                         // backend failed and why, and the only one that also
                         // covers the script-driven `verify_digest` path that
                         // never reaches this challenge arm.
-                        CredentialCheck::Unavailable | CredentialCheck::Valid => {}
+                        CredentialCheck::Expired
+                        | CredentialCheck::Unavailable
+                        | CredentialCheck::Valid => {}
                     }
                 }
 
@@ -1660,7 +1682,18 @@ impl PyAuth {
         method: &str,
     ) -> Verdict {
         let fields = &prelude.fields;
-        let StoredCredential { secret, identity } = credential;
+        let expired = credential.has_expired(std::time::SystemTime::now());
+        if expired {
+            // Past `auth.database.expires_column`: refused whatever the
+            // digest, and not kept, so the next attempt reads the row again
+            // (an extended credential then verifies at once).
+            if let Some(cache) = self.credential_cache.as_ref() {
+                cache.remove(&prelude.cache_key);
+            }
+        }
+        let StoredCredential {
+            secret, identity, ..
+        } = credential;
         let ha1 = if prelude.database.stores_ha1() {
             // Already H(A1). Algorithm-specific by construction (RFC 7616
             // §3.4.3), so it verifies only for clients answering with the
@@ -1674,7 +1707,17 @@ impl PyAuth {
         };
 
         let valid = fields.verify(&ha1, method);
-        debug!(username = %fields.username, valid, "database auth digest verification");
+        debug!(username = %fields.username, valid, expired, "database auth digest verification");
+        if expired {
+            // The right password tells a lapsed account apart from a guess;
+            // a wrong one stays `Rejected` and scores towards the ban.
+            let check = if valid {
+                CredentialCheck::Expired
+            } else {
+                CredentialCheck::Rejected
+            };
+            return check.into();
+        }
         Verdict {
             check: CredentialCheck::from_verified(valid),
             identity: identity.filter(|_| valid),
@@ -4095,6 +4138,7 @@ mod tests {
             cache_ttl_secs: 300,
             timeout_ms: 2000,
             identity_column: None,
+            expires_column: None,
         }
     }
 

@@ -18,7 +18,7 @@
 //! controller that writes credentials can flush them as it writes.
 
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use dashmap::DashMap;
 
@@ -60,6 +60,9 @@ pub(crate) struct StoredCredential {
     /// what `request.auth_user` becomes once the digest verifies. `None` keeps
     /// the digest username.
     pub(crate) identity: Option<String>,
+    /// When the credential stops verifying (`auth.database.expires_column`).
+    /// `None` never expires.
+    pub(crate) expires_at: Option<SystemTime>,
 }
 
 impl StoredCredential {
@@ -68,7 +71,14 @@ impl StoredCredential {
         Self {
             secret: secret.into(),
             identity: None,
+            expires_at: None,
         }
+    }
+
+    /// Whether the credential has expired at `now`: at its expiry it no longer
+    /// verifies. Takes the clock so the boundary is testable.
+    pub(crate) fn has_expired(&self, now: SystemTime) -> bool {
+        self.expires_at.is_some_and(|expires_at| now >= expires_at)
     }
 }
 
@@ -113,8 +123,10 @@ impl CredentialCache {
             .map(|credential| credential.secret)
     }
 
-    /// The cached credential for `key`, if it is still within `ttl_secs`.
-    /// An expired entry misses and is left for the next lookup to overwrite.
+    /// The cached credential for `key`, if it is still within `ttl_secs` and
+    /// the credential itself has not expired, so an entry lives for the shorter
+    /// of the two. An expired entry misses and is left for the next lookup to
+    /// overwrite.
     pub(crate) fn get_credential(
         &self,
         key: &CredentialKey,
@@ -124,8 +136,9 @@ impl CredentialCache {
             return None;
         }
         let entry = self.entries.get(key)?;
-        is_fresh(entry.fetched_at.elapsed(), Duration::from_secs(ttl_secs))
-            .then(|| entry.credential.clone())
+        (is_fresh(entry.fetched_at.elapsed(), Duration::from_secs(ttl_secs))
+            && !entry.credential.has_expired(SystemTime::now()))
+        .then(|| entry.credential.clone())
     }
 
     /// Record a bare secret the backend answered, replacing any older entry.
@@ -227,10 +240,52 @@ mod tests {
         let stored = StoredCredential {
             secret: "desk-secret".to_string(),
             identity: Some("1001".to_string()),
+            expires_at: None,
         };
         cache.store_credential(&desk, &stored);
         assert_eq!(cache.get_credential(&desk, 300), Some(stored));
         assert_eq!(cache.get(&desk, 300).as_deref(), Some("desk-secret"));
+    }
+
+    #[test]
+    fn a_credential_expires_at_its_expiry() {
+        let expires_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let credential = StoredCredential {
+            expires_at: Some(expires_at),
+            ..StoredCredential::secret("desk-secret")
+        };
+        assert!(!credential.has_expired(expires_at - Duration::from_secs(1)));
+        assert!(
+            credential.has_expired(expires_at),
+            "at the expiry it is gone"
+        );
+        assert!(credential.has_expired(expires_at + Duration::from_secs(1)));
+        assert!(!StoredCredential::secret("x").has_expired(SystemTime::now()));
+    }
+
+    /// A cached credential lives for the shorter of the TTL and its own
+    /// expiry: one that expired while cached misses, one still valid hits.
+    #[test]
+    fn a_cached_credential_misses_once_it_has_expired() {
+        let cache = CredentialCache::new();
+        let expired = key("example.com", "alice-desk", None);
+        let valid = key("example.com", "alice-app", None);
+        cache.store_credential(
+            &expired,
+            &StoredCredential {
+                expires_at: Some(SystemTime::now() - Duration::from_secs(1)),
+                ..StoredCredential::secret("desk-secret")
+            },
+        );
+        cache.store_credential(
+            &valid,
+            &StoredCredential {
+                expires_at: Some(SystemTime::now() + Duration::from_secs(3600)),
+                ..StoredCredential::secret("app-secret")
+            },
+        );
+        assert_eq!(cache.get_credential(&expired, 300), None);
+        assert_eq!(cache.get(&valid, 300).as_deref(), Some("app-secret"));
     }
 
     /// The bug this key exists for: the same username in two realms is two

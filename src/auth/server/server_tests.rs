@@ -58,6 +58,19 @@ fn the_identity_column_is_never_the_credential() {
 }
 
 #[test]
+fn the_expires_column_is_never_the_credential() {
+    assert_eq!(
+        credential_column(
+            &["valid_until", "password", "extension"],
+            false,
+            "ha1_md5",
+            &["extension", "valid_until"]
+        ),
+        Ok("password")
+    );
+}
+
+#[test]
 fn a_row_with_only_the_identity_has_no_credential() {
     assert_eq!(
         credential_column(&["extension"], false, "ha1_md5", &["extension"]),
@@ -109,7 +122,7 @@ pub(crate) mod against_postgres {
             client
                 .batch_execute(&format!(
                     "CREATE TABLE {table} (username text PRIMARY KEY, password text NOT NULL, \
-                     extension text, ha1 bytea)"
+                     extension text, ha1 bytea, valid_until timestamptz)"
                 ))
                 .await
                 .expect("create the credentials table");
@@ -133,6 +146,7 @@ pub(crate) mod against_postgres {
             url: &str,
             columns: &str,
             identity_column: Option<&str>,
+            expires_column: Option<&str>,
         ) -> DatabaseCredentials {
             DatabaseCredentials::new(DatabaseAuthConfig {
                 url: url.to_string(),
@@ -141,7 +155,22 @@ pub(crate) mod against_postgres {
                 cache_ttl_secs: 0,
                 timeout_ms: 5000,
                 identity_column: identity_column.map(str::to_string),
+                expires_column: expires_column.map(str::to_string),
             })
+        }
+
+        /// Set `username`'s `valid_until` to a SQL timestamptz expression.
+        pub(crate) async fn expire(&self, username: &str, valid_until: &str) {
+            self.client
+                .execute(
+                    &format!(
+                        "UPDATE {} SET valid_until = {valid_until} WHERE username = $1",
+                        self.table
+                    ),
+                    &[&username],
+                )
+                .await
+                .expect("set the expiry");
         }
 
         pub(crate) async fn drop_table(self) {
@@ -164,7 +193,7 @@ pub(crate) mod against_postgres {
             ],
         )
         .await;
-        let source = table.source(&url, "password, extension", Some("extension"));
+        let source = table.source(&url, "password, extension", Some("extension"), None);
 
         assert_eq!(
             source
@@ -173,6 +202,7 @@ pub(crate) mod against_postgres {
             CredentialLookup::Found(StoredCredential {
                 secret: "desk-secret".to_string(),
                 identity: Some("1001".to_string()),
+                expires_at: None,
             })
         );
         assert_eq!(
@@ -202,7 +232,7 @@ pub(crate) mod against_postgres {
             &[("alice-desk", "desk-secret", Some("1001"))],
         )
         .await;
-        let source = table.source(&url, "password, extension", None);
+        let source = table.source(&url, "password, extension", None, None);
 
         assert_eq!(
             source
@@ -226,16 +256,83 @@ pub(crate) mod against_postgres {
         )
         .await;
 
-        let missing = table.source(&url, "password", Some("extension"));
+        let missing = table.source(&url, "password", Some("extension"), None);
         assert_eq!(
             missing
                 .lookup_async("alice-desk", "example.com", "ha1_md5")
                 .await,
             CredentialLookup::Unavailable
         );
-        let not_text = table.source(&url, "password, ha1", Some("ha1"));
+        let not_text = table.source(&url, "password, ha1", Some("ha1"), None);
         assert_eq!(
             not_text
+                .lookup_async("alice-desk", "example.com", "ha1_md5")
+                .await,
+            CredentialLookup::Unavailable
+        );
+        table.drop_table().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_row_names_when_the_credential_expires() {
+        let Some(url) = test_url() else { return };
+        let table = Credentials::create(
+            &url,
+            "expiry",
+            &[
+                ("alice-desk", "desk-secret", None),
+                ("alice-app", "app-secret", None),
+            ],
+        )
+        .await;
+        table
+            .expire("alice-desk", "'2030-01-01T00:00:00Z'::timestamptz")
+            .await;
+        let source = table.source(&url, "valid_until, password", None, Some("valid_until"));
+
+        assert_eq!(
+            source
+                .lookup_async("alice-desk", "example.com", "ha1_md5")
+                .await,
+            CredentialLookup::Found(StoredCredential {
+                expires_at: Some(
+                    std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_893_456_000)
+                ),
+                ..StoredCredential::secret("desk-secret")
+            })
+        );
+        assert_eq!(
+            source
+                .lookup_async("alice-app", "example.com", "ha1_md5")
+                .await,
+            CredentialLookup::Found(StoredCredential::secret("app-secret")),
+            "a NULL expiry never expires"
+        );
+        table.drop_table().await;
+    }
+
+    /// An expires column the query does not select, or one that is not a
+    /// timestamp, is a schema mistake: the source cannot answer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_missing_or_non_timestamp_expires_column_is_unavailable() {
+        let Some(url) = test_url() else { return };
+        let table = Credentials::create(
+            &url,
+            "bad_expiry",
+            &[("alice-desk", "desk-secret", Some("1001"))],
+        )
+        .await;
+
+        let missing = table.source(&url, "password", None, Some("valid_until"));
+        assert_eq!(
+            missing
+                .lookup_async("alice-desk", "example.com", "ha1_md5")
+                .await,
+            CredentialLookup::Unavailable
+        );
+        let not_a_timestamp = table.source(&url, "password, extension", None, Some("extension"));
+        assert_eq!(
+            not_a_timestamp
                 .lookup_async("alice-desk", "example.com", "ha1_md5")
                 .await,
             CredentialLookup::Unavailable

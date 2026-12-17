@@ -874,7 +874,8 @@ auth:
   #                        # realm when the statement references it, so a crafted
   #                        # username is a parameter and never SQL. Selects one
   #                        # text column, the credential (or one per hash, see
-  #                        # ha1), plus identity_column when set. A query that
+  #                        # ha1), plus identity_column and expires_column when
+  #                        # set. A query that
   #                        # does not bind $1 is refused at config load.
   #   ha1: false           # true = the columns are pre-hashed HA1 hex strings.
   #                        # An HA1 is bound to the hash it was computed with
@@ -914,6 +915,18 @@ auth:
   #                        # credential. A column the query does not select, or
   #                        # one that is not text, makes the lookup fail as an
   #                        # unreachable database does (never scored as abuse).
+  #   expires_column: valid_until
+  #                        # optional. A timestamptz column of the query's result:
+  #                        # when the credential stops verifying. At or after it
+  #                        # the digest is refused (401), cached or not. The
+  #                        # right password on an expired credential does not
+  #                        # count towards failed_auth_ban; a wrong one does.
+  #                        # A cached credential is kept for the shorter of
+  #                        # cache_ttl_secs and the time it has left, and an
+  #                        # expired one is not kept, so extending
+  #                        # the row lets it verify again at once. NULL never
+  #                        # expires. A column the query does not select, or one
+  #                        # that is not a timestamp, fails the lookup as above.
   #
   # The connection is lazy and reconnects on its own, so a database that is
   # slow to come up does not hold up start-up and a restart does not wedge

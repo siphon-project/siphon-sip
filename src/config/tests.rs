@@ -3309,6 +3309,7 @@ fn accepts_database_auth_with_a_source() {
         database.identity_column, None,
         "the identity column is opt-in"
     );
+    assert_eq!(database.expires_column, None, "credential expiry is opt-in");
 }
 
 /// `identity_column` names the column a verified credential maps onto; an
@@ -3336,6 +3337,37 @@ fn database_auth_identity_column_loads_and_an_empty_one_is_refused() {
     ))
     .expect_err("an empty identity column is refused");
     assert!(error.to_string().contains("identity_column"), "{error}");
+}
+
+/// `expires_column` names the expiry; empty, or the identity column too, can
+/// only be a mistake.
+#[test]
+fn database_auth_expires_column_loads_and_a_wrong_one_is_refused() {
+    let config = Config::from_str(&backend_yaml(
+        "auth:\n  backend: database\n  database:\n    url: \"postgresql://db/siphon\"\n    \
+             query: \"SELECT password, valid_until FROM credentials WHERE username = $1\"\n    \
+             expires_column: valid_until\n",
+    ))
+    .expect("an expires column loads");
+    assert_eq!(
+        config
+            .auth
+            .database
+            .as_ref()
+            .and_then(|database| database.expires_column.as_deref()),
+        Some("valid_until")
+    );
+
+    for block in [
+        "    expires_column: \"\"\n",
+        "    identity_column: extension\n    expires_column: extension\n",
+    ] {
+        let error = Config::from_str(&backend_yaml(&format!(
+            "auth:\n  backend: database\n  database:\n    url: \"postgresql://db/siphon\"\n{block}"
+        )))
+        .expect_err("refused");
+        assert!(error.to_string().contains("expires_column"), "{error}");
+    }
 }
 
 #[test]
