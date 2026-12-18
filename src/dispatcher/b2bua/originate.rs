@@ -393,11 +393,12 @@ pub fn prepare_originate_routed(
         transport,
         server_name: tls_server_name,
         verify_server,
-    } = resolve_leg_destination(
+    } = resolve_leg_destination_through(
         request_uri,
         params.next_hop.as_deref(),
         route.flow.as_ref(),
         &route.route,
+        route.auth.gateway_group.as_deref(),
         &state.dns_resolver,
     )
     .map_err(|error| OriginateError::Unroutable(error.to_string()))?;
@@ -409,6 +410,7 @@ pub fn prepare_originate_routed(
             &routing_uri,
             destination,
             transport,
+            route.auth.gateway_group.as_deref(),
             state,
         )?;
         super::gateway_listener::dialog_socket(&pin, destination, transport, state)
@@ -446,6 +448,7 @@ pub fn prepare_originate_routed(
     let (session_modification, timer_off) = super::originated_session_modification(
         state,
         route.session_modification,
+        route.auth.gateway_group.as_deref(),
         (&routing_uri, destination),
         params.session_timer.as_ref(),
     );

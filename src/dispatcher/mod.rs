@@ -276,6 +276,8 @@ mod gateway_group_dial_tests;
 #[cfg(test)]
 mod gateway_proxy_listener_tests;
 #[cfg(test)]
+mod gateway_shared_host_tests;
+#[cfg(test)]
 mod handover_no_controller_tests;
 #[cfg(test)]
 mod held_bye_tests;
