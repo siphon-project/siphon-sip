@@ -2085,6 +2085,179 @@ mod tests {
         assert_eq!(detail["contacts"][0]["auth_username"], "alice-desk");
     }
 
+    async fn delete(app: Router, path: &str) -> (StatusCode, serde_json::Value) {
+        let response = app
+            .oneshot(Request::delete(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&body).unwrap_or_default())
+    }
+
+    fn deregistered_aors(
+        events: &mut tokio::sync::broadcast::Receiver<crate::registrar::RegistrationEvent>,
+    ) -> Vec<String> {
+        let mut aors = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let crate::registrar::RegistrationEvent::Deregistered { aor, .. } = event {
+                aors.push(aor);
+            }
+        }
+        aors
+    }
+
+    /// Revoking one credential takes its binding off, under whatever AoR it
+    /// registered, announces the change, and leaves the AoR's other devices.
+    #[tokio::test]
+    async fn delete_by_credential_removes_only_that_credentials_bindings() {
+        crate::metrics::init().unwrap();
+        let state = test_state();
+        let registrar = Arc::clone(&state.registrar);
+        save_with_credential(
+            &registrar,
+            "sip:alice@example.com",
+            "sip:alice@192.0.2.10:5060",
+            Some("alice-desk"),
+        );
+        save_with_credential(
+            &registrar,
+            "sip:alice@example.com",
+            "sip:alice@192.0.2.11:5060",
+            Some("alice-app"),
+        );
+        let mut events = registrar.subscribe_events();
+        let app = router(state, None, false);
+
+        let (status, body) = delete(
+            app.clone(),
+            "/admin/registrations?auth_username=alice-desk&realm=example.com",
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "removed");
+        assert_eq!(body["auth_username"], "alice-desk");
+        assert_eq!(
+            body["removed"],
+            serde_json::json!([{"aor": "sip:alice@example.com", "uri": "sip:alice@192.0.2.10:5060"}])
+        );
+        let left: Vec<String> = registrar
+            .lookup("sip:alice@example.com")
+            .iter()
+            .filter_map(|contact| contact.auth_username().map(str::to_string))
+            .collect();
+        assert_eq!(left, vec!["alice-app".to_string()]);
+        assert_eq!(
+            deregistered_aors(&mut events),
+            vec!["sip:alice@example.com".to_string()]
+        );
+
+        // Nothing left registered with it: a 404 naming it, and no event.
+        let (status, body) = delete(app, "/admin/registrations?auth_username=alice-desk").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["auth_username"], "alice-desk");
+        assert!(deregistered_aors(&mut events).is_empty());
+    }
+
+    /// A malformed removal is refused before anything is touched, and the
+    /// answer names the parameter at fault.
+    #[tokio::test]
+    async fn delete_by_credential_refuses_a_bad_query_naming_the_parameter() {
+        crate::metrics::init().unwrap();
+        let state = test_state();
+        let registrar = Arc::clone(&state.registrar);
+        save_with_credential(
+            &registrar,
+            "sip:alice@example.com",
+            "sip:alice@192.0.2.10:5060",
+            Some("alice-desk"),
+        );
+        let app = router(state, None, false);
+
+        for (path, parameter) in [
+            ("/admin/registrations", "auth_username"),
+            ("/admin/registrations?realm=example.com", "auth_username"),
+            ("/admin/registrations?auth_username=", "auth_username"),
+            (
+                "/admin/registrations?auth_username=alice-desk&realm=",
+                "realm",
+            ),
+            (
+                "/admin/registrations?auth_username=alice-desk&user=alice",
+                "user",
+            ),
+            (
+                "/admin/registrations/sip:alice@example.com?contacts=x",
+                "contacts",
+            ),
+        ] {
+            let (status, body) = delete(app.clone(), path).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+            assert_eq!(body["parameter"], parameter, "{path}");
+        }
+        assert_eq!(registrar.lookup("sip:alice@example.com").len(), 1);
+    }
+
+    /// `?contact=` removes the one binding at that Contact and announces it;
+    /// an unknown Contact is a 404 that changes nothing.
+    #[tokio::test]
+    async fn delete_one_contact_of_an_aor() {
+        crate::metrics::init().unwrap();
+        let state = test_state();
+        let registrar = Arc::clone(&state.registrar);
+        save_with_credential(
+            &registrar,
+            "sip:alice@example.com",
+            "sip:alice@192.0.2.10:5060",
+            Some("alice-desk"),
+        );
+        save_with_credential(
+            &registrar,
+            "sip:alice@example.com",
+            "sip:alice@192.0.2.11:5060",
+            Some("alice-app"),
+        );
+        let mut events = registrar.subscribe_events();
+        let app = router(state, None, false);
+
+        let (status, _) = delete(
+            app.clone(),
+            "/admin/registrations/sip:alice@example.com?contact=sip:alice@192.0.2.12:5060",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(registrar.lookup("sip:alice@example.com").len(), 2);
+
+        let (status, body) = delete(
+            app,
+            "/admin/registrations/sip:alice@example.com?contact=%3Csip:alice@192.0.2.10:5060%3E",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let left: Vec<String> = registrar
+            .lookup("sip:alice@example.com")
+            .iter()
+            .map(|contact| contact.uri.to_string())
+            .collect();
+        assert_eq!(left, vec!["sip:alice@192.0.2.11:5060".to_string()]);
+        assert_eq!(
+            deregistered_aors(&mut events),
+            vec!["sip:alice@example.com".to_string()]
+        );
+    }
+
+    /// The collection-wide removal is a mutating route: behind the bearer gate.
+    #[tokio::test]
+    async fn delete_by_credential_needs_the_bearer() {
+        crate::metrics::init().unwrap();
+        let app = router(authed_state("s3cret", false), None, false);
+        let (status, _) = delete(app, "/admin/registrations?auth_username=alice-desk").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
     #[tokio::test]
     async fn registration_not_found() {
         crate::metrics::init().unwrap();

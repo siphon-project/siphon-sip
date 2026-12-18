@@ -520,22 +520,40 @@ impl Registrar {
             .trim_start_matches('<')
             .trim_end_matches('>');
         let parsed = parse_contact_target(contact_uri).map(|uri| uri.to_string());
-        let matches = |uri: &SipUri| {
-            let stored = uri.to_string();
+        let matches = |contact: &Contact| {
+            let stored = contact.uri.to_string();
             stored == raw || parsed.as_deref() == Some(stored.as_str())
         };
+        !self.remove_bindings_where(aor, matches).is_empty()
+    }
 
+    /// Remove the UE bindings of `aor` that `doomed` picks, carried out as
+    /// [`remove_contact`](Self::remove_contact) describes: indexes, backend,
+    /// `Deregistered`, and the AoR itself once no UE binding is left. Returns
+    /// the Contact URIs removed; none removed changes nothing and emits nothing.
+    ///
+    /// The pick runs under the AoR's shard lock against the bindings held at
+    /// that moment, so a binding a REGISTER replaced in the meantime is judged
+    /// as it is now, never as a lookup saw it before.
+    pub(super) fn remove_bindings_where(
+        &self,
+        aor: &str,
+        doomed: impl Fn(&Contact) -> bool,
+    ) -> Vec<String> {
+        let picks = |contact: &Contact| contact.kind == ContactKind::Ue && doomed(contact);
         let primary = self.resolve_alias(aor);
         let aor = primary.as_str();
         let Entry::Occupied(mut entry) = self.bindings.entry(aor.to_string()) else {
-            return false;
+            return Vec::new();
         };
-        if !entry
+        let removed_uris: Vec<String> = entry
             .get()
             .iter()
-            .any(|contact| contact.kind == ContactKind::Ue && matches(&contact.uri))
-        {
-            return false;
+            .filter(|contact| picks(contact))
+            .map(|contact| contact.uri.to_string())
+            .collect();
+        if removed_uris.is_empty() {
+            return removed_uris;
         }
 
         let indexed = self.contact_index.keys_of(entry.get());
@@ -543,7 +561,7 @@ impl Registrar {
         let mut stale_connections = Vec::new();
         let contacts = entry.get_mut();
         contacts.retain(|contact| {
-            let removed = contact.kind == ContactKind::Ue && matches(&contact.uri);
+            let removed = picks(contact);
             if removed {
                 retire(contact, &mut stale_tokens, &mut stale_connections);
             }
@@ -583,7 +601,7 @@ impl Registrar {
             sequence,
             None,
         );
-        true
+        removed_uris
     }
 
     /// Remove the live UE bindings of `aor` (implicit-set aliases resolved, as
