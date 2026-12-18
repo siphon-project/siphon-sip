@@ -125,6 +125,13 @@ impl PyB2buaControl {
     /// `next_hop` alone only says where the packet goes. Route is not accepted
     /// in `headers`.
     ///
+    /// `gateway_group="trunk-b"` sends the call through that configured gateway
+    /// group: a member of it (lowest priority tier first, as an LCR route) is
+    /// the next hop while `to` stays the Request-URI, and a 401/407 is answered
+    /// with that group's credentials alone. It does not combine with
+    /// `next_hop`. A group that is not configured, or whose members are all
+    /// down, raises `ValueError` naming it.
+    ///
     /// Raises `ValueError` when the target/identity URIs do not parse, no route
     /// exists, the media plan is not one the configured backend can serve, the
     /// body carries no offer, `session_timer` names an unknown key or refresher,
@@ -150,6 +157,7 @@ impl PyB2buaControl {
         session_timer=None,
         route=Vec::new(),
         session_modification=None,
+        gateway_group=None,
     ))]
     fn originate(
         &self,
@@ -171,8 +179,11 @@ impl PyB2buaControl {
         session_timer: Option<&Bound<'_, pyo3::types::PyAny>>,
         route: Vec<String>,
         session_modification: Option<&str>,
+        gateway_group: Option<&str>,
     ) -> PyResult<String> {
         use pyo3::exceptions::PyValueError;
+
+        super::gateway_group::check_shape("b2bua.originate", gateway_group, next_hop)?;
 
         let session_timer = session_timer.map(session_timer_from).transpose()?;
         let route = originate_route(
@@ -264,7 +275,7 @@ impl PyB2buaControl {
             media: media_plan,
             session_timer,
         };
-        crate::dispatcher::b2bua_originate_with_route(params, route)
+        crate::dispatcher::b2bua_originate_with_route(params, route, gateway_group)
             .map(|placed| placed.sip_call_id)
             .map_err(|error| PyValueError::new_err(error.to_string()))
     }
@@ -744,6 +755,11 @@ impl PyB2buaControl {
     ///         ``rewrite_identities(format=…)``: ``"e164"``, ``"plain"``,
     ///         ``"international"`` or ``"national"``. Pass one or the other,
     ///         never both.
+    ///     gateway_group: Send the new leg through this configured gateway
+    ///         group, as on ``call.dial()``: a member of it is the next hop and
+    ///         the leg answers its challenges as that group's account. Not with
+    ///         ``next_hop``. A group that is not configured raises
+    ///         ``not_found: …``, one with every member down ``unavailable: …``.
     ///
     /// Returns True once the INVITE is on the wire. It does **not** wait for the
     /// target: the replacement completes later, and `@b2bua.on_bye` fires for
@@ -761,7 +777,7 @@ impl PyB2buaControl {
     ///     if digit == "0":
     ///         b2bua.replace_peer(call_id, "sip:operator@pbx.example", timeout=45)
     /// ```
-    #[pyo3(signature = (call_id, target, next_hop=None, replace_a_leg=false, profile=None, timeout=30, number_policy=None, format=None))]
+    #[pyo3(signature = (call_id, target, next_hop=None, replace_a_leg=false, profile=None, timeout=30, number_policy=None, format=None, gateway_group=None))]
     #[allow(clippy::too_many_arguments)]
     fn replace_peer(
         &self,
@@ -773,6 +789,7 @@ impl PyB2buaControl {
         timeout: u32,
         number_policy: Option<&str>,
         format: Option<&str>,
+        gateway_group: Option<String>,
     ) -> PyResult<bool> {
         use pyo3::exceptions::PyValueError;
         // Validate here so a typo raises on the spot, the way
@@ -780,7 +797,12 @@ impl PyB2buaControl {
         // dialling the target unreshaped.
         let shape = crate::script::api::numbers::NumberShape::from_args(number_policy, format)?;
         crate::script::api::numbers::resolve_dial_shape(shape.as_ref())?;
-        crate::dispatcher::b2bua_replace_peer(
+        super::gateway_group::check_shape(
+            "b2bua.replace_peer",
+            gateway_group.as_deref(),
+            next_hop,
+        )?;
+        crate::dispatcher::b2bua_replace_peer_dialling(
             call_id,
             target,
             next_hop,
@@ -788,6 +810,10 @@ impl PyB2buaControl {
             profile,
             shape.as_ref(),
             timeout,
+            &crate::dispatcher::ReplacementDial {
+                gateway_group,
+                ..Default::default()
+            },
         )
         .map(|()| true)
         .map_err(|error| PyValueError::new_err(format!("{}: {error}", error.code())))

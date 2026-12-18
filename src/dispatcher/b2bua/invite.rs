@@ -1149,6 +1149,7 @@ pub fn apply_routing_action(
             send_socket,
             timeout,
             session_modification,
+            gateway_group,
         } => {
             debug!(
                 call_id = %call_id,
@@ -1164,30 +1165,38 @@ pub fn apply_routing_action(
                 "B2BUA: dial requested by script",
             );
             let send_socket = state.resolve_send_socket(send_socket.as_deref());
-            let sent = b2bua_send_b_leg_invite(
+            let routed = super::dial_gateway_group::script_dial_route(
                 call_id,
-                &target,
-                next_hop.as_deref(),
-                flow.as_ref(),
-                &route,
-                send_socket.as_ref(),
-                None,
-                dialled_invite,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                session_modification,
-                &[],
-                false,
-                &crate::b2bua::leg_auth::LegAuth::default(),
+                next_hop,
+                gateway_group.as_deref(),
                 state,
             );
+            let sent = routed.is_some_and(|(next_hop, leg_auth)| {
+                b2bua_send_b_leg_invite(
+                    call_id,
+                    &target,
+                    next_hop.as_deref(),
+                    flow.as_ref(),
+                    &route,
+                    send_socket.as_ref(),
+                    None,
+                    dialled_invite,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    session_modification,
+                    &[],
+                    false,
+                    &leg_auth,
+                    state,
+                )
+            });
             if sent {
                 set_b2bua_answer_deadline(call_id, timeout, state);
             } else {

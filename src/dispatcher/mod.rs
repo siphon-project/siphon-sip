@@ -272,6 +272,8 @@ mod gateway_call_listener_tests;
 #[cfg(test)]
 mod gateway_credentials_by_route_tests;
 #[cfg(test)]
+mod gateway_group_dial_tests;
+#[cfg(test)]
 mod gateway_proxy_listener_tests;
 #[cfg(test)]
 mod handover_no_controller_tests;

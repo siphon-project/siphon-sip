@@ -1773,6 +1773,7 @@ class MockB2bua:
         session_timer: Union[dict, str, None] = None,
         route: Optional[list] = None,
         session_modification: Optional[str] = None,
+        gateway_group: Optional[str] = None,
     ) -> str:
         """Place an outbound call siphon owns, with no inbound INVITE behind it.
 
@@ -1850,6 +1851,12 @@ class MockB2bua:
                 gateway; ``None`` leaves it to
                 ``gateway.groups[].session_modification``. Another word raises
                 ``ValueError``.
+            gateway_group: send the call through this configured gateway
+                group: a member of it (lowest priority tier first, as an LCR
+                route) is the next hop while ``to`` stays the Request-URI, and
+                a 401/407 is answered with that group's credentials alone. Not
+                with ``next_hop``. A group that is not configured, or whose
+                members are all down, raises ``ValueError`` naming it.
             route: a pre-loaded route set (RFC 3261 §8.1.2), e.g.
                 ``["<sip:orig@scscf.example.com;lr>"]``: the INVITE's Route
                 headers, in order, copied onto its CANCEL and the ACK of a
@@ -1922,9 +1929,13 @@ class MockB2bua:
                 f"got '{privacy}'"
             )
 
-        from siphon_sdk.call import _check_session_modification
+        from siphon_sdk.call import _check_gateway_group, _check_session_modification
 
         _check_session_modification(session_modification)
+        try:
+            _check_gateway_group("b2bua.originate", gateway_group, next_hop)
+        except RuntimeError as unavailable:
+            raise ValueError(str(unavailable)) from None
         timer = None
         if isinstance(session_timer, str):
             if session_timer != "off":
@@ -1958,6 +1969,7 @@ class MockB2bua:
             "call_id": call_id,
             "session_timer": timer,
             "session_modification": session_modification,
+            "gateway_group": gateway_group,
             "to": to,
             "from_uri": from_uri,
             "from_display": from_display,
@@ -2093,6 +2105,7 @@ class MockB2bua:
         timeout: int = 30,
         number_policy: Optional[str] = None,
         format: Optional[str] = None,
+        gateway_group: Optional[str] = None,
     ) -> bool:
         """Replace one leg of an answered call with a freshly dialed target.
 
@@ -2133,6 +2146,12 @@ class MockB2bua:
                 ``rewrite_identities(format=...)``: ``"e164"``, ``"plain"``,
                 ``"international"`` or ``"national"``. Pass this or
                 ``number_policy``, never both.
+            gateway_group: send the new leg through this configured gateway
+                group, as on :meth:`siphon_sdk.call.Call.dial`: a member of it
+                is the next hop and the leg answers its challenges as that
+                group's account. Not with ``next_hop``. A group that is not
+                configured raises ``ValueError("not_found: …")``, one with every
+                member down ``ValueError("unavailable: …")``.
 
         Returns:
             bool: True once the INVITE is on the wire. It does not wait for the
@@ -2161,6 +2180,17 @@ class MockB2bua:
         """
         if not target or not str(target).strip():
             raise ValueError("bad_request: cannot route to replacement target: ")
+        from siphon_sdk.call import _check_gateway_group_shape
+
+        _check_gateway_group_shape("b2bua.replace_peer", gateway_group, next_hop)
+        if gateway_group is not None:
+            members = get_gateway()._groups.get(gateway_group)
+            if members is None:
+                raise ValueError(f"not_found: no gateway group named '{gateway_group}'")
+            if not any(member.healthy for member in members):
+                raise ValueError(
+                    f"unavailable: gateway group '{gateway_group}' has no member available"
+                )
         get_numbers()._resolve_dial(number_policy, format)
         self.replacements.append(
             {
@@ -2172,6 +2202,7 @@ class MockB2bua:
                 "timeout": timeout,
                 "number_policy": number_policy,
                 "format": format,
+                "gateway_group": gateway_group,
             }
         )
         return True

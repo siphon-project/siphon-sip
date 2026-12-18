@@ -362,6 +362,14 @@ export interface TransferIdentity {
    * gateway group the leg routes to decides.
    */
   sessionModification?: SessionModification;
+  /**
+   * The configured gateway group the new leg is sent through, as a dial
+   * target's `gatewayGroup`: a member of it is the next hop and the leg
+   * answers its challenges as that group's account. Not beside `nextHop` nor
+   * with an `{ aor }` target (`bad_request`); a group the server does not know
+   * is `not_found`, one with every member down `unavailable`.
+   */
+  gatewayGroup?: string;
 }
 
 function insertTransferIdentity(
@@ -379,6 +387,7 @@ function insertTransferIdentity(
   if (identity?.headers !== undefined) args.headers = identity.headers;
   if (identity?.contactHost !== undefined) args.contact_host = identity.contactHost;
   if (identity?.contactUser !== undefined) args.contact_user = identity.contactUser;
+  if (identity?.gatewayGroup !== undefined) args.gateway_group = identity.gatewayGroup;
   const sessionModification = sessionModificationToWire(identity?.sessionModification);
   if (sessionModification !== undefined) args.session_modification = sessionModification;
 }
@@ -716,6 +725,15 @@ export interface OriginateOptions {
    * the server refuses anything else with `bad_request`.
    */
   contactUser?: string;
+  /**
+   * The configured gateway group the call is sent through: a member of it is
+   * the next hop while `to` stays the Request-URI, and a 401/407 is answered
+   * with that group's credentials alone. For {@link SipClient.originate} only,
+   * never beside `nextHop`; the server refuses either with `bad_request`, a
+   * group it does not know with `not_found` and one with every member down
+   * with `unavailable`.
+   */
+  gatewayGroup?: string;
 }
 
 /**
@@ -832,6 +850,7 @@ function originateCommonArgs(
   if (options.vars !== undefined) args.vars = options.vars;
   if (options.contactHost !== undefined) args.contact_host = options.contactHost;
   if (options.contactUser !== undefined) args.contact_user = options.contactUser;
+  if (options.gatewayGroup !== undefined) args.gateway_group = options.gatewayGroup;
   const sessionModification = sessionModificationToWire(options.sessionModification);
   if (sessionModification !== undefined) args.session_modification = sessionModification;
   if (options.sessionTimer === "off") {
@@ -866,6 +885,17 @@ export type DialTarget =
       uri: string;
       /** Send the INVITE here instead; the R-URI keeps `uri`'s shape. */
       nextHop?: string;
+      /**
+       * The configured gateway group this branch is sent through: a member of
+       * it (lowest priority tier first, as an LCR route's) is the next hop
+       * while `uri` stays the Request-URI, and a 401/407 on the branch is
+       * answered with that group's credentials alone. For two trunks on one
+       * carrier host with different accounts. Not beside `nextHop` (a
+       * `TypeError` before anything is sent); the server refuses a group it
+       * does not know with `not_found` and one with every member down with
+       * `unavailable`.
+       */
+      gatewayGroup?: string;
       /** Headers injected on this branch's INVITE, over the command's. */
       headers?: Record<string, string>;
       /**
@@ -1084,6 +1114,12 @@ export interface DialOptions {
    * (`bad_request`, `requires_bridge`).
    */
   offer?: DialOffer;
+  /**
+   * The gateway group every `{ uri }` target is sent through that names
+   * neither a `gatewayGroup` nor a `nextHop` of its own (see the target's
+   * `gatewayGroup`). An `{ aor }` target's phones take none.
+   */
+  gatewayGroup?: string;
 }
 
 /**
@@ -1206,6 +1242,10 @@ function dialTargetToWire(target: DialTarget): unknown {
   const uri = (target as { uri?: unknown }).uri;
   const aor = (target as { aor?: unknown }).aor;
   const nextHop = (target as { nextHop?: unknown }).nextHop;
+  const gatewayGroup = (target as { gatewayGroup?: unknown }).gatewayGroup ?? undefined;
+  if (gatewayGroup !== undefined && (typeof gatewayGroup !== "string" || gatewayGroup === "")) {
+    throw new TypeError('a dial target\'s "gatewayGroup" is a gateway group name string');
+  }
   const headers = (target as { headers?: Record<string, string> }).headers;
   const to = (target as { to?: unknown }).to;
   const route = routeSetToWire((target as { route?: unknown }).route);
@@ -1252,6 +1292,12 @@ function dialTargetToWire(target: DialTarget): unknown {
           "contact's Path",
       );
     }
+    if (gatewayGroup !== undefined) {
+      throw new TypeError(
+        'an aor target takes no "gatewayGroup": each of its branches routes over ' +
+          "its own contact's captured flow",
+      );
+    }
     const object: Record<string, unknown> = { aor };
     if (headers !== undefined) object.headers = headers;
     if (to !== undefined) object.to = to;
@@ -1269,9 +1315,16 @@ function dialTargetToWire(target: DialTarget): unknown {
   if (typeof uri !== "string") {
     throw new TypeError('a dial target requires a string "uri" or "aor"');
   }
+  if (gatewayGroup !== undefined && nextHop !== undefined) {
+    throw new TypeError(
+      'a dial target names "gatewayGroup" or "nextHop", never both: each says ' +
+        "where the branch goes",
+    );
+  }
   // A bare URI with no overrides is a plain string on the wire.
   if (
     nextHop === undefined &&
+    gatewayGroup === undefined &&
     headers === undefined &&
     to === undefined &&
     route === undefined &&
@@ -1288,6 +1341,7 @@ function dialTargetToWire(target: DialTarget): unknown {
   const object: Record<string, unknown> = { uri };
   if (sessionModification !== undefined) object.session_modification = sessionModification;
   if (nextHop !== undefined) object.next_hop = nextHop;
+  if (gatewayGroup !== undefined) object.gateway_group = gatewayGroup;
   if (headers !== undefined) object.headers = headers;
   if (to !== undefined) object.to = to;
   if (route !== undefined) object.route = route;
@@ -1345,6 +1399,7 @@ export function dialArgs(
   if (options.callerContactUser !== undefined) {
     args.caller_contact_user = options.callerContactUser;
   }
+  if (options.gatewayGroup !== undefined) args.gateway_group = options.gatewayGroup;
   return args;
 }
 

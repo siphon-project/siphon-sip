@@ -436,6 +436,12 @@ impl ControlClient {
     /// of that Contact, which is otherwise userless
     /// (`<sip:trunk-7@sbc.example.net:5061;transport=tls>`), alone or beside
     /// `contact_host`; an empty or invalid RFC 3261 user is `bad_request`.
+    /// `gateway_group="trunk-b"` sends the call through a member of that
+    /// configured gateway group (lowest priority tier first, as an LCR route)
+    /// while `to` stays the Request-URI, and a 401/407 is answered with that
+    /// group's credentials alone; it goes with `to` only and never with
+    /// `next_hop` (`ValueError`). A group the server does not know is
+    /// `ControlError` `not_found`, one with every member down `unavailable`.
     ///
     /// `aor=` in place of `to` rings every phone registered at the AoR, each over
     /// its own flow and Path (RFC 5626 §5.3, RFC 3327 §5.3), as a `dial` to an
@@ -487,6 +493,7 @@ impl ControlClient {
         media_flags=None,
         offer=None,
         session_modification=None,
+        gateway_group=None,
     ))]
     fn originate<'py>(
         &self,
@@ -518,7 +525,15 @@ impl ControlClient {
         media_flags: Option<Bound<'py, PyAny>>,
         offer: Option<String>,
         session_modification: Option<String>,
+        gateway_group: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        if gateway_group.is_some() && (aor.is_some() || next_hop.is_some()) {
+            // A trunk's group is for one URI, and says where the call goes as a
+            // next hop would; the server refuses either pair.
+            return Err(PyValueError::new_err(
+                "originate gateway_group goes with to= and without next_hop",
+            ));
+        }
         let destination = match (to, aor) {
             (Some(to), None) if strategy.is_none() && total_timeout.is_none() => {
                 Destination::To(to)
@@ -571,6 +586,7 @@ impl ControlClient {
             contact_host,
             contact_user,
             session_modification: crate::args::session_modification_named(session_modification)?,
+            gateway_group,
         };
         let inner = Arc::clone(&self.inner);
         pyo3_async_runtimes::tokio::future_into_py(py, async move {

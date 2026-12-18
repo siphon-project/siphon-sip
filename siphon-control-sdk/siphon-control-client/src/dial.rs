@@ -42,6 +42,9 @@ pub enum DialTarget {
         /// Send the INVITE here instead of resolving `uri`; the R-URI keeps
         /// `uri`'s shape either way.
         next_hop: Option<String>,
+        /// The gateway group this branch is sent through. See
+        /// [`DialTarget::uri_through`].
+        gateway_group: Option<String>,
         /// Headers injected on this branch's INVITE, over the command's.
         headers: Vec<(String, String)>,
         /// Calling identity for this branch alone, over the dial's.
@@ -140,6 +143,7 @@ impl DialTarget {
         Self::Uri {
             uri: uri.into(),
             next_hop: None,
+            gateway_group: None,
             headers: Vec::new(),
             identity: TargetIdentity::default(),
             to: None,
@@ -163,6 +167,39 @@ impl DialTarget {
         Self::Uri {
             uri: uri.into(),
             next_hop: Some(next_hop.into()),
+            gateway_group: None,
+            headers: Vec::new(),
+            identity: TargetIdentity::default(),
+            to: None,
+            route: Vec::new(),
+            contact_host: None,
+            contact_user: None,
+            reroute_after_progress: None,
+            profile: None,
+            offer: None,
+            verify_server: None,
+            session_modification: None,
+        }
+    }
+
+    /// A URI target sent through the configured gateway group `gateway_group`:
+    /// a member of it (lowest priority tier first, as an LCR route's) is the
+    /// branch's next hop while `uri` stays its Request-URI, and the leg answers
+    /// a 401/407 with that group's credentials and no other's.
+    ///
+    /// For two trunks on one carrier host with different accounts, where the
+    /// host cannot say which account a call is for. The server refuses a group
+    /// it does not know with `not_found` and one with every member down with
+    /// `unavailable`, before anything is sent; a later target of a sequential
+    /// dial whose group has gone down by the time it is tried is skipped. A
+    /// constructor for the reason [`DialTarget::uri_via`] is one: an
+    /// [`DialTarget::Aor`] reaches each phone over its own flow and cannot be
+    /// sent through a group, and a next hop beside a group is refused.
+    pub fn uri_through(uri: impl Into<String>, gateway_group: impl Into<String>) -> Self {
+        Self::Uri {
+            uri: uri.into(),
+            next_hop: None,
+            gateway_group: Some(gateway_group.into()),
             headers: Vec::new(),
             identity: TargetIdentity::default(),
             to: None,
@@ -199,6 +236,7 @@ impl DialTarget {
         Self::Uri {
             uri: uri.into(),
             next_hop: None,
+            gateway_group: None,
             headers: Vec::new(),
             identity: TargetIdentity::default(),
             to: None,
@@ -461,6 +499,7 @@ impl DialTarget {
             Self::Uri {
                 uri,
                 next_hop,
+                gateway_group,
                 headers,
                 identity,
                 to,
@@ -478,6 +517,7 @@ impl DialTarget {
                 // as an override, or the carrier's own number would be
                 // silently dropped on the way out.
                 if next_hop.is_none()
+                    && gateway_group.is_none()
                     && headers.is_empty()
                     && identity == &TargetIdentity::default()
                     && to.is_none()
@@ -495,6 +535,9 @@ impl DialTarget {
                 object.insert("uri".to_string(), json!(uri));
                 if let Some(next_hop) = next_hop {
                     object.insert("next_hop".to_string(), json!(next_hop));
+                }
+                if let Some(group) = gateway_group {
+                    object.insert("gateway_group".to_string(), json!(group));
                 }
                 if !route.is_empty() {
                     object.insert("route".to_string(), json!(route));
@@ -796,6 +839,10 @@ pub struct DialOptions {
     /// offer, where its target names none ([`DialTarget::offer`]). Unset is the
     /// server's default, [`DialOffer::Delayed`].
     pub offer: Option<DialOffer>,
+    /// The gateway group every URI target is sent through that names neither
+    /// a group nor a next hop of its own (`gateway_group`). See
+    /// [`DialTarget::uri_through`]. An AoR target's phones take none.
+    pub gateway_group: Option<String>,
 }
 
 impl DialOptions {
@@ -871,6 +918,13 @@ impl DialOptions {
         self
     }
 
+    /// Send every URI target through this gateway group unless it names its
+    /// own group or next hop.
+    pub fn gateway_group(mut self, group: impl Into<String>) -> Self {
+        self.gateway_group = Some(group.into());
+        self
+    }
+
     fn insert_into(&self, args: &mut serde_json::Map<String, serde_json::Value>) {
         if let Some(strategy) = self.strategy {
             args.insert("strategy".to_string(), json!(strategy.as_str()));
@@ -888,6 +942,7 @@ impl DialOptions {
             ("p_asserted_identity", &self.p_asserted_identity),
             ("caller_contact_host", &self.caller_contact_host),
             ("caller_contact_user", &self.caller_contact_user),
+            ("gateway_group", &self.gateway_group),
         ] {
             if let Some(value) = value {
                 args.insert(name.to_string(), json!(value));
@@ -1280,6 +1335,7 @@ mod tests {
         let target = DialTarget::Uri {
             uri: "sip:alice@ims.example.test".to_string(),
             next_hop: Some("sip:192.0.2.10:5060".to_string()),
+            gateway_group: None,
             headers: Vec::new(),
             identity: TargetIdentity::default(),
             to: None,
@@ -1371,6 +1427,47 @@ mod tests {
         let mut args = serde_json::Map::new();
         DialOptions::default().insert_into(&mut args);
         assert!(args.get("caller_contact_user").is_none());
+    }
+
+    /// A target sent through a gateway group goes out as an object naming the
+    /// group, never as the bare URI, which would drop it.
+    #[test]
+    fn a_target_through_a_gateway_group_names_the_group_on_the_wire() {
+        assert_eq!(
+            DialTarget::uri_through("sip:+15550199@trunk.example", "trunk-b").to_json(),
+            json!({"uri": "sip:+15550199@trunk.example", "gateway_group": "trunk-b"})
+        );
+        assert_eq!(
+            DialTarget::uri_through("sip:+15550199@trunk.example", "trunk-b")
+                .from("sip:+15550100@pbx.example")
+                .to_json(),
+            json!({
+                "uri": "sip:+15550199@trunk.example",
+                "gateway_group": "trunk-b",
+                "from": "sip:+15550100@pbx.example"
+            })
+        );
+        assert_eq!(
+            DialTarget::uri("sip:+15550199@trunk.example").to_json(),
+            json!("sip:+15550199@trunk.example")
+        );
+    }
+
+    /// The dial's own gateway group rides its arguments, and stays off the
+    /// wire when not named.
+    #[test]
+    fn dial_options_carry_the_default_gateway_group() {
+        let mut args = serde_json::Map::new();
+        DialOptions::default()
+            .gateway_group("trunk-b")
+            .insert_into(&mut args);
+        assert_eq!(
+            serde_json::Value::Object(args),
+            json!({ "gateway_group": "trunk-b" })
+        );
+        let mut args = serde_json::Map::new();
+        DialOptions::default().insert_into(&mut args);
+        assert!(args.get("gateway_group").is_none());
     }
 
     /// A Contact user defeats the bare-string shortcut on either target form,

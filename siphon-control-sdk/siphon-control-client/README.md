@@ -87,6 +87,14 @@ Every verb the server's `sip` adapter describes has a typed method:
   `OriginateOptions::contact_user(..)`, `ResponseOptions::contact_user`,
   `DialOptions::caller_contact_user`, and `ring_with_caller_contact` /
   `route_with_caller_contact`, which take a `CallerContact { host, user }`.
+  `DialTarget::uri_through(uri, "trunk-b")` sends a target through a configured
+  gateway group instead of a `next_hop`: a member of it is the next hop, `uri`
+  stays the Request-URI, and the leg answers challenges with that group's
+  credentials alone. `DialOptions::gateway_group(..)` is the default for every
+  `uri` target naming neither, and `OriginateOptions::gateway_group(..)` and
+  `TransferDial { gateway_group, .. }` do the same for an originate and a
+  transfer's new leg. An unknown group is `not_found`, one with no member up
+  `unavailable`.
   `DialTarget::reroute_after_progress(false)` ends a sequential dial on that
   target once it has rung (a 101-199): its ring timeout, busy or other failure
   is the dial's and no later target is rung, for a hunt across several routes

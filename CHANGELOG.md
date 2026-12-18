@@ -13,6 +13,10 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Added
+
+- B2BUA: `gateway_group` on the legs a controller or script dials. A control-plane `dial` target `{uri, gateway_group}` (or a dial-level default), `originate`, `accept_refer` and `replace_peer`, and the scripts' `call.dial()`, `b2bua.originate()`, `call.accept_refer()` and `b2bua.replace_peer()`, can name the configured gateway group a leg goes through. A healthy member of it (lowest priority tier first, as for an LCR route) is the next hop while the dialled URI stays the Request-URI, and the leg answers 401/407 with that group's credentials alone, so a dial can say which trunk it is for when several groups share one carrier host. A group that is not configured is refused `not_found`, one with no member up `unavailable`, and the leg never falls back to the URI's host; in a dial with other targets, a target whose group has no member when it is tried is skipped as an LCR carrier with none is. It is refused beside `next_hop` and on an `{aor}` target. The Rust, Python and TypeScript control SDKs and the `siphon-sip` script mocks carry it.
+
 ### Fixed
 
 - B2BUA: an ambiguous credential lookup. When several gateway groups route to one carrier host, each with its own account on it, a leg's 401/407 was answered with whichever group's credentials the lookup met first, so a call could authenticate as another group's account. A leg routed through a gateway group (an LCR route's `gateway_group`) now answers with that group's credentials alone; a leg that names no group answers with the host's credentials only when every group on it holds the same ones.

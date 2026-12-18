@@ -69,7 +69,12 @@ pub(super) fn controller_on(app: &str, dispatcher: TestDispatcher) -> Controller
             bus: Arc::clone(&bus),
             dispatcher: Arc::clone(&dispatcher) as Arc<dyn DispatcherHandle>,
             prepare: Box::new(
-                move |params, contact_host, contact_user, media_flags, session_modification| {
+                move |params,
+                      contact_host,
+                      contact_user,
+                      media_flags,
+                      session_modification,
+                      gateway_group| {
                     prepare_originate_with_contact_host(
                         &staged_on.state,
                         params,
@@ -77,6 +82,7 @@ pub(super) fn controller_on(app: &str, dispatcher: TestDispatcher) -> Controller
                         contact_user,
                         media_flags,
                         session_modification,
+                        gateway_group,
                     )
                 },
             ),

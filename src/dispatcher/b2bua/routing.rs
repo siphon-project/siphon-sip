@@ -11,19 +11,7 @@ use crate::dispatcher::*;
 /// that carrier. The transport is baked into the URI so a TLS/TCP carrier pool
 /// routes over the right protocol even if the configured URI omitted it.
 pub fn b2bua_resolve_gateway_member(group: &str, state: &DispatcherState) -> Option<String> {
-    let manager = state.gateway.as_ref()?;
-    let destination = manager.select(group, None, None)?;
-    let uri = destination.uri.clone();
-    if destination.transport == crate::transport::Transport::Udp
-        || uri.to_ascii_lowercase().contains("transport=")
-    {
-        Some(uri)
-    } else {
-        Some(format!(
-            "{uri};transport={}",
-            destination.transport.to_string().to_ascii_lowercase()
-        ))
-    }
+    state.gateway.as_ref()?.member_next_hop(group).ok()
 }
 
 /// Whether a carrier's failure `status` should trigger LCR failover to the next
@@ -432,6 +420,20 @@ pub fn b2bua_advance_route_with_numbers(
             .gateway_group
             .as_deref()
             .and_then(|group| b2bua_resolve_gateway_member(group, state));
+        // A `dial` target that named its group goes through that group or not
+        // at all: its URI is a number at the carrier, not a host to fall back
+        // to, and a leg sent there would answer no challenge as the group's
+        // account. The attempt is burned like a carrier with nothing to dial.
+        if route.gateway_group_required && group_member.is_none() {
+            warn!(
+                call_id = %call_id,
+                carrier = %route.carrier_id,
+                group = route.gateway_group.as_deref().unwrap_or_default(),
+                "dial: gateway group unknown or all members down — target skipped",
+            );
+            b2bua_record_undialed_carrier(call_id, &route, &mut burned, state);
+            continue;
+        }
         if route.gateway_group.is_some() && group_member.is_none() {
             warn!(
                 call_id = %call_id,

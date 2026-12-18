@@ -140,6 +140,14 @@ pub struct TransferDial {
     /// [`DialTarget::session_modification`](crate::sip::DialTarget::session_modification)
     /// on a dial; `None` leaves it to the gateway group the leg routes to.
     pub session_modification: Option<crate::SessionModification>,
+    /// The gateway group the new leg is sent through, as
+    /// [`DialTarget::uri_through`](crate::sip::DialTarget::uri_through) on a
+    /// dial: a member of it is the next hop and the leg answers its challenges
+    /// as that group's account. Not beside [`next_hop`](Self::next_hop), nor
+    /// for a [`TransferTarget::Aor`]: the server refuses either with
+    /// `bad_request`. A group it does not know is `not_found`, one with every
+    /// member down `unavailable`, and the REFER stays pending.
+    pub gateway_group: Option<String>,
 }
 
 impl TransferDial {
@@ -153,6 +161,7 @@ impl TransferDial {
             ("format", &self.format),
             ("contact_host", &self.contact_host),
             ("contact_user", &self.contact_user),
+            ("gateway_group", &self.gateway_group),
         ] {
             if let Some(value) = value {
                 args.insert(name.to_string(), json!(value));
@@ -485,6 +494,7 @@ mod tests {
             contact_host: None,
             contact_user: None,
             session_modification: Some(crate::SessionModification::Barred),
+            gateway_group: None,
         };
         assert_eq!(
             args_of(&dial),
@@ -514,6 +524,17 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(args_of(&inline), json!({ "format": "national" }));
+    }
+
+    /// The gateway group the new leg goes through goes out under the name the
+    /// server reads, at the top level of the verb's arguments.
+    #[test]
+    fn a_transfer_names_the_gateway_group_its_new_leg_goes_through() {
+        let through = TransferDial {
+            gateway_group: Some("trunk-b".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(args_of(&through), json!({ "gateway_group": "trunk-b" }));
     }
 
     /// The Contact host and user of the new leg go out under the names the

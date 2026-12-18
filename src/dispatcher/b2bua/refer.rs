@@ -1197,9 +1197,28 @@ pub fn handle_b2bua_refer_on(
             mode,
             profile,
             number_shape,
+            gateway_group,
         } => {
             let mode = effective_refer_mode(state, mode);
             let target_uri = target.unwrap_or_else(|| refer_to.uri.clone());
+            let dial = ReplacementDial {
+                gateway_group,
+                ..ReplacementDial::default()
+            };
+            // A member of the group the script named, checked when it accepted;
+            // gone since, the REFER is answered rather than left hanging.
+            let next_hop = match super::dial_gateway_group::transfer_next_hop(
+                next_hop.as_deref(),
+                &dial,
+                state,
+            ) {
+                Ok(next_hop) => next_hop,
+                Err(refusal) => {
+                    warn!(call_id = %call_id, "B2BUA REFER: {refusal} — 503");
+                    b2bua_refer_send_final(&inbound, &message, 503, "Service Unavailable", state);
+                    return;
+                }
+            };
             b2bua_refer_accept(
                 inbound,
                 message,
@@ -1211,7 +1230,7 @@ pub fn handle_b2bua_refer_on(
                 mode,
                 profile.as_deref(),
                 number_shape.as_ref(),
-                &ReplacementDial::default(),
+                &dial,
                 state,
             );
         }

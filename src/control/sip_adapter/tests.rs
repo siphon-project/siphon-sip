@@ -11,7 +11,9 @@ use super::originate::{
     default_total_timeout, originate, originate_error, originate_with_bus, parse_originate_media,
     parse_originate_target, parse_privacy, parse_session_timer, OriginateTarget,
 };
-use super::routing::{dial_error, parse_dial_target, parse_route_target, route};
+use super::routing::{
+    apply_dial_gateway_group, dial_error, parse_dial_target, parse_route_target, route,
+};
 use super::transfer::{
     accept_refer, controller_refer_refused, parse_accept_refer_mode, parse_refer_mode,
     parse_replaces_arg, parse_transfer_dial, refer, reject_refer, replace_error, replace_peer,
@@ -4231,5 +4233,169 @@ fn adopt_peer_requires_from_with_call_actor_id_and_leg() {
             Some(ControlErrorCode::Unavailable),
             "{result:?}"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// gateway_group: the configured gateway group a leg goes through
+// ---------------------------------------------------------------------------
+
+/// A `{uri}` target carries the `gateway_group` it names to the dispatcher.
+#[test]
+fn dial_target_carries_its_gateway_group() {
+    let parsed = parse_dial_target(&serde_json::json!({
+        "uri": "sip:+15550100077@carrier.example",
+        "gateway_group": "trunk-b",
+    }))
+    .expect("the object form is a target");
+    assert_eq!(parsed[0].gateway_group.as_deref(), Some("trunk-b"));
+    assert_eq!(parsed[0].next_hop, None);
+    for bare in [
+        serde_json::json!("sip:201@198.51.100.7"),
+        serde_json::json!({"uri": "sip:201@198.51.100.7"}),
+        serde_json::json!({"uri": "sip:201@198.51.100.7", "gateway_group": null}),
+    ] {
+        let parsed = parse_dial_target(&bare).expect("a target");
+        assert_eq!(parsed[0].gateway_group, None, "{bare}");
+    }
+}
+
+/// A group beside a `next_hop`, on an `{aor}` target, or that is not a
+/// non-empty string is refused before anything is dialled, naming the argument.
+#[test]
+fn a_dial_target_refuses_a_gateway_group_it_cannot_use() {
+    for object in [
+        serde_json::json!({
+            "uri": "sip:+15550100077@carrier.example",
+            "gateway_group": "trunk-b",
+            "next_hop": "sip:198.51.100.9",
+        }),
+        serde_json::json!({"aor": "sip:3207@siphon.example.com", "gateway_group": "trunk-b"}),
+        serde_json::json!({"uri": "sip:+15550100077@carrier.example", "gateway_group": ""}),
+        serde_json::json!({"uri": "sip:+15550100077@carrier.example", "gateway_group": 7}),
+    ] {
+        let error = parse_dial_target(&object).expect_err("a dial target must refuse it");
+        assert!(error.contains("gateway_group"), "{object}: {error}");
+    }
+}
+
+/// The dial-level `gateway_group` reaches every URI target that names neither a
+/// group nor a next hop of its own; a target's own routing wins, and an `{aor}`
+/// target's phones take none.
+#[test]
+fn the_dial_gateway_group_is_the_default_a_targets_own_routing_overrides() {
+    let target = |uri: &str| crate::dispatcher::DialTarget {
+        uri: uri.to_string(),
+        ..Default::default()
+    };
+    let mut targets = vec![
+        target("sip:+15550100001@carrier.example"),
+        crate::dispatcher::DialTarget {
+            gateway_group: Some("trunk-b".to_string()),
+            ..target("sip:+15550100002@carrier.example")
+        },
+        crate::dispatcher::DialTarget {
+            next_hop: Some("sip:198.51.100.9".to_string()),
+            ..target("sip:+15550100003@carrier.example")
+        },
+        crate::dispatcher::DialTarget {
+            aor: Some("sip:3207@siphon.example.com".to_string()),
+            ..target("sip:3207@198.51.100.133")
+        },
+    ];
+    apply_dial_gateway_group(&mut targets, Some("trunk-a"));
+    let groups: Vec<Option<&str>> = targets
+        .iter()
+        .map(|target| target.gateway_group.as_deref())
+        .collect();
+    assert_eq!(groups, [Some("trunk-a"), Some("trunk-b"), None, None]);
+
+    let mut untouched = vec![target("sip:+15550100001@carrier.example")];
+    apply_dial_gateway_group(&mut untouched, None);
+    assert_eq!(untouched[0].gateway_group, None);
+}
+
+/// A dial through a group that is not configured is `not_found`, one whose
+/// every group is down `unavailable`, each naming the group.
+#[test]
+fn a_dial_gateway_group_refusal_maps_to_its_code() {
+    use crate::gateway::group_member::GroupMemberRefusal;
+    for (refusal, code) in [
+        (
+            GroupMemberRefusal::Unknown("trunk-z".to_string()),
+            ControlErrorCode::NotFound,
+        ),
+        (
+            GroupMemberRefusal::Unavailable("trunk-z".to_string()),
+            ControlErrorCode::Unavailable,
+        ),
+    ] {
+        match dial_error(crate::dispatcher::DialError::GatewayGroup(refusal)) {
+            ControlResult::Error {
+                code: got, message, ..
+            } => {
+                assert_eq!(got, code);
+                assert!(message.contains("trunk-z"), "{message}");
+            }
+            ControlResult::Ok(reply) => panic!("a refusal that is ok: {reply}"),
+        }
+    }
+}
+
+/// `replace_peer` and `accept_refer` take a `gateway_group` on the verb or its
+/// target (the target's wins), and refuse it beside a `next_hop` or on an
+/// `{aor}` target.
+#[test]
+fn a_transfer_carries_a_gateway_group_for_the_new_leg() {
+    for verb in ["replace_peer", "accept_refer"] {
+        let on_target = parse_transfer_dial(
+            verb,
+            &serde_json::json!({
+                "target": { "uri": "sip:+15550100077@carrier.example", "gateway_group": "trunk-b" },
+                "gateway_group": "trunk-a",
+            }),
+        )
+        .unwrap_or_else(|refusal| panic!("{verb}: {refusal:?}"));
+        assert_eq!(
+            on_target.dial.gateway_group.as_deref(),
+            Some("trunk-b"),
+            "{verb}"
+        );
+
+        let on_verb = parse_transfer_dial(
+            verb,
+            &serde_json::json!({
+                "target": "sip:+15550100077@carrier.example",
+                "gateway_group": "trunk-a",
+            }),
+        )
+        .unwrap_or_else(|refusal| panic!("{verb}: {refusal:?}"));
+        assert_eq!(
+            on_verb.dial.gateway_group.as_deref(),
+            Some("trunk-a"),
+            "{verb}"
+        );
+
+        for args in [
+            serde_json::json!({
+                "target": "sip:+15550100077@carrier.example",
+                "gateway_group": "trunk-a",
+                "next_hop": "sip:198.51.100.9",
+            }),
+            serde_json::json!({
+                "target": { "aor": "sip:3207@siphon.example.com" },
+                "gateway_group": "trunk-a",
+            }),
+            serde_json::json!({ "target": "sip:+15550100077@carrier.example", "gateway_group": "" }),
+        ] {
+            match parse_transfer_dial(verb, &args) {
+                Err(ControlResult::Error { code, message, .. }) => {
+                    assert_eq!(code, ControlErrorCode::BadRequest, "{verb}: {args}");
+                    assert!(message.contains("gateway_group"), "{verb}: {message}");
+                }
+                Err(ControlResult::Ok(reply)) => panic!("a refusal that is ok: {reply}"),
+                Ok(_) => panic!("{verb}: {args} was accepted"),
+            }
+        }
     }
 }

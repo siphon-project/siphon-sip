@@ -118,6 +118,15 @@ pub(super) fn parse_transfer_dial(
     };
     let contact_host = contact_part(super::routing::parse_contact_host)?;
     let contact_user = contact_part(super::routing::parse_contact_user)?;
+    // The gateway group the new leg goes through, on the verb or its target as
+    // the Contact parts are, and never beside a next hop.
+    let gateway_group = contact_part(super::routing::parse_gateway_group)?;
+    if gateway_group.is_some() && args.get("next_hop").is_some_and(|value| !value.is_null()) {
+        return Err(bad(format!(
+            "{verb} args.{}",
+            super::routing::GATEWAY_GROUP_WITH_NEXT_HOP
+        )));
+    }
     // Whether the new party may be sent a re-INVITE or UPDATE, on the verb or
     // its target as the Contact parts are.
     let session_modification = {
@@ -169,6 +178,7 @@ pub(super) fn parse_transfer_dial(
             contact_host: contact_host.clone(),
             contact_user: contact_user.clone(),
             session_modification,
+            gateway_group: gateway_group.clone(),
             ..Default::default()
         },
     };
@@ -201,6 +211,12 @@ pub(super) fn parse_transfer_dial(
              contact over its own binding's Path"
         ))),
         (None, Some(aor)) => {
+            if gateway_group.is_some() {
+                return Err(bad(format!(
+                    "{verb} args.{}",
+                    super::routing::GATEWAY_GROUP_WITH_AOR
+                )));
+            }
             if args.get("next_hop").is_some_and(|value| !value.is_null()) {
                 return Err(bad(format!(
                     "{verb} args.next_hop does not apply to an {{aor}} target, which is reached over the flow it registered on"
@@ -258,7 +274,22 @@ pub(super) fn replace_error(error: crate::b2bua::transfer::ReplaceError) -> Cont
         ReplaceError::Unavailable(_) => {
             ControlResult::error(ControlErrorCode::Unavailable, message)
         }
+        ReplaceError::GatewayGroup(refusal) => gateway_group_refusal(refusal),
     }
+}
+
+/// A transfer whose new leg names a gateway group that could take no leg now:
+/// `not_found` for a group that is not configured, `unavailable` for one with
+/// no member up.
+fn gateway_group_refusal(
+    refusal: crate::gateway::group_member::GroupMemberRefusal,
+) -> ControlResult {
+    use crate::gateway::group_member::GroupMemberRefusal;
+    let code = match refusal {
+        GroupMemberRefusal::Unknown(_) => ControlErrorCode::NotFound,
+        GroupMemberRefusal::Unavailable(_) => ControlErrorCode::Unavailable,
+    };
+    ControlResult::error(code, refusal.to_string())
 }
 
 /// `replace_peer` — swap one leg of an answered call for a freshly dialed
@@ -490,6 +521,9 @@ pub(super) fn accept_refer(channel: &ChannelRef, args: &serde_json::Value) -> Co
                 ),
             )
         }
+        Err(crate::dispatcher::AcceptReferRefusal::GatewayGroup(refusal)) => {
+            gateway_group_refusal(refusal)
+        }
     }
 }
 
@@ -518,9 +552,10 @@ fn transparent_dial_refusal(which: &str) -> ControlResult {
 }
 
 /// The arguments of `accept_refer` that describe the leg a transfer dials.
-const DIAL_ARGUMENTS: [&str; 10] = [
+const DIAL_ARGUMENTS: [&str; 11] = [
     "target",
     "next_hop",
+    "gateway_group",
     "profile",
     "number_policy",
     "format",
@@ -603,7 +638,7 @@ pub(super) fn accept_refer_controller(
         return ControlResult::error_with_details(
             ControlErrorCode::BadRequest,
             format!(
-                "accept_refer mode \"controller\" dials no leg, so args.{name} has nothing to apply to: target, next_hop, profile, number_policy, format, from, from_display, p_asserted_identity, privacy and headers belong to mode \"terminate\""
+                "accept_refer mode \"controller\" dials no leg, so args.{name} has nothing to apply to: target, next_hop, gateway_group, profile, number_policy, format, from, from_display, p_asserted_identity, privacy and headers belong to mode \"terminate\""
             ),
             serde_json::json!({
                 "verb": "accept_refer",

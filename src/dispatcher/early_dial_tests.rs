@@ -149,6 +149,7 @@ impl Sequence {
             send_socket: None,
             timeout: 30,
             session_modification: None,
+            gateway_group: None,
         };
         tokio::task::block_in_place(|| {
             apply_routing_action(

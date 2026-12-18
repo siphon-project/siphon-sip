@@ -531,6 +531,9 @@ pub enum AcceptReferRefusal {
     /// barring session modification, whose media could follow the target only
     /// by a re-INVITE to it: why.
     SessionModificationBarred(String),
+    /// The gateway group the new leg goes through is unknown, or none of its
+    /// members can take a call now. The REFER stays pending.
+    GatewayGroup(crate::gateway::group_member::GroupMemberRefusal),
 }
 
 /// [`b2bua_accept_refer_call_dialling`] on the dispatcher in hand, from a
@@ -560,6 +563,9 @@ pub fn b2bua_accept_refer_with_state(
     {
         return Err(AcceptReferRefusal::SessionModificationBarred(reason));
     }
+    // A member of the group the new leg goes through, or nothing accepted.
+    let next_hop = super::dial_gateway_group::transfer_next_hop(next_hop.as_deref(), dial, state)
+        .map_err(AcceptReferRefusal::GatewayGroup)?;
     Ok(accept_pending_refer(
         state,
         sip_call_id,
@@ -782,11 +788,14 @@ pub fn b2bua_replace_peer_with_state(
             reason,
         });
     }
+    // A member of the group the new leg goes through, or nothing dialled.
+    let next_hop = super::dial_gateway_group::transfer_next_hop(next_hop, dial, state)
+        .map_err(ReplaceError::GatewayGroup)?;
     let dialed = b2bua_start_leg_replacement(
         &internal_call_id,
         replace_a_leg,
         target,
-        next_hop,
+        next_hop.as_deref(),
         // No REFER, so no attended `Replaces` to translate and no `Referred-By`
         // to carry: this INVITE is triggered by siphon, on nobody's authority
         // but its own. `event_id` is meaningless for the same reason.

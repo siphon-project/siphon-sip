@@ -33,6 +33,7 @@ mod control_split;
 mod dial_branches;
 mod dial_bridge;
 mod dial_cancel;
+mod dial_gateway_group;
 mod dial_media;
 mod dial_target;
 mod dialog_state;
