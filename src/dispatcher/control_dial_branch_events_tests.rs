@@ -45,8 +45,8 @@ fn caller_invite(sip_call_id: &str) -> SipMessage {
 /// A caller parked under external control with nothing dialed yet, its channel
 /// events captured.
 pub(super) struct Parked {
-    dispatcher: TestDispatcher,
-    call_id: String,
+    pub(super) dispatcher: TestDispatcher,
+    pub(super) call_id: String,
     sip_call_id: String,
 }
 

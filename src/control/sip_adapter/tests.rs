@@ -4399,3 +4399,144 @@ fn a_transfer_carries_a_gateway_group_for_the_new_leg() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// credentials: a digest account a controller gives one leg
+// ---------------------------------------------------------------------------
+
+/// The password a frame below carries: quoted by no refusal.
+const FRAME_PASSWORD: &str = "frame-password";
+
+fn refusal_message(refusal: ControlResult) -> String {
+    match refusal {
+        ControlResult::Error { code, message, .. } => {
+            assert_eq!(code, ControlErrorCode::BadRequest, "{message}");
+            assert!(!message.contains(FRAME_PASSWORD), "{message}");
+            message
+        }
+        ControlResult::Ok(reply) => panic!("a refusal that is ok: {reply}"),
+    }
+}
+
+/// A `{uri}` target carries the credentials it names to the dispatcher, a
+/// `next_hop` beside them included; an `{aor}` target or a malformed object is
+/// refused naming the field, never the password.
+#[test]
+fn a_dial_target_carries_its_credentials() {
+    let parsed = parse_dial_target(&serde_json::json!({
+        "uri": "sip:+15550100077@carrier.example",
+        "next_hop": "sip:198.51.100.9",
+        "credentials": {"username": "org-7", "password": FRAME_PASSWORD, "realm": "carrier.example"},
+    }))
+    .expect("a valid target");
+    let credentials = parsed[0].credentials.as_ref().expect("its credentials");
+    assert_eq!(credentials.credentials.username, "org-7");
+    assert_eq!(credentials.realm.as_deref(), Some("carrier.example"));
+    assert_eq!(parsed[0].next_hop.as_deref(), Some("sip:198.51.100.9"));
+
+    for object in [
+        serde_json::json!({
+            "aor": "sip:3207@siphon.example.com",
+            "credentials": {"username": "org-7", "password": FRAME_PASSWORD},
+        }),
+        serde_json::json!({
+            "uri": "sip:+15550100077@carrier.example",
+            "credentials": {"username": "org-7", "password": ""},
+        }),
+        serde_json::json!({
+            "uri": "sip:+15550100077@carrier.example",
+            "credentials": FRAME_PASSWORD,
+        }),
+    ] {
+        let error = parse_dial_target(&object).expect_err("refused");
+        assert!(error.contains("credentials"), "{object}: {error}");
+        assert!(!error.contains(FRAME_PASSWORD), "{object}: {error}");
+    }
+}
+
+/// `replace_peer` and `accept_refer` take credentials on the verb or its target
+/// (the target's wins), and refuse them on an `{aor}` target or malformed,
+/// naming the field, never the password.
+#[test]
+fn a_transfer_carries_credentials_for_the_new_leg() {
+    for verb in ["replace_peer", "accept_refer"] {
+        let on_target = parse_transfer_dial(
+            verb,
+            &serde_json::json!({
+                "target": {
+                    "uri": "sip:+15550100077@carrier.example",
+                    "credentials": {"username": "target-account", "password": FRAME_PASSWORD},
+                },
+                "credentials": {"username": "verb-account", "password": FRAME_PASSWORD},
+            }),
+        )
+        .unwrap_or_else(|refusal| panic!("{verb}: {refusal:?}"));
+        let username = |dial: &crate::dispatcher::ReplacementDial| {
+            dial.credentials
+                .as_ref()
+                .map(|own| own.credentials.username.clone())
+        };
+        assert_eq!(
+            username(&on_target.dial).as_deref(),
+            Some("target-account"),
+            "{verb}"
+        );
+
+        let on_verb = parse_transfer_dial(
+            verb,
+            &serde_json::json!({
+                "target": "sip:+15550100077@carrier.example",
+                "credentials": {"username": "verb-account", "password": FRAME_PASSWORD},
+            }),
+        )
+        .unwrap_or_else(|refusal| panic!("{verb}: {refusal:?}"));
+        assert_eq!(
+            username(&on_verb.dial).as_deref(),
+            Some("verb-account"),
+            "{verb}"
+        );
+
+        for args in [
+            serde_json::json!({
+                "target": { "aor": "sip:3207@siphon.example.com" },
+                "credentials": {"username": "verb-account", "password": FRAME_PASSWORD},
+            }),
+            serde_json::json!({
+                "target": "sip:+15550100077@carrier.example",
+                "credentials": {"username": "verb-account"},
+            }),
+            serde_json::json!({
+                "target": {
+                    "uri": "sip:+15550100077@carrier.example",
+                    "credentials": {"password": FRAME_PASSWORD},
+                },
+            }),
+        ] {
+            let refused = parse_transfer_dial(verb, &args)
+                .err()
+                .unwrap_or_else(|| panic!("{verb}: {args} was accepted"));
+            let message = refusal_message(refused);
+            assert!(message.contains("credentials"), "{verb}: {message}");
+        }
+    }
+}
+
+/// A controller-mode `accept_refer` dials no leg, so credentials have nothing
+/// to apply to and are refused, naming the argument.
+#[test]
+fn a_controller_mode_accept_refer_refuses_credentials() {
+    let command = AdapterCommand {
+        verb: "accept_refer".to_string(),
+        args: serde_json::json!({
+            "mode": "controller",
+            "credentials": {"username": "org-7", "password": FRAME_PASSWORD},
+        }),
+        target: ResolvedTarget::Channel(channel()),
+        origin: test_origin(),
+    };
+    let message = refusal_message(super::transfer::accept_refer_controller(
+        &channel(),
+        &command,
+    ));
+    assert!(message.contains("args.credentials"), "{message}");
+}

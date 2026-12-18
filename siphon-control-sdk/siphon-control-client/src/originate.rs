@@ -309,6 +309,9 @@ pub struct OriginateOptions {
     /// The gateway group the call is sent through. See
     /// [`OriginateOptions::gateway_group`].
     pub gateway_group: Option<String>,
+    /// Digest credentials the call answers its challenges with. See
+    /// [`OriginateOptions::credentials`].
+    pub credentials: Option<crate::Credentials>,
 }
 
 impl OriginateOptions {
@@ -413,6 +416,15 @@ impl OriginateOptions {
         self
     }
 
+    /// Answer the callee's 401/407 challenges, and those of the call's dialog,
+    /// with `credentials`: ahead of the credentials of the gateway the call
+    /// goes to. For one URI only: the server refuses them on
+    /// [`SipClient::originate_aor`] with `bad_request`.
+    pub fn credentials(mut self, credentials: crate::Credentials) -> Self {
+        self.credentials = Some(credentials);
+        self
+    }
+
     pub(crate) fn insert_into(&self, args: &mut serde_json::Map<String, serde_json::Value>) {
         if let Some(setting) = self.session_modification {
             args.insert("session_modification".to_string(), json!(setting.as_str()));
@@ -431,6 +443,9 @@ impl OriginateOptions {
         put("contact_host", &self.contact_host);
         put("contact_user", &self.contact_user);
         put("gateway_group", &self.gateway_group);
+        if let Some(credentials) = &self.credentials {
+            args.insert("credentials".to_string(), credentials.to_json());
+        }
         if let Some(privacy) = self.privacy {
             args.insert("privacy".to_string(), json!(privacy.as_str()));
         }
@@ -1227,6 +1242,38 @@ mod tests {
         assert_eq!(sent[0].3["gateway_group"], json!("trunk-b"));
         assert!(sent[0].3.get("next_hop").is_none());
         assert!(sent[1].3.get("gateway_group").is_none());
+    }
+
+    /// An originate's credentials ride its arguments as the object the server
+    /// reads, stay off the wire when not given, and `Debug` never prints the
+    /// password.
+    #[tokio::test]
+    async fn originate_sends_the_credentials_it_was_given() {
+        let recorder = Arc::new(Recorder {
+            sent: Mutex::new(Vec::new()),
+            result: json!({}),
+        });
+        let transport: Arc<dyn CommandTransport> = recorder.clone();
+        let with = OriginateOptions::default()
+            .credentials(crate::Credentials::new("org-7", "leg-secret").realm("carrier.example"));
+        assert!(!format!("{with:?}").contains("leg-secret"));
+        for options in [with, OriginateOptions::default()] {
+            originate_on(
+                &transport,
+                "cb-2",
+                "sip:+15550100@carrier.example",
+                OriginateMedia::sdp("v=0\r\n"),
+                options,
+            )
+            .await
+            .expect("originate");
+        }
+        let sent = recorder.sent.lock().unwrap().clone();
+        assert_eq!(
+            sent[0].3["credentials"],
+            json!({"username": "org-7", "password": "leg-secret", "realm": "carrier.example"})
+        );
+        assert!(sent[1].3.get("credentials").is_none());
     }
 
     /// An AoR originate carries the Contact user on the wire like a single one.

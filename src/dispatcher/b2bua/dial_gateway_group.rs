@@ -58,10 +58,14 @@ pub(super) fn group_next_hop(
     group_member::member_next_hop(state.gateway.as_deref(), group)
 }
 
-/// How a leg routed through `group`, if it names one, authenticates: as that
-/// group's account and no other's.
-pub(super) fn leg_auth_through(group: Option<&str>) -> LegAuth {
-    group.map(LegAuth::through_group).unwrap_or_default()
+/// How a leg routed through `group`, if it names one, authenticates: with the
+/// `credentials` its placer gave it, else as that group's account and no
+/// other's.
+pub(super) fn leg_auth(
+    group: Option<&str>,
+    credentials: Option<&Arc<crate::b2bua::leg_auth::LegCredentials>>,
+) -> LegAuth {
+    LegAuth::new(group, credentials.cloned())
 }
 
 /// Where a branch of a `dial` goes and how it authenticates: through its
@@ -73,11 +77,12 @@ pub(super) fn branch_route(
     target: &DialTarget,
     state: &DispatcherState,
 ) -> Option<(Option<String>, LegAuth)> {
+    let credentials = target.credentials.as_ref();
     let Some(group) = target.gateway_group.as_deref() else {
-        return Some((target.next_hop.clone(), LegAuth::default()));
+        return Some((target.next_hop.clone(), leg_auth(None, credentials)));
     };
     match group_next_hop(group, state) {
-        Ok(member) => Some((Some(member), LegAuth::through_group(group))),
+        Ok(member) => Some((Some(member), leg_auth(Some(group), credentials))),
         Err(refusal) => {
             warn!(
                 call_id = %call_id,
@@ -158,10 +163,24 @@ mod tests {
     #[test]
     fn a_leg_through_a_group_authenticates_as_it_and_one_through_none_names_none() {
         assert_eq!(
-            leg_auth_through(Some("trunk-b")).gateway_group.as_deref(),
+            leg_auth(Some("trunk-b"), None).gateway_group.as_deref(),
             Some("trunk-b")
         );
-        assert!(leg_auth_through(None).gateway_group.is_none());
+        assert!(leg_auth(None, None).gateway_group.is_none());
+    }
+
+    #[test]
+    fn a_leg_given_credentials_keeps_them_beside_its_group() {
+        let own = Arc::new(crate::b2bua::leg_auth::LegCredentials::new(
+            Arc::new(crate::auth::StoredCredentials {
+                username: "org-7".to_string(),
+                secret: crate::auth::StoredSecret::Password("p".to_string()),
+            }),
+            crate::b2bua::leg_auth::CredentialSource::Leg,
+        ));
+        let auth = leg_auth(Some("trunk-b"), Some(&own));
+        assert_eq!(auth.gateway_group.as_deref(), Some("trunk-b"));
+        assert_eq!(auth.credentials, Some(own));
     }
 
     #[test]

@@ -148,6 +148,11 @@ pub struct TransferDial {
     /// `bad_request`. A group it does not know is `not_found`, one with every
     /// member down `unavailable`, and the REFER stays pending.
     pub gateway_group: Option<String>,
+    /// Digest credentials the new leg answers its challenges with, as
+    /// [`DialTarget::credentials`](crate::sip::DialTarget::credentials) on a
+    /// dial. Not for a [`TransferTarget::Aor`]: the server refuses it with
+    /// `bad_request`.
+    pub credentials: Option<crate::Credentials>,
 }
 
 impl TransferDial {
@@ -166,6 +171,9 @@ impl TransferDial {
             if let Some(value) = value {
                 args.insert(name.to_string(), json!(value));
             }
+        }
+        if let Some(credentials) = &self.credentials {
+            args.insert("credentials".to_string(), credentials.to_json());
         }
         if let Some(privacy) = self.privacy {
             args.insert("privacy".to_string(), json!(privacy.as_str()));
@@ -495,6 +503,7 @@ mod tests {
             contact_user: None,
             session_modification: Some(crate::SessionModification::Barred),
             gateway_group: None,
+            credentials: None,
         };
         assert_eq!(
             args_of(&dial),
@@ -524,6 +533,24 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(args_of(&inline), json!({ "format": "national" }));
+    }
+
+    /// The new leg's credentials go out as the object the server reads, at the
+    /// top level of the verb's arguments, and `Debug` never prints the
+    /// password.
+    #[test]
+    fn a_transfer_carries_the_new_legs_credentials() {
+        let dial = TransferDial {
+            credentials: Some(
+                crate::Credentials::new("org-7", "leg-secret").realm("carrier.example"),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(
+            args_of(&dial),
+            json!({ "credentials": {"username": "org-7", "password": "leg-secret", "realm": "carrier.example"} })
+        );
+        assert!(!format!("{dial:?}").contains("leg-secret"));
     }
 
     /// The gateway group the new leg goes through goes out under the name the

@@ -197,6 +197,22 @@ pub(super) fn dial(channel: &ChannelRef, command: &AdapterCommand) -> ControlRes
         }
     }
     apply_dial_gateway_group(&mut targets, gateway_group.as_deref());
+    // The credentials every URI target answers with unless it names its own.
+    match args
+        .as_object()
+        .map(super::credentials::parse_credentials)
+        .transpose()
+    {
+        Ok(credentials) => {
+            super::credentials::apply_dial_credentials(&mut targets, credentials.flatten().as_ref())
+        }
+        Err(message) => {
+            return ControlResult::error(
+                ControlErrorCode::BadRequest,
+                format!("dial args.{message}"),
+            )
+        }
+    }
     if targets.is_empty() {
         // Every AoR resolved to nothing. Distinct from a malformed request:
         // the app asked for something reasonable and nobody is registered.
@@ -555,10 +571,18 @@ pub(super) fn parse_dial_target(
     let route = parse_route_set(object)?;
     refuse_route_header(shaped.headers.keys())?;
     let gateway_group = parse_gateway_group(object).map_err(|error| format!("target {error}"))?;
+    let credentials =
+        super::credentials::parse_credentials(object).map_err(|error| format!("target {error}"))?;
 
     if let Some(aor) = object.get("aor").and_then(|v| v.as_str()) {
         if gateway_group.is_some() {
             return Err(format!("target {GATEWAY_GROUP_WITH_AOR}"));
+        }
+        if credentials.is_some() {
+            return Err(format!(
+                "target {}",
+                super::credentials::CREDENTIALS_WITH_AOR
+            ));
         }
         // Each branch of an AoR is routed over its own binding's Path, which
         // is the route set that contact needs. One named here would have to
@@ -609,6 +633,7 @@ pub(super) fn parse_dial_target(
         uri: uri.to_string(),
         next_hop,
         gateway_group,
+        credentials,
         route,
         // A URI dialled as written names no registered AoR, even one that
         // happens to be a registered contact: only an `{aor}` target says whom

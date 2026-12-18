@@ -186,6 +186,12 @@ reported as a failure. That is damage control, not a substitute for closing.
   `replace_peer` does the same (on `dial` it is the default for every `{"uri"}`
   target naming neither). Beside `next_hop` or on an `aor` it raises `ValueError`;
   an unknown group is `not_found`, one with no member up `unavailable`.
+  A `{"uri"}` target's `"credentials"`, or `credentials=` on the same verbs, gives
+  the leg digest credentials of its own, a `siphon_control.Credentials(username,
+  password, realm=None)` or a dict of those keys: it answers its challenges, and
+  its dialog's, with them ahead of its group's. With a realm a challenge naming
+  another goes unanswered and the leg ends `unauthorized`. On an `aor` they raise
+  `ValueError`. `repr()` shows the password as `***`.
   Any target may also carry `"verify_server"` (a bool): verify the server
   certificate when that leg opens a new outbound TLS connection, over the gateway it
   routes to and the server's `tls.verify_server`.

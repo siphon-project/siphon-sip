@@ -198,6 +198,16 @@ pub fn retry_originated_refer_with_credentials(
     else {
         return false;
     };
+    // Credentials the leg was given for one realm answer that realm alone.
+    if state
+        .call_actors
+        .clone_leg(&pending.call_id, pending.on_a_leg)
+        .is_some_and(|leg| !leg_answers_realm(&leg, &challenge.realm))
+    {
+        warn!(call_id = %pending.call_id, status = status_code, realm = %challenge.realm,
+            "B2BUA: REFER challenged, not retried: the leg's credentials are for another realm");
+        return false;
+    }
 
     let Some(cseq) = state
         .call_actors

@@ -1273,7 +1273,10 @@ fn place_leg(
         // Through the gateway group the target names, a member of which is its
         // next hop; with none, its credentials are whatever the gateway its URI
         // routes to holds, if only one does.
-        auth: super::dial_gateway_group::leg_auth_through(target.gateway_group.as_deref()),
+        auth: super::dial_gateway_group::leg_auth(
+            target.gateway_group.as_deref(),
+            target.credentials.as_ref(),
+        ),
     };
     let prepared = match prepare_originate_routed(state, params, &route) {
         Ok(prepared) => prepared,

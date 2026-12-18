@@ -5,11 +5,14 @@
  * `module` omission for substrate verbs, same `null` target/args.
  */
 
+import { inspect } from "node:util";
+
 import { describe, it, expect } from "vitest";
 
 import { AsyncQueue } from "../src/internal";
 import {
   Call,
+  Credentials,
   encodeCommand,
   isBridgeFinal,
   isDialFinal,
@@ -1937,6 +1940,72 @@ describe("gatewayGroup names the configured group a leg goes through", () => {
       { mode: "terminate", target: "sip:+15550100@trunk.example", gateway_group: "trunk-b" },
       { target: "sip:+15550100@trunk.example", gateway_group: "trunk-b" },
     ]);
+  });
+});
+
+describe("credentials answer one leg's challenges and never show their password", () => {
+  const PASSWORD = "leg-password-77";
+  const wire = { username: "+15550100", password: PASSWORD, realm: "carrier.example" };
+
+  it("a dial target and the dial default send them, and an aor target refuses them", () => {
+    const own = new Credentials("+15550100", PASSWORD, "carrier.example");
+    expect(dialArgs([{ uri: "sip:+15550199@carrier.example", credentials: own }])).toEqual({
+      targets: [{ uri: "sip:+15550199@carrier.example", credentials: wire }],
+    });
+    expect(
+      dialArgs([{ uri: "sip:+15550199@carrier.example" }], {
+        credentials: new Credentials("+15550101", PASSWORD),
+      }),
+    ).toEqual({
+      targets: ["sip:+15550199@carrier.example"],
+      credentials: { username: "+15550101", password: PASSWORD },
+    });
+    expect(() => dialArgs([{ aor: "sip:204@pbx.example", credentials: own } as never])).toThrow(
+      /credentials/,
+    );
+  });
+
+  it("a plain object is refused and the refusal never quotes the password", () => {
+    let message = "";
+    try {
+      dialArgs([{ uri: "sip:+15550199@carrier.example", credentials: wire as never }]);
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toMatch(/credentials/);
+    expect(message).not.toContain(PASSWORD);
+    expect(() => new Credentials("+15550100", "")).toThrow(/password/);
+  });
+
+  it("originate sends them, and an originate to an aor refuses them", () => {
+    const own = new Credentials("+15550100", PASSWORD, "carrier.example");
+    expect(
+      originateArgs("out-1", "sip:+15550199@carrier.example", { sdp: "v=0\r\n" }, { credentials: own }),
+    ).toMatchObject({ channel: "out-1", to: "sip:+15550199@carrier.example", credentials: wire });
+    expect(() =>
+      originateAorArgs("out-2", "sip:204@pbx.example", { sdp: "v=0\r\n" }, { credentials: own }),
+    ).toThrow(/credentials/);
+  });
+
+  it("acceptRefer and replacePeer send them for the new leg", async () => {
+    const transport = new RecordingTransport();
+    const call = makeCall(transport);
+    const own = new Credentials("+15550100", PASSWORD, "carrier.example");
+    await call.acceptRefer({ mode: "terminate", target: "sip:+15550199@carrier.example", credentials: own });
+    await call.replacePeer("sip:+15550199@carrier.example", { credentials: own });
+    expect(transport.calls.map((recorded) => recorded.args)).toEqual([
+      { mode: "terminate", target: "sip:+15550199@carrier.example", credentials: wire },
+      { target: "sip:+15550199@carrier.example", credentials: wire },
+    ]);
+  });
+
+  it("inspect, String and JSON.stringify show no password", () => {
+    const own = new Credentials("+15550100", PASSWORD, "carrier.example");
+    for (const shown of [inspect(own), String(own), `${own}`, JSON.stringify(own), JSON.stringify({ own })]) {
+      expect(shown).not.toContain(PASSWORD);
+      expect(shown).toContain("+15550100");
+    }
+    expect(Object.keys(own)).not.toContain("password");
   });
 });
 

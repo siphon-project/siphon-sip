@@ -44,15 +44,15 @@ pub(super) fn check_branch_contact_hosts(targets: &mut [DialTarget]) -> Result<(
 /// [`b2bua_originate_prepare`] presenting `contact_host` as the host and
 /// `contact_user` as the user part of siphon's own Contact on the call, with
 /// `media_flags` over the anchor profile, the callee's `session_modification`,
-/// and the `gateway_group` the call goes through (the `originate` verb's
-/// arguments of those names).
+/// and `auth`, the `gateway_group` the call goes through and the `credentials`
+/// it answers with (the `originate` verb's arguments of those names).
 pub(crate) fn b2bua_originate_prepare_with_contact_host(
     params: OriginateParams,
     contact_host: Option<String>,
     contact_user: Option<String>,
     media_flags: Option<crate::rtpengine::media_flags::MediaFlags>,
     session_modification: Option<crate::b2bua::session_modification::SessionModification>,
-    gateway_group: Option<String>,
+    auth: crate::b2bua::leg_auth::LegAuth,
 ) -> Result<PreparedOriginate, OriginateError> {
     let Some(control) = B2BUA_CONTROL.get() else {
         return Err(OriginateError::Unavailable(
@@ -66,15 +66,16 @@ pub(crate) fn b2bua_originate_prepare_with_contact_host(
         contact_user,
         media_flags,
         session_modification,
-        gateway_group,
+        auth,
     )
 }
 
 /// [`prepare_originate`] presenting `contact_host` as the host and
 /// `contact_user` as the user part of siphon's own Contact on the call, with
 /// `media_flags` over the anchor profile, the callee's `session_modification`,
-/// and the call sent through `gateway_group`, a member of which is its next hop
-/// and whose credentials alone answer the callee's challenge.
+/// and `auth`: the gateway group the call is sent through, a member of which is
+/// its next hop and whose credentials answer the callee's challenge, unless
+/// `auth` carries credentials of the leg's own, which answer instead.
 pub(crate) fn prepare_originate_with_contact_host(
     state: &DispatcherState,
     params: OriginateParams,
@@ -82,7 +83,7 @@ pub(crate) fn prepare_originate_with_contact_host(
     contact_user: Option<String>,
     media_flags: Option<crate::rtpengine::media_flags::MediaFlags>,
     session_modification: Option<crate::b2bua::session_modification::SessionModification>,
-    gateway_group: Option<String>,
+    auth: crate::b2bua::leg_auth::LegAuth,
 ) -> Result<PreparedOriginate, OriginateError> {
     prepare_originate_routed(
         state,
@@ -92,7 +93,7 @@ pub(crate) fn prepare_originate_with_contact_host(
             contact_user,
             media_flags,
             session_modification,
-            auth: super::dial_gateway_group::leg_auth_through(gateway_group.as_deref()),
+            auth,
             ..OriginateRoute::default()
         },
     )

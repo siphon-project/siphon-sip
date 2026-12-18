@@ -21,6 +21,10 @@ pub struct DialTarget {
     /// credentials and no other's. Never set beside `next_hop`, nor on a
     /// registered AoR's contact, which is reached over its own flow.
     pub gateway_group: Option<String>,
+    /// Digest credentials this branch answers its challenges with, given by
+    /// whoever placed it: ahead of the script's and the gateway's, and in the
+    /// dialog too. Never set on a registered AoR's contact.
+    pub credentials: Option<Arc<crate::b2bua::leg_auth::LegCredentials>>,
     /// Captured inbound flow for a registered contact (RFC 5626 §5.3). The only
     /// way to reach a phone that registered over TCP, TLS or WebSocket behind
     /// NAT, which is why an AoR target resolves to one per contact.

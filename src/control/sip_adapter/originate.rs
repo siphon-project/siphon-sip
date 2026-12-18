@@ -26,8 +26,10 @@ pub(super) trait OriginatePlacer {
     /// host and `contact_user` as the user part of siphon's own Contact when
     /// they name one, and anchoring it with `media_flags` over its profile.
     /// `session_modification` bars or allows re-INVITE and UPDATE toward the
-    /// callee; `None` takes its gateway group's default. `gateway_group` sends
-    /// the call through a member of that group, as its account.
+    /// callee; `None` takes its gateway group's default. `auth` sends the call
+    /// through a member of its gateway group, as its account, and carries any
+    /// credentials of the leg's own, which answer the callee's challenges
+    /// instead.
     fn prepare(
         &self,
         params: OriginateParams,
@@ -35,7 +37,7 @@ pub(super) trait OriginatePlacer {
         contact_user: Option<String>,
         media_flags: Option<MediaFlags>,
         session_modification: Option<crate::b2bua::session_modification::SessionModification>,
-        gateway_group: Option<String>,
+        auth: crate::b2bua::leg_auth::LegAuth,
     ) -> Result<PreparedOriginate, OriginateError>;
     /// Send a staged call's INVITE.
     fn dial(&self, prepared: &PreparedOriginate) -> bool;
@@ -60,7 +62,7 @@ impl OriginatePlacer for RunningB2bua {
         contact_user: Option<String>,
         media_flags: Option<MediaFlags>,
         session_modification: Option<crate::b2bua::session_modification::SessionModification>,
-        gateway_group: Option<String>,
+        auth: crate::b2bua::leg_auth::LegAuth,
     ) -> Result<PreparedOriginate, OriginateError> {
         crate::dispatcher::b2bua_originate_prepare_with_contact_host(
             params,
@@ -68,7 +70,7 @@ impl OriginatePlacer for RunningB2bua {
             contact_user,
             media_flags,
             session_modification,
-            gateway_group,
+            auth,
         )
     }
 
@@ -247,6 +249,28 @@ pub(super) fn originate_on(
             )
         }
     };
+    // Digest credentials of the leg's own, which answer the callee's
+    // challenges ahead of the gateway's. For one URI only, as a group is.
+    let credentials = match args
+        .as_object()
+        .map(super::credentials::parse_credentials)
+        .transpose()
+    {
+        Ok(credentials) => credentials.flatten(),
+        Err(error) => {
+            return ControlResult::error(
+                ControlErrorCode::BadRequest,
+                format!("originate args.{error}"),
+            )
+        }
+    };
+    if credentials.is_some() && matches!(target, OriginateTarget::Aor { .. }) {
+        return ControlResult::error(
+            ControlErrorCode::BadRequest,
+            "originate args.credentials applies to args.to: args.aor reaches each phone over \
+             the flow it registered on",
+        );
+    }
     if gateway_group.is_some() {
         if matches!(target, OriginateTarget::Aor { .. }) {
             return ControlResult::error(
@@ -362,7 +386,7 @@ pub(super) fn originate_on(
         contact_user,
         media_flags,
         session_modification,
-        gateway_group,
+        crate::b2bua::leg_auth::LegAuth::new(gateway_group.as_deref(), credentials),
     ) {
         Ok(prepared) => prepared,
         Err(error) => return originate_error(error),
@@ -938,7 +962,7 @@ pub(crate) mod staged {
                 Option<String>,
                 Option<crate::rtpengine::media_flags::MediaFlags>,
                 Option<crate::b2bua::session_modification::SessionModification>,
-                Option<String>,
+                crate::b2bua::leg_auth::LegAuth,
             ) -> Result<PreparedOriginate, OriginateError>
             + Send
             + Sync,
@@ -975,7 +999,7 @@ pub(crate) mod staged {
             contact_user: Option<String>,
             media_flags: Option<crate::rtpengine::media_flags::MediaFlags>,
             session_modification: Option<crate::b2bua::session_modification::SessionModification>,
-            gateway_group: Option<String>,
+            auth: crate::b2bua::leg_auth::LegAuth,
         ) -> Result<PreparedOriginate, OriginateError> {
             (self.prepare)(
                 params,
@@ -983,7 +1007,7 @@ pub(crate) mod staged {
                 contact_user,
                 media_flags,
                 session_modification,
-                gateway_group,
+                auth,
             )
         }
 

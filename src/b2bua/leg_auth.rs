@@ -68,6 +68,15 @@ impl LegAuth {
             credentials: None,
         }
     }
+
+    /// A leg routed through `group` when it names one, answering with
+    /// `credentials` of its own when given.
+    pub fn new(group: Option<&str>, credentials: Option<Arc<LegCredentials>>) -> Self {
+        Self {
+            gateway_group: group.map(Arc::from),
+            credentials,
+        }
+    }
 }
 
 #[cfg(test)]

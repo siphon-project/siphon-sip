@@ -411,7 +411,8 @@ impl Call {
     /// server refuses the two together. `contact_host` / `contact_user` name
     /// siphon's Contact on that leg, as on a `dial` target. `gateway_group`
     /// sends that leg through a member of the configured gateway group, as its
-    /// account, as on a `dial` target (not with `next_hop` or `aor`). All of
+    /// account, and `credentials` answers its challenges, as on a `dial`
+    /// target (neither with `aor`, nor a group with `next_hop`). All of
     /// these and `aor` apply to `mode="terminate"`; `"transparent"` dials no
     /// leg.
     ///
@@ -428,7 +429,7 @@ impl Call {
         target=None, next_hop=None, mode=None, profile=None, *, aor=None, from_uri=None,
         from_display=None, p_asserted_identity=None, privacy=None, headers=None, timeout=None,
         number_policy=None, format=None, route=None, contact_host=None, contact_user=None,
-        session_modification=None, gateway_group=None,
+        session_modification=None, gateway_group=None, credentials=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn accept_refer<'py>(
@@ -452,12 +453,14 @@ impl Call {
         contact_user: Option<String>,
         session_modification: Option<String>,
         gateway_group: Option<String>,
+        credentials: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         if mode.as_deref() == Some("controller") {
             let dials_a_leg = target.is_some()
                 || aor.is_some()
                 || next_hop.is_some()
                 || gateway_group.is_some()
+                || credentials.is_some()
                 || profile.is_some()
                 || from_uri.is_some()
                 || from_display.is_some()
@@ -495,14 +498,12 @@ impl Call {
             privacy: extract_privacy("accept_refer", privacy)?,
             number_policy,
             format,
-            headers: headers
-                .map(|headers| extract_headers(&headers))
-                .transpose()?
-                .unwrap_or_default(),
+            headers: crate::args::optional_headers(headers)?,
             contact_host,
             contact_user,
             session_modification: crate::args::session_modification_named(session_modification)?,
             gateway_group,
+            credentials: crate::credentials::extract_credentials(credentials.as_ref())?,
         };
         let call = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
@@ -680,7 +681,7 @@ impl Call {
         target=None, next_hop=None, replace_a_leg=None, profile=None, timeout=None, *, aor=None,
         from_uri=None, from_display=None, p_asserted_identity=None, privacy=None, headers=None,
         number_policy=None, format=None, route=None, contact_host=None, contact_user=None,
-        session_modification=None, gateway_group=None,
+        session_modification=None, gateway_group=None, credentials=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn replace_peer<'py>(
@@ -704,6 +705,7 @@ impl Call {
         contact_user: Option<String>,
         session_modification: Option<String>,
         gateway_group: Option<String>,
+        credentials: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let Some(target) = transfer_target("replace_peer", target, aor, route)? else {
             return Err(pyo3::exceptions::PyValueError::new_err(
@@ -718,14 +720,12 @@ impl Call {
             privacy: extract_privacy("replace_peer", privacy)?,
             number_policy,
             format,
-            headers: headers
-                .map(|headers| extract_headers(&headers))
-                .transpose()?
-                .unwrap_or_default(),
+            headers: crate::args::optional_headers(headers)?,
             contact_host,
             contact_user,
             session_modification: crate::args::session_modification_named(session_modification)?,
             gateway_group,
+            credentials: crate::credentials::extract_credentials(credentials.as_ref())?,
         };
         let call = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
@@ -1229,8 +1229,8 @@ impl Call {
     /// group's credentials alone. ``gateway_group`` on the dial is the group of
     /// every ``{"uri": ...}`` target naming neither a group nor a ``next_hop``.
     /// Beside ``next_hop`` or on an ``{"aor": ...}`` it raises ``ValueError``;
-    /// the server refuses a group it does not know with ``not_found`` and one
-    /// with every member down with ``unavailable``, before any branch rings.
+    /// an unknown group is ``not_found``, one with no member up ``unavailable``.
+    /// ``"credentials"`` answer its challenges first; ``credentials=`` is every target's.
     ///
     /// Either form may carry ``"reroute_after_progress"``, a ``bool`` (anything
     /// else raises ``TypeError``), sent only when given. The server's default
@@ -1324,6 +1324,7 @@ impl Call {
         caller_contact_user=None,
         offer=None,
         gateway_group=None,
+        credentials=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn dial<'py>(
@@ -1346,14 +1347,12 @@ impl Call {
         caller_contact_user: Option<String>,
         offer: Option<String>,
         gateway_group: Option<String>,
+        credentials: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let options = DialOptions {
             strategy: extract_dial_strategy(strategy)?,
             timeout_secs: timeout,
-            headers: headers
-                .map(|headers| extract_headers(&headers))
-                .transpose()?
-                .unwrap_or_default(),
+            headers: crate::args::optional_headers(headers)?,
             profile,
             from: from_uri,
             from_display,
@@ -1364,6 +1363,7 @@ impl Call {
             caller_contact_user,
             offer: extract_dial_offer(offer)?,
             gateway_group,
+            credentials: crate::credentials::extract_credentials(credentials.as_ref())?,
         };
         let dial_targets = extract_dial_targets(&targets)?;
         let call = self.inner.clone();

@@ -162,6 +162,8 @@ fn extract_dial_target(item: &Bound<'_, PyAny>) -> PyResult<DialTarget> {
     let aor = optional_string(dict, "aor")?;
     let next_hop = optional_string(dict, "next_hop")?;
     let gateway_group = optional_string(dict, "gateway_group")?;
+    let credentials =
+        crate::credentials::extract_credentials(dict.get_item("credentials")?.as_ref())?;
     let to = optional_string(dict, "to")?;
     let contact_host = optional_string(dict, "contact_host")?;
     let contact_user = optional_string(dict, "contact_user")?;
@@ -206,6 +208,7 @@ fn extract_dial_target(item: &Bound<'_, PyAny>) -> PyResult<DialTarget> {
             uri,
             next_hop,
             gateway_group,
+            credentials,
             headers: Vec::new(),
             identity: TargetIdentity::default(),
             to: None,
@@ -228,12 +231,13 @@ fn extract_dial_target(item: &Bound<'_, PyAny>) -> PyResult<DialTarget> {
                      over its own contact's captured flow",
                 ));
             }
-            if gateway_group.is_some() {
+            if gateway_group.is_some() || credentials.is_some() {
                 // A registered phone is reached over the flow it registered on,
-                // never through a trunk's group; the server refuses the pair.
+                // never through a trunk's group nor as an account; the server
+                // refuses either.
                 return Err(PyValueError::new_err(
-                    "an aor target takes no \"gateway_group\": each of its branches \
-                     routes over its own contact's captured flow",
+                    "an aor target takes no \"gateway_group\" or \"credentials\": each of \
+                     its branches routes over its own contact's captured flow",
                 ));
             }
             if !route.is_empty() {
@@ -573,6 +577,13 @@ pub(crate) fn parse_peer_hangup(policy: Option<String>) -> PyResult<Option<PeerH
 /// Extract a `{name: value}` header dict into ordered string pairs.
 pub(crate) fn extract_headers(object: &Bound<'_, PyAny>) -> PyResult<Vec<(String, String)>> {
     extract_string_pairs(object, "headers")
+}
+
+/// A verb's optional `headers=`: none is no headers.
+pub(crate) fn optional_headers(
+    headers: Option<Bound<'_, PyAny>>,
+) -> PyResult<Vec<(String, String)>> {
+    headers.map_or_else(|| Ok(Vec::new()), |headers| extract_headers(&headers))
 }
 
 /// Extract a `{str: str}` dict named `what` into ordered string pairs.

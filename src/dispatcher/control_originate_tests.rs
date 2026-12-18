@@ -74,7 +74,7 @@ pub(super) fn controller_on(app: &str, dispatcher: TestDispatcher) -> Controller
                       contact_user,
                       media_flags,
                       session_modification,
-                      gateway_group| {
+                      auth| {
                     prepare_originate_with_contact_host(
                         &staged_on.state,
                         params,
@@ -82,7 +82,7 @@ pub(super) fn controller_on(app: &str, dispatcher: TestDispatcher) -> Controller
                         contact_user,
                         media_flags,
                         session_modification,
-                        gateway_group,
+                        auth,
                     )
                 },
             ),
