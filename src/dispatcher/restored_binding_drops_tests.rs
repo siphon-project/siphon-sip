@@ -149,7 +149,10 @@ fn dropped_proxy_binding(
         )
         .expect("saved");
     let mut contact = registrar.lookup(aor).into_iter().next().expect("bound");
-    contact.auth_user = Some("001010000000009@ims.example.com".into());
+    contact.auth = crate::registrar::BindingAuth::new(
+        Some("001010000000009@ims.example.com".to_string()),
+        None,
+    );
     crate::registrar::restore_eviction::EvictedBinding {
         aor: aor.to_string(),
         contact,

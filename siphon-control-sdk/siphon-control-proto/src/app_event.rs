@@ -205,6 +205,17 @@ pub struct RegistrationContact {
     /// The CSeq number of the REGISTER that last wrote the binding.
     #[serde(default)]
     pub cseq: Option<u32>,
+    /// The identity the REGISTER authenticated as (its `request.auth_user`),
+    /// when it authenticated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_user: Option<String>,
+    /// The digest username the device answered with, verbatim. With several
+    /// credentials registering one AoR, this is what tells the devices apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_username: Option<String>,
+    /// The realm of that digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_realm: Option<String>,
 }
 
 /// The `payload` of a `RegistrationChanged` event (`events: [registration]`):
@@ -357,7 +368,10 @@ mod tests {
                 "reg_id": 1,
                 "path": ["<sip:edge.example.com;lr>"],
                 "call_id": "register-call",
-                "cseq": 42
+                "cseq": 42,
+                "auth_user": "201",
+                "auth_username": "201-desk",
+                "auth_realm": "example.com"
             }]
         }))
         .expect("parses");
@@ -374,6 +388,9 @@ mod tests {
         assert_eq!(contact.path, vec!["<sip:edge.example.com;lr>".to_string()]);
         assert_eq!(contact.call_id.as_deref(), Some("register-call"));
         assert_eq!(contact.cseq, Some(42));
+        assert_eq!(contact.auth_user.as_deref(), Some("201"));
+        assert_eq!(contact.auth_username.as_deref(), Some("201-desk"));
+        assert_eq!(contact.auth_realm.as_deref(), Some("example.com"));
     }
 
     #[test]
@@ -388,6 +405,7 @@ mod tests {
         assert_eq!(payload.instance_epoch, None);
         assert_eq!(payload.contacts[0].received, None);
         assert!(payload.contacts[0].path.is_empty());
+        assert_eq!(payload.contacts[0].auth_username, None);
     }
 
     #[test]

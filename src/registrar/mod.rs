@@ -216,14 +216,55 @@ pub struct Contact {
     /// lookups so an MT INVITE never gets sent to the AS by mistake
     /// (TS 24.229 §5.4.2.1.2).
     pub kind: ContactKind,
-    /// Who the REGISTER that stored this binding authenticated as: its
-    /// `request.auth_user` (the IMPI, in IMS). `None` when it was saved without
-    /// one, and for `save_proxy` caches and AS records. A protected
-    /// re-/de-REGISTER is trusted without a challenge only from this identity
-    /// (`auth.verify_integrity_protected`), so `None` means it is challenged.
+    /// Who the REGISTER that stored this binding authenticated as, and the
+    /// digest credential it verified with. `None` when it authenticated
+    /// nobody, and for `save_proxy` caches and AS records. Read through
+    /// [`auth_user`](Self::auth_user), [`auth_username`](Self::auth_username)
+    /// and [`auth_realm`](Self::auth_realm).
     ///
-    /// `Box<str>` for the same reason as `call_id`.
-    pub auth_user: Option<Box<str>>,
+    /// One box for all three: most bindings carry none of them, and inline
+    /// each would cost every binding in the table 16 bytes whether set or not.
+    pub auth: Option<Box<BindingAuth>>,
+}
+
+/// How a binding's REGISTER authenticated. See [`Contact::auth`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BindingAuth {
+    /// The identity it authenticated as: its `request.auth_user` (the IMPI, in
+    /// IMS). A protected re-/de-REGISTER is trusted without a challenge only
+    /// from this identity (`auth.verify_integrity_protected`), so `None` means
+    /// it is challenged.
+    pub identity: Option<Box<str>>,
+    /// The digest username the device answered with, verbatim. Differs from
+    /// `identity` when the script (or `auth.database.identity_column`) maps
+    /// several credentials onto one identity, which is how one AoR is
+    /// registered by several devices with credentials of their own.
+    pub username: Option<Box<str>>,
+    /// The realm of that digest, when one was known.
+    pub realm: Option<Box<str>>,
+}
+
+impl BindingAuth {
+    /// From what a REGISTER carried: the identity (`request.auth_user`) and
+    /// the verified digest credential (username, realm). `None` when there is
+    /// neither.
+    pub fn new(
+        identity: Option<String>,
+        credential: Option<(String, Option<String>)>,
+    ) -> Option<Box<Self>> {
+        let (username, realm) = match credential {
+            Some((username, realm)) => (Some(username), realm),
+            None => (None, None),
+        };
+        if identity.is_none() && username.is_none() {
+            return None;
+        }
+        Some(Box::new(Self {
+            identity: identity.map(String::into_boxed_str),
+            username: username.map(String::into_boxed_str),
+            realm: realm.map(String::into_boxed_str),
+        }))
+    }
 }
 
 /// `contact_uri` parsed for [`same_contact`], angle brackets allowed.
@@ -284,6 +325,25 @@ fn push_binding(contacts: &mut Vec<Contact>, contact: Contact) {
 }
 
 impl Contact {
+    /// The identity the REGISTER that stored this binding authenticated as.
+    pub fn auth_user(&self) -> Option<&str> {
+        self.auth
+            .as_deref()
+            .and_then(|auth| auth.identity.as_deref())
+    }
+
+    /// The digest username this binding was registered with.
+    pub fn auth_username(&self) -> Option<&str> {
+        self.auth
+            .as_deref()
+            .and_then(|auth| auth.username.as_deref())
+    }
+
+    /// The realm of the digest this binding was registered with.
+    pub fn auth_realm(&self) -> Option<&str> {
+        self.auth.as_deref().and_then(|auth| auth.realm.as_deref())
+    }
+
     /// Stable id of the siphon instance that accepted this REGISTER.
     pub fn instance_id(&self) -> Option<&str> {
         self.instance.as_ref().map(|identity| identity.id.as_str())
@@ -949,6 +1009,7 @@ impl Registrar {
                 params,
                 // A proxy cache of an upstream grant: siphon authenticated nobody.
                 auth_user: None,
+                auth_credential: None,
             }],
             false,
         )
@@ -1119,7 +1180,7 @@ impl Registrar {
             entry.value().iter().any(|contact| {
                 contact.kind == ContactKind::Ue
                     && !contact.is_expired()
-                    && contact.auth_user.as_deref() == Some(auth_user)
+                    && contact.auth_user() == Some(auth_user)
             })
         })
     }
@@ -1208,7 +1269,7 @@ impl Registrar {
                 if contact.kind != ContactKind::Ue || contact.is_expired() {
                     return false;
                 }
-                match (auth_user, contact.auth_user.as_deref()) {
+                match (auth_user, contact.auth_user()) {
                     (Some(presented), Some(registered)) => presented == registered,
                     _ => contact.source_addr == Some(source),
                 }
@@ -1440,7 +1501,7 @@ impl Registrar {
             inbound_local_addr: None,
             inbound_connection_id: None,
             params,
-            auth_user: None,
+            auth: None,
             kind: ContactKind::As,
         };
 
@@ -1963,7 +2024,7 @@ impl Registrar {
             inbound_local_addr: None,
             inbound_connection_id: None,
             params: Vec::new(),
-            auth_user: None,
+            auth: None,
             kind: ContactKind::Ue,
         };
 
@@ -3349,7 +3410,7 @@ mod tests {
             inbound_local_addr: None,
             inbound_connection_id: None,
             params: Vec::new(),
-            auth_user: None,
+            auth: None,
             kind: ContactKind::Ue,
         };
         assert!(
@@ -3400,7 +3461,7 @@ mod tests {
             inbound_local_addr: None,
             inbound_connection_id: None,
             params: Vec::new(),
-            auth_user: None,
+            auth: None,
             kind: ContactKind::Ue,
         };
         // Just registered — remaining should be very close to 3600
@@ -3432,7 +3493,7 @@ mod tests {
                 inbound_local_addr: None,
                 inbound_connection_id: None,
                 params: Vec::new(),
-                auth_user: None,
+                auth: None,
                 kind: ContactKind::Ue,
             };
             registrar
@@ -3491,7 +3552,7 @@ mod tests {
             inbound_local_addr: None,
             inbound_connection_id: None,
             params: Vec::new(),
-            auth_user: None,
+            auth: None,
             kind: ContactKind::Ue,
         };
         registrar
@@ -3621,7 +3682,7 @@ mod tests {
             inbound_local_addr: None,
             inbound_connection_id: None,
             params: Vec::new(),
-            auth_user: None,
+            auth: None,
             kind: ContactKind::Ue,
         };
         registrar
@@ -5229,7 +5290,7 @@ mod tests {
             inbound_local_addr: Some("127.0.0.1:5066".parse().unwrap()),
             inbound_connection_id: Some(42),
             params: vec![],
-            auth_user: None,
+            auth: None,
             kind: ContactKind::Ue,
         };
         registrar
@@ -5269,7 +5330,7 @@ mod tests {
             inbound_local_addr: Some("127.0.0.1:5066".parse().unwrap()),
             inbound_connection_id: Some(7),
             params: vec![],
-            auth_user: None,
+            auth: None,
             kind: ContactKind::Ue,
         };
         registrar
@@ -5311,7 +5372,7 @@ mod tests {
             inbound_local_addr: Some("127.0.0.1:5066".parse().unwrap()),
             inbound_connection_id: Some(7),
             params: vec![],
-            auth_user: None,
+            auth: None,
             kind: ContactKind::Ue,
         };
         registrar.bindings.entry(aor).or_default().push(stale);
@@ -5406,7 +5467,7 @@ mod tests {
             inbound_local_addr: Some("127.0.0.1:5066".parse().unwrap()),
             inbound_connection_id: Some(1),
             params: vec![],
-            auth_user: None,
+            auth: None,
             kind: ContactKind::Ue,
         };
         registrar
@@ -5865,7 +5926,7 @@ mod tests {
             inbound_local_addr: None,
             inbound_connection_id: None,
             params: vec![],
-            auth_user: None,
+            auth: None,
             kind: ContactKind::Ue,
         };
         let live_as = Contact {
@@ -5887,7 +5948,7 @@ mod tests {
             inbound_local_addr: None,
             inbound_connection_id: None,
             params: vec![("+g.3gpp.smsip".to_string(), None)],
-            auth_user: None,
+            auth: None,
             kind: ContactKind::As,
         };
         registrar
@@ -5926,7 +5987,7 @@ mod tests {
             inbound_local_addr: None,
             inbound_connection_id: None,
             params: vec![],
-            auth_user: None,
+            auth: None,
             kind: ContactKind::As,
         };
         registrar.bindings.entry(aor).or_default().push(as_only);
@@ -6006,6 +6067,7 @@ mod tests {
                     flow: FlowCapture::default(),
                     params: Vec::new(),
                     auth_user: auth_user.map(str::to_string),
+                    auth_credential: None,
                 }],
                 false,
             )

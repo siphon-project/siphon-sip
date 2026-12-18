@@ -4288,7 +4288,7 @@ mod tests {
             inbound_connection_id: None,
             params: Vec::new(),
             kind: crate::registrar::ContactKind::Ue,
-            auth_user: None,
+            auth: None,
         };
         super::super::registrar::PyContact::from_rust_contact(&contact)
     }

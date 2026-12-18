@@ -66,7 +66,9 @@ static REGISTRANT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// the transport it arrived on, `client_transport` the one the client used to
 /// reach a front that declared a different one (PROXY protocol), absent
 /// otherwise. `call_id` and `cseq` are those of the REGISTER that last wrote
-/// the binding.
+/// the binding. `auth_user` is the identity it authenticated as (what
+/// `enforce_auth_aor_match` compared), `auth_username` and `auth_realm` the
+/// digest credential it verified with, verbatim; each is absent when not known.
 pub fn contact_payload(contact: &Contact) -> Value {
     let mut payload = json!({
         "uri": contact.uri.to_string(),
@@ -85,6 +87,15 @@ pub fn contact_payload(contact: &Contact) -> Value {
         .filter(|client| Some(*client) != contact.source_transport)
     {
         payload["client_transport"] = json!(client_transport.as_scheme());
+    }
+    if let Some(auth_user) = contact.auth_user() {
+        payload["auth_user"] = json!(auth_user);
+    }
+    if let Some(auth_username) = contact.auth_username() {
+        payload["auth_username"] = json!(auth_username);
+    }
+    if let Some(auth_realm) = contact.auth_realm() {
+        payload["auth_realm"] = json!(auth_realm);
     }
     payload
 }

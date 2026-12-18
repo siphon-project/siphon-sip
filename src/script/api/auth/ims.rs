@@ -388,7 +388,11 @@ impl PyAuth {
             resync = resync_data(auth_value, true);
             if resync.is_none() {
                 if let Some(verified) = Self::verify_stored_vector(auth_value, realm) {
-                    Python::attach(|python| request.borrow_mut(python).set_auth_user(verified));
+                    Python::attach(|python| {
+                        request
+                            .borrow_mut(python)
+                            .set_authenticated(verified, Some(realm.to_string()))
+                    });
                     return Ok(true);
                 }
             }

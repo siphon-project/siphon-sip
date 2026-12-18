@@ -96,6 +96,15 @@ pub struct StoredContact {
     pub kind: String,
     /// Identity that authenticated the binding; a row written before it loads as `None`.
     pub auth_user: Option<String>,
+    /// The digest username the device answered with, verbatim, when it differs
+    /// in meaning from `auth_user` (several credentials, one identity). Absent
+    /// from rows written before it existed and from bindings saved without a
+    /// verified digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_username: Option<String>,
+    /// The realm of that digest. Absent like `auth_username`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_realm: Option<String>,
 }
 
 fn default_contact_kind() -> String {
@@ -134,7 +143,9 @@ impl StoredContact {
             inbound_connection_id: contact.inbound_connection_id,
             params: contact.params.clone(),
             kind: contact.kind.as_str().to_string(),
-            auth_user: contact.auth_user.as_deref().map(str::to_string),
+            auth_user: contact.auth_user().map(str::to_string),
+            auth_username: contact.auth_username().map(str::to_string),
+            auth_realm: contact.auth_realm().map(str::to_string),
         }
     }
 
@@ -249,7 +260,12 @@ impl StoredContact {
                 "as" => super::ContactKind::As,
                 _ => super::ContactKind::Ue,
             },
-            auth_user: self.auth_user.as_deref().map(Box::from),
+            auth: super::BindingAuth::new(
+                self.auth_user.clone(),
+                self.auth_username
+                    .clone()
+                    .map(|username| (username, self.auth_realm.clone())),
+            ),
         })
     }
 }
@@ -1009,6 +1025,8 @@ pub(crate) mod tests {
             params: vec![],
             kind: "ue".to_string(),
             auth_user: None,
+            auth_realm: None,
+            auth_username: None,
         }
     }
 
@@ -1094,10 +1112,7 @@ pub(crate) mod tests {
         stored.auth_user = Some("001010000000001@ims.example.com".to_string());
 
         let contact = stored.to_contact().expect("non-expired");
-        assert_eq!(
-            contact.auth_user.as_deref(),
-            Some("001010000000001@ims.example.com")
-        );
+        assert_eq!(contact.auth_user(), Some("001010000000001@ims.example.com"));
         assert_eq!(
             StoredContact::from_contact(&contact).auth_user,
             stored.auth_user
@@ -1116,7 +1131,52 @@ pub(crate) mod tests {
         let stored: StoredContact =
             serde_json::from_value(row).expect("a row without auth_user still loads");
         assert_eq!(stored.auth_user, None);
-        assert_eq!(stored.to_contact().expect("non-expired").auth_user, None);
+        assert_eq!(stored.to_contact().expect("non-expired").auth_user(), None);
+    }
+
+    /// The digest credential a binding was registered with has to survive a
+    /// restart, or a restored binding can no longer be found (or removed) by
+    /// the credential that registered it.
+    #[test]
+    fn stored_contact_carries_the_auth_credential_both_ways() {
+        let mut stored = sample_stored_contact();
+        stored.auth_user = Some("alice".to_string());
+        stored.auth_username = Some("alice-desk".to_string());
+        stored.auth_realm = Some("example.com".to_string());
+
+        let contact = stored.to_contact().expect("non-expired");
+        assert_eq!(contact.auth_username(), Some("alice-desk"));
+        assert_eq!(contact.auth_realm(), Some("example.com"));
+        assert_eq!(contact.auth_user(), Some("alice"));
+
+        let written = StoredContact::from_contact(&contact);
+        assert_eq!(written.auth_username.as_deref(), Some("alice-desk"));
+        assert_eq!(written.auth_realm.as_deref(), Some("example.com"));
+        let json = serde_json::to_value(&written).expect("serializes");
+        assert_eq!(json["auth_username"], "alice-desk");
+        assert_eq!(json["auth_realm"], "example.com");
+    }
+
+    /// Rows written before the fields existed carry neither key and must still
+    /// load, with no credential.
+    #[test]
+    fn legacy_stored_contact_without_auth_credential_loads_as_none() {
+        let mut row = serde_json::to_value(sample_stored_contact()).expect("serializes");
+        let object = row.as_object_mut().expect("a JSON object");
+        object.remove("auth_username");
+        object.remove("auth_realm");
+        object.insert("auth_user".to_string(), serde_json::json!("alice"));
+
+        let stored: StoredContact =
+            serde_json::from_value(row).expect("a row without the credential still loads");
+        let contact = stored.to_contact().expect("non-expired");
+        assert!(contact.auth_username().is_none());
+        assert!(contact.auth_realm().is_none());
+        assert_eq!(contact.auth_user(), Some("alice"));
+        // And a binding without one writes no keys at all.
+        let json = serde_json::to_value(StoredContact::from_contact(&contact)).expect("serializes");
+        assert!(json.get("auth_username").is_none());
+        assert!(json.get("auth_realm").is_none());
     }
 
     #[test]
@@ -1329,6 +1389,8 @@ pub(crate) mod tests {
             params: vec![],
             kind: "ue".to_string(),
             auth_user: None,
+            auth_realm: None,
+            auth_username: None,
         };
         backend
             .save("sip:alice@example.com", &[stored])
@@ -1538,6 +1600,8 @@ pub(crate) mod tests {
                     params: vec![],
                     kind: "ue".to_string(),
                     auth_user: None,
+                    auth_realm: None,
+                    auth_username: None,
                 }],
             )
             .await
@@ -1568,6 +1632,8 @@ pub(crate) mod tests {
                         params: vec![],
                         kind: "ue".to_string(),
                         auth_user: None,
+                        auth_realm: None,
+                        auth_username: None,
                     },
                     StoredContact {
                         client_transport: None,
@@ -1591,6 +1657,8 @@ pub(crate) mod tests {
                         params: vec![],
                         kind: "ue".to_string(),
                         auth_user: None,
+                        auth_realm: None,
+                        auth_username: None,
                     },
                 ],
             )
@@ -1797,6 +1865,8 @@ pub(crate) mod tests {
                     params: vec![],
                     kind: "ue".to_string(),
                     auth_user: None,
+                    auth_realm: None,
+                    auth_username: None,
                 }],
             )
             .await
@@ -1844,6 +1914,8 @@ pub(crate) mod tests {
                     params: vec![],
                     kind: "ue".to_string(),
                     auth_user: None,
+                    auth_realm: None,
+                    auth_username: None,
                 }],
             )
             .await

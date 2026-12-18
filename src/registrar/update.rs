@@ -51,6 +51,9 @@ pub(crate) struct ContactUpdate {
     /// the binding from this REGISTER only, never carried over from the one it
     /// replaces.
     pub auth_user: Option<String>,
+    /// The digest credential this REGISTER verified with (username as sent,
+    /// realm). Recorded from this REGISTER only, like `auth_user`.
+    pub auth_credential: Option<(String, Option<String>)>,
 }
 
 /// What one staged Contact owes once the new binding list is committed.
@@ -259,6 +262,7 @@ impl Registrar {
             flow,
             params,
             auth_user,
+            auth_credential,
         } = update;
 
         if expires_secs > 0 && expires_secs < self.config.min_expires {
@@ -336,7 +340,7 @@ impl Registrar {
             inbound_connection_id,
             params,
             kind: ContactKind::Ue,
-            auth_user: auth_user.map(String::into_boxed_str),
+            auth: super::BindingAuth::new(auth_user, auth_credential),
         };
 
         // Replace the binding with the same +sip.instance first (RFC 5627 §4.2:
@@ -685,6 +689,7 @@ mod tests {
             flow: FlowCapture::default(),
             params: Vec::new(),
             auth_user: None,
+            auth_credential: None,
         }
     }
 
@@ -704,7 +709,7 @@ mod tests {
             .unwrap();
         registrar.set_associated_uris(aor, vec![aor.to_string(), alias.to_string()]);
 
-        assert_eq!(registrar.lookup(aor)[0].auth_user.as_deref(), Some(impi));
+        assert_eq!(registrar.lookup(aor)[0].auth_user(), Some(impi));
         assert!(registrar.is_registered_by(aor, impi));
         assert!(registrar.is_registered_by(alias, impi));
         assert!(!registrar.is_registered_by(aor, "001010000000002@ims.example.com"));
@@ -735,7 +740,7 @@ mod tests {
             .apply_register(aor, vec![update("192.0.2.10", 3600)], false)
             .unwrap();
 
-        assert_eq!(registrar.lookup(aor)[0].auth_user, None);
+        assert_eq!(registrar.lookup(aor)[0].auth_user(), None);
         assert!(!registrar.is_registered_by(aor, impi));
     }
 

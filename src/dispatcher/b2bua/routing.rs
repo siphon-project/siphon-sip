@@ -716,7 +716,7 @@ mod tests {
             inbound_connection_id: Some(connection_id),
             params: Vec::new(),
             kind: ContactKind::Ue,
-            auth_user: None,
+            auth: None,
         };
         let binding_flow = PyContact::from_rust_contact(&contact)
             .flow()

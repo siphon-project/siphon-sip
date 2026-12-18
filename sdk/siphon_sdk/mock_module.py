@@ -3934,6 +3934,8 @@ class MockRegistrar:
                 # Whoever authenticated this REGISTER, and nobody else: no
                 # carry-over from the binding it replaces, as in the engine.
                 auth_user=getattr(request, "auth_user", None),
+                # The digest credential itself, untouched by a rewritten auth_user.
+                auth_username=getattr(request, "auth_username", None),
                 # Descriptive: what the UE spoke to a front, when one said so.
                 # The binding still routes by its flow and Contact URI.
                 client_transport=getattr(request, "client_transport", None),
@@ -4818,6 +4820,15 @@ class MockRegistrar:
 # Auth namespace
 # ---------------------------------------------------------------------------
 
+
+def _record_verified(target: Any, username: Optional[str]) -> None:
+    """Record a verified digest the way siphon does: ``auth_user`` (which the
+    script may rewrite) and, on a Request, ``auth_username`` (which it cannot,
+    and which ``registrar.save()`` keeps on the binding)."""
+    target.auth_user = username
+    if hasattr(target, "_auth_username"):
+        target._auth_username = username
+
 class MockAuth:
     """Mock authentication namespace.
 
@@ -4974,12 +4985,12 @@ class MockAuth:
         if self._allow:
             # Derive auth_user from From URI when auto-allowing.
             user = getattr(target.from_uri, "user", None) if target.from_uri else None
-            target.auth_user = user or "mock_user"
+            _record_verified(target, user or "mock_user")
             return True
         # Check if the message carries an Authorization header
         auth_header = target.get_header(header_name)
         if auth_header and self._check_auth(auth_header, realm):
-            target.auth_user = self._extract_username(auth_header)
+            _record_verified(target, self._extract_username(auth_header))
             return True
         self._challenge(target, code, reason)
         return False
@@ -5000,7 +5011,7 @@ class MockAuth:
         if auth_header is not None and self._verify_supplied(
             target, auth_header, realm, password, ha1
         ):
-            target.auth_user = self._extract_username(auth_header)
+            _record_verified(target, self._extract_username(auth_header))
             return True
         self._challenge(target, code, reason)
         return False
@@ -5042,11 +5053,11 @@ class MockAuth:
                 )
             if self._allow:
                 user = getattr(target.from_uri, "user", None) if target.from_uri else None
-                target.auth_user = user or "mock_user"
+                _record_verified(target, user or "mock_user")
                 return True
             auth_header = target.get_header("Proxy-Authorization")
             if auth_header and self._check_auth(auth_header, realm):
-                target.auth_user = self._extract_username(auth_header)
+                _record_verified(target, self._extract_username(auth_header))
                 return True
             self._challenge(target, 407, "Proxy Authentication Required")
             return False
@@ -5339,7 +5350,7 @@ class MockAuth:
                 return False
             if not _registrar._is_registered_by(str(to_uri), username):
                 return False
-            request.auth_user = username
+            _record_verified(request, username)
             return True
         return False
 

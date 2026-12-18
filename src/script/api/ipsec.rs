@@ -1482,7 +1482,7 @@ pub(crate) fn verify_integrity_protected(
     let Some(registrar) = registrar else {
         return Ok(false);
     };
-    let (aor, username) = {
+    let (aor, username, realm) = {
         let message = request.message();
         let message = message.lock().map_err(|error| {
             pyo3::exceptions::PyRuntimeError::new_err(format!("lock poisoned: {error}"))
@@ -1505,7 +1505,7 @@ pub(crate) fn verify_integrity_protected(
         ) else {
             return Ok(false);
         };
-        (aor, username)
+        (aor, username, auth_header_param(header, "realm"))
     };
     if !registrar.is_registered_by(&aor, &username) {
         debug!(
@@ -1515,7 +1515,7 @@ pub(crate) fn verify_integrity_protected(
         );
         return Ok(false);
     }
-    request.set_auth_user(username);
+    request.set_authenticated(username, realm);
     Ok(true)
 }
 
