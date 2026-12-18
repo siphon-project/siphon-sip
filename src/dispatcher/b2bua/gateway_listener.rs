@@ -13,18 +13,25 @@ use crate::dispatcher::*;
 
 /// The listener a B-leg to `destination` (reached through `routing_uri`) leaves
 /// from because it is a destination of a gateway group with a `listener`, as a
-/// send pin on the leg's `transport`. `None` when no such group has it, or the
-/// listener is not one of that transport (an over-MTU UDP leg moved to TCP):
-/// the leg then leaves the way it would have.
+/// send pin on the leg's `transport`: the listener of `group`, the group the
+/// leg was routed through, when it is known. `None` when no such group has it,
+/// or the listener is not one of that transport (an over-MTU UDP leg moved to
+/// TCP): the leg then leaves the way it would have.
 pub(super) fn gateway_group_socket(
     call_id: &str,
     routing_uri: &str,
     destination: SocketAddr,
     transport: Transport,
+    group: Option<&str>,
     state: &DispatcherState,
 ) -> Option<crate::transport::SendSocket> {
-    let socket =
-        crate::dispatcher::gateway_egress::group_socket(state, routing_uri, destination, transport);
+    let socket = crate::dispatcher::gateway_egress::group_socket_via_group(
+        state,
+        routing_uri,
+        destination,
+        transport,
+        group,
+    );
     if socket.is_none() && state.gateway.is_some() {
         debug!(call_id = %call_id, %destination, %transport,
             "B2BUA: no gateway group listener of this leg's transport; the leg leaves the default way");

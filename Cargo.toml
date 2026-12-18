@@ -294,6 +294,10 @@ name = "gateway_session_modification"    # the gateway session_modification look
 harness = false
 
 [[bench]]
+name = "gateway_next_hop"    # the group listener and verify_server lookups on every relay, dial and new TLS connection
+harness = false
+
+[[bench]]
 name = "dispatch_await"     # an async handler call through the script handle: 0/1/4 awaits, direct dispatch off vs on
 harness = false
 

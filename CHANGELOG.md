@@ -13,6 +13,10 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Fixed
+
+- Gateway: the lookups that match a next hop to a gateway destination by host or address no longer take whichever group they meet first when several groups share one carrier host, the follow-up to 1.24.3's credentials fix. A leg routed through a gateway group (an LCR route's `gateway_group`, or a `dial`, `originate`, `accept_refer` or `replace_peer` naming one) now takes that group's listener, `verify_server`, cached address and transport, outbound proxy and `session_modification`, never another group's on the same host. A leg that names no group takes each from every group on the host: where they agree, that setting; where they differ, the safe choice (the strictest `verify_server`, no cached address so the URI resolves as any other, no group listener, session modification barred). A host several groups share with different settings is logged once, as a warning naming the groups and the settings, when the configuration that creates it is loaded. A host one group owns behaves as before.
+
 ## [1.25.0] — 2026-12-18
 
 ### Added

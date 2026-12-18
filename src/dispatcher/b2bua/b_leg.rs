@@ -332,8 +332,14 @@ pub fn b2bua_dial_b_leg(
         transport: mut outbound_transport,
         server_name: tls_server_name,
         verify_server: routed_verify_server,
-    } = match resolve_leg_destination(target_uri, next_hop, flow, b_leg_route, &state.dns_resolver)
-    {
+    } = match resolve_leg_destination_through(
+        target_uri,
+        next_hop,
+        flow,
+        b_leg_route,
+        leg_auth.gateway_group.as_deref(),
+        &state.dns_resolver,
+    ) {
         Ok(resolved) => resolved,
         Err(error) => {
             warn!(
@@ -424,6 +430,7 @@ pub fn b2bua_dial_b_leg(
                 routing_uri,
                 destination,
                 outbound_transport,
+                leg_auth.gateway_group.as_deref(),
                 state,
             )
         })
@@ -862,8 +869,12 @@ pub fn b2bua_dial_b_leg(
     // it would have the callee refresh.
     // A barred leg runs none, nor does a call whose timer is `"off"`, and what
     // the caller's INVITE carried is taken off (see `session_modification_bar`).
-    let session_modification =
-        branch_session_modification_for(state, session_modification, routing_uri, destination);
+    let session_modification = branch_session_modification_for(
+        state,
+        session_modification,
+        leg_auth.gateway_group.as_deref(),
+        (routing_uri, destination),
+    );
     let timer_off = per_call_override
         .as_ref()
         .is_some_and(crate::b2bua::session_timer::SessionTimerSetting::is_off);

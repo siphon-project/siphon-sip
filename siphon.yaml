@@ -2022,6 +2022,16 @@ auth:
 #     auth_header: "Bearer ${PROVISIONING_TOKEN}"
 #
 # gateway:
+#   # Several groups may name one carrier host (one account per group on a
+#   # carrier that puts them all behind one SBC). A leg routed through a group
+#   # (an LCR route's gateway_group, a dial/originate naming one) takes that
+#   # group's settings for the host: credentials, listener, verify_server,
+#   # transport, proxy, session_modification. A leg that names no group takes
+#   # them where the groups agree and the safe choice where they differ: no
+#   # credentials, the strictest verify_server, no cached address, no group
+#   # listener, session modification barred. Such a host is logged once, as a
+#   # warning naming the groups, at config load: route those legs through
+#   # their gateway group.
 #   groups:
 #     - name: "carriers"
 #       algorithm: weighted       # round_robin | weighted (default) | hash
