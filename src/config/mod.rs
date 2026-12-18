@@ -1032,15 +1032,7 @@ impl Config {
                     .to_string(),
             ));
         }
-        if !database.query.contains("$1") {
-            return Err(SiphonError::Config(format!(
-                "auth.database.query does not reference $1, so the digest username is never \
-                 bound and the same credential would be returned for every subscriber. \
-                 Query: {:?}",
-                database.query
-            )));
-        }
-        Ok(())
+        database.check().map_err(SiphonError::Config)
     }
 
     /// Reject a `registrant.entries[].transport` siphon cannot register over.

@@ -10,6 +10,7 @@
 //! the digest username bound to `$1` — never interpolated, so a crafted
 //! username is a parameter and not SQL.
 
+use crate::auth::credential_cache::StoredCredential;
 use crate::config::DatabaseAuthConfig;
 
 /// What a credential source said about a username.
@@ -22,9 +23,9 @@ use crate::config::DatabaseAuthConfig;
 /// subscribers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CredentialLookup {
-    /// The stored credential: an H(A1) hex string or a plaintext password,
-    /// per `auth.database.ha1`.
-    Found(String),
+    /// The stored credential (an H(A1) hex string or a plaintext password,
+    /// per `auth.database.ha1`) and what the row named beside it.
+    Found(StoredCredential),
     /// The query ran and matched no row.
     NotFound,
     /// The credential source could not be reached or errored.
@@ -54,12 +55,55 @@ pub(crate) fn ha1_column_for(algorithm: crate::auth::DigestAlgorithm) -> &'stati
     }
 }
 
+/// Why a credential row could not be read.
+#[cfg(any(feature = "postgres-backend", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ColumnProblem {
+    /// Several credential columns, none of them the one for the client's hash.
+    MissingHashColumn,
+    /// Nothing selected but the columns configured to mean something else.
+    NoCredentialColumn,
+}
+
+/// Which column of a credential row holds the credential.
+///
+/// `other` are the columns configured to mean something else (the identity,
+/// the expiry); every remaining column is a credential. One credential column
+/// is the credential whatever it is called. Several mean one H(A1) per hash
+/// (RFC 8760), picked by the algorithm the client answered with: picking the
+/// first would verify MD5 against a SHA-256 hash and reject every SHA-256
+/// phone.
+#[cfg(any(feature = "postgres-backend", test))]
+pub(crate) fn credential_column<'a>(
+    columns: &[&'a str],
+    stores_ha1: bool,
+    ha1_column: &str,
+    other: &[&str],
+) -> Result<&'a str, ColumnProblem> {
+    let mut credentials = columns.iter().copied().filter(|name| !other.contains(name));
+    let first = credentials
+        .next()
+        .ok_or(ColumnProblem::NoCredentialColumn)?;
+    let several = credentials.next().is_some();
+    if stores_ha1 && several {
+        columns
+            .iter()
+            .copied()
+            .filter(|name| !other.contains(name))
+            .find(|name| *name == ha1_column)
+            .ok_or(ColumnProblem::MissingHashColumn)
+    } else {
+        Ok(first)
+    }
+}
+
 #[cfg(feature = "postgres-backend")]
 pub(crate) use postgres::DatabaseCredentials;
 
 #[cfg(feature = "postgres-backend")]
 mod postgres {
-    use super::{CredentialLookup, DatabaseAuthConfig};
+    use super::{credential_column, ColumnProblem, CredentialLookup, DatabaseAuthConfig};
+    use crate::auth::credential_cache::StoredCredential;
     use std::sync::Arc;
     use std::time::Duration;
     use tokio::sync::Mutex;
@@ -167,50 +211,7 @@ mod postgres {
 
             match rows {
                 Ok(rows) => match rows.first() {
-                    Some(row) => {
-                        // One column is the credential, whatever it is called.
-                        // Several means one H(A1) per hash (RFC 8760), selected
-                        // by the algorithm the client actually answered with —
-                        // picking the first would verify MD5 against a SHA-256
-                        // hash and reject every SHA-256 phone.
-                        let column = if self.config.ha1 && row.columns().len() > 1 {
-                            if !row.columns().iter().any(|c| c.name() == ha1_column) {
-                                warn!(
-                                    wanted = %ha1_column,
-                                    "database auth: the client's algorithm has no column in the \
-                                     result — auth.database.query must select ha1_md5 / \
-                                     ha1_sha256 / ha1_sha512_256 for the algorithms served"
-                                );
-                                return Self::backend_error();
-                            }
-                            ha1_column
-                        } else {
-                            row.columns()
-                                .first()
-                                .map(|c| c.name())
-                                .unwrap_or(ha1_column)
-                        };
-                        match row.try_get::<_, String>(column) {
-                            Ok(credential) => {
-                                debug!(
-                                    username = %username,
-                                    column = %column,
-                                    "database auth: credential found"
-                                );
-                                CredentialLookup::Found(credential)
-                            }
-                            Err(error) => {
-                                // A column that is not text is a schema mistake,
-                                // not a verdict on the subscriber.
-                                warn!(
-                                    error = %error,
-                                    column = %column,
-                                    "database auth: the credential column is not text"
-                                );
-                                Self::backend_error()
-                            }
-                        }
-                    }
+                    Some(row) => self.read_row(row, username, ha1_column),
                     None => {
                         debug!(username = %username, "database auth: no such subscriber");
                         CredentialLookup::NotFound
@@ -225,6 +226,80 @@ mod postgres {
                     Self::backend_error()
                 }
             }
+        }
+
+        /// The credential, and the identity when `identity_column` names one,
+        /// out of the row the query answered.
+        fn read_row(
+            &self,
+            row: &tokio_postgres::Row,
+            username: &str,
+            ha1_column: &str,
+        ) -> CredentialLookup {
+            let names: Vec<&str> = row.columns().iter().map(|column| column.name()).collect();
+            let identity_column = self.config.identity_column.as_deref();
+            let other: Vec<&str> = identity_column.into_iter().collect();
+            let column = match credential_column(&names, self.config.ha1, ha1_column, &other) {
+                Ok(column) => column,
+                Err(ColumnProblem::MissingHashColumn) => {
+                    warn!(
+                        wanted = %ha1_column,
+                        "database auth: the client's algorithm has no column in the \
+                         result — auth.database.query must select ha1_md5 / \
+                         ha1_sha256 / ha1_sha512_256 for the algorithms served"
+                    );
+                    return Self::backend_error();
+                }
+                Err(ColumnProblem::NoCredentialColumn) => {
+                    warn!(
+                        "database auth: auth.database.query selects no credential column \
+                         besides the identity column"
+                    );
+                    return Self::backend_error();
+                }
+            };
+            let secret = match row.try_get::<_, String>(column) {
+                Ok(secret) => secret,
+                Err(error) => {
+                    // A column that is not text is a schema mistake, not a
+                    // verdict on the subscriber.
+                    warn!(
+                        error = %error,
+                        column = %column,
+                        "database auth: the credential column is not text"
+                    );
+                    return Self::backend_error();
+                }
+            };
+            let identity = match identity_column {
+                None => None,
+                Some(name) if !names.contains(&name) => {
+                    warn!(
+                        column = %name,
+                        "database auth: auth.database.identity_column is not in the \
+                         query's result"
+                    );
+                    return Self::backend_error();
+                }
+                // NULL (or empty) keeps the digest username as the identity.
+                Some(name) => match row.try_get::<_, Option<String>>(name) {
+                    Ok(identity) => identity.filter(|identity| !identity.is_empty()),
+                    Err(error) => {
+                        warn!(
+                            error = %error,
+                            column = %name,
+                            "database auth: the identity column is not text"
+                        );
+                        return Self::backend_error();
+                    }
+                },
+            };
+            debug!(
+                username = %username,
+                column = %column,
+                "database auth: credential found"
+            );
+            CredentialLookup::Found(StoredCredential { secret, identity })
         }
 
         /// Count a backend failure and report it as telling us nothing about
@@ -331,3 +406,6 @@ impl DatabaseCredentials {
         CredentialLookup::Unavailable
     }
 }
+
+#[cfg(test)]
+pub(crate) mod server_tests;

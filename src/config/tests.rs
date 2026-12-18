@@ -3305,6 +3305,37 @@ fn accepts_database_auth_with_a_source() {
     );
     assert!(!database.ha1, "default is a plaintext password column");
     assert_eq!(database.cache_ttl_secs, 0, "caching is opt-in");
+    assert_eq!(
+        database.identity_column, None,
+        "the identity column is opt-in"
+    );
+}
+
+/// `identity_column` names the column a verified credential maps onto; an
+/// empty name can only be a mistake.
+#[test]
+fn database_auth_identity_column_loads_and_an_empty_one_is_refused() {
+    let config = Config::from_str(&backend_yaml(
+        "auth:\n  backend: database\n  database:\n    url: \"postgresql://db/siphon\"\n    \
+             query: \"SELECT password, extension FROM credentials WHERE username = $1\"\n    \
+             identity_column: extension\n",
+    ))
+    .expect("an identity column loads");
+    assert_eq!(
+        config
+            .auth
+            .database
+            .as_ref()
+            .and_then(|database| database.identity_column.as_deref()),
+        Some("extension")
+    );
+
+    let error = Config::from_str(&backend_yaml(
+        "auth:\n  backend: database\n  database:\n    url: \"postgresql://db/siphon\"\n    \
+             identity_column: \"\"\n",
+    ))
+    .expect_err("an empty identity column is refused");
+    assert!(error.to_string().contains("identity_column"), "{error}");
 }
 
 #[test]
