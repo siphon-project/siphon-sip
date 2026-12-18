@@ -238,7 +238,8 @@ mod postgres {
         ) -> CredentialLookup {
             let names: Vec<&str> = row.columns().iter().map(|column| column.name()).collect();
             let identity_column = self.config.identity_column.as_deref();
-            let other: Vec<&str> = identity_column.into_iter().collect();
+            let expires_column = self.config.expires_column.as_deref();
+            let other: Vec<&str> = identity_column.into_iter().chain(expires_column).collect();
             let column = match credential_column(&names, self.config.ha1, ha1_column, &other) {
                 Ok(column) => column,
                 Err(ColumnProblem::MissingHashColumn) => {
@@ -294,12 +295,39 @@ mod postgres {
                     }
                 },
             };
+            let expires_at = match expires_column {
+                None => None,
+                Some(name) if !names.contains(&name) => {
+                    warn!(
+                        column = %name,
+                        "database auth: auth.database.expires_column is not in the \
+                         query's result"
+                    );
+                    return Self::backend_error();
+                }
+                // NULL never expires.
+                Some(name) => match row.try_get::<_, Option<std::time::SystemTime>>(name) {
+                    Ok(expires_at) => expires_at,
+                    Err(error) => {
+                        warn!(
+                            error = %error,
+                            column = %name,
+                            "database auth: the expires column is not a timestamp"
+                        );
+                        return Self::backend_error();
+                    }
+                },
+            };
             debug!(
                 username = %username,
                 column = %column,
                 "database auth: credential found"
             );
-            CredentialLookup::Found(StoredCredential { secret, identity })
+            CredentialLookup::Found(StoredCredential {
+                secret,
+                identity,
+                expires_at,
+            })
         }
 
         /// Count a backend failure and report it as telling us nothing about

@@ -240,6 +240,13 @@ pub struct DatabaseAuthConfig {
     /// the credential. Unset (the default), every column is a credential.
     #[serde(default)]
     pub identity_column: Option<String>,
+    /// A `timestamptz` column of the query's result: when the credential stops
+    /// verifying. At or after it the digest is refused, cached or not, and a
+    /// cached credential is kept no longer than it (the cache TTL is the
+    /// shorter of `cache_ttl_secs` and the time left). NULL never expires.
+    /// Unset (the default), credentials do not expire.
+    #[serde(default)]
+    pub expires_column: Option<String>,
 }
 
 impl DatabaseAuthConfig {
@@ -264,7 +271,18 @@ impl DatabaseAuthConfig {
                     .to_string(),
             );
         }
-        Ok(())
+        match self.expires_column.as_deref() {
+            Some(column) if column.trim().is_empty() => Err(
+                "auth.database.expires_column is empty: name the timestamptz column of the \
+                 query's result that holds when the credential expires, or leave it out."
+                    .to_string(),
+            ),
+            Some(column) if self.identity_column.as_deref() == Some(column) => Err(format!(
+                "auth.database.expires_column and identity_column both name {column:?}: one \
+                 column cannot be the identity and the expiry."
+            )),
+            _ => Ok(()),
+        }
     }
 }
 
