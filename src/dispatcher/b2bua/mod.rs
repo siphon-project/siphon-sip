@@ -16,6 +16,8 @@ mod adopt_peer;
 mod adopt_replaced;
 mod adopt_resume;
 mod b_leg;
+#[cfg(test)]
+pub(crate) use b_leg::before_send_hook;
 mod barred_offer;
 mod barred_transfer;
 mod bridge;
