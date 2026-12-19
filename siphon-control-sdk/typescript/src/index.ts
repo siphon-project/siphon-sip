@@ -144,6 +144,7 @@ export {
   recordStartArgs,
   recordStopArgs,
   recordAddSourceArgs,
+  MAX_STREAM_METADATA_BYTES,
 } from "./sip";
 export type {
   AppEvent,

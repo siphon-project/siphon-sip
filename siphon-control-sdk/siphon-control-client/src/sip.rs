@@ -2877,6 +2877,31 @@ mod tests {
         assert_eq!(calls[2].args, json!({ "mode": "tee" }));
     }
 
+    /// A bridge's metadata goes on the wire as the object itself.
+    #[tokio::test]
+    async fn stream_start_with_a_bridge_carries_its_metadata() {
+        let recorder = recorder(json!({ "channel": "ch1", "state": "bridged" }));
+        let transport: Arc<dyn CommandTransport> = recorder.clone();
+        let call = make_call(transport);
+        let metadata =
+            crate::StreamMetadata::try_from(json!({ "reason": "breakout", "queue": "q1" }))
+                .expect("object");
+        call.stream_start_with(
+            "wss://ai.example/agent",
+            StreamOptions::bridge().metadata(metadata),
+        )
+        .await
+        .expect("stream_start");
+        assert_eq!(
+            lock(&recorder.calls)[0].args,
+            json!({
+                "ws_uri": "wss://ai.example/agent",
+                "mode": "bridge",
+                "metadata": { "reason": "breakout", "queue": "q1" },
+            })
+        );
+    }
+
     #[tokio::test]
     async fn stream_start_with_a_bridge_asks_for_the_takeover() {
         let recorder = recorder(json!({ "channel": "ch1", "state": "bridged" }));

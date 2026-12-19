@@ -67,6 +67,7 @@ mod tee;
 #[cfg(test)]
 mod unknown_reason_tests;
 mod waiters;
+mod ws_bridge;
 mod x3_at_offer;
 pub use app_association::{AppAssociation, ReleaseNotice};
 use connection::connection_manager;
@@ -1011,16 +1012,8 @@ impl SiphonRtpClient {
         ws_uri: &str,
         profile: Option<&NgFlags>,
     ) -> Result<(), RtpEngineError> {
-        expect_ok(
-            self.request(Command::AttachWsBridge {
-                call_id: call_id.to_string(),
-                from_tag: from_tag.to_string(),
-                ws_uri: ws_uri.to_string(),
-                profile: profile.map(profile_flags_from_ng),
-                metadata: None,
-            })
-            .await?,
-        )
+        self.attach_ws_bridge_carrying(call_id, from_tag, ws_uri, profile, None)
+            .await
     }
 
     /// Detach a call's WebSocket takeover bridge, returning its media path to
@@ -1561,8 +1554,7 @@ impl SiphonRtpClientSet {
         ws_uri: &str,
         profile: Option<&NgFlags>,
     ) -> Result<(), RtpEngineError> {
-        self.select(call_id)
-            .attach_ws_bridge(call_id, from_tag, ws_uri, profile)
+        self.attach_ws_bridge_carrying(call_id, from_tag, ws_uri, profile, None)
             .await
     }
 
@@ -2184,7 +2176,6 @@ mod tests {
     #[test]
     fn convert_leg_summary_carries_text_stats_only_when_measured() {
         let with_text = ProtoLegSummary {
-            packets_dropped_by_reason: Default::default(),
             tag: "near".into(),
             codec: Some("PCMU".into()),
             packets_in: 10,
@@ -2192,6 +2183,7 @@ mod tests {
             packets_out: 10,
             bytes_out: 100,
             packets_dropped: 0,
+            packets_dropped_by_reason: Default::default(),
             ssrc: None,
             packets_lost: None,
             loss_percent: None,
@@ -3392,7 +3384,6 @@ mod tests {
         // A measured near leg (actor quality present) + a counters-only far leg
         // (no actor) — the two shapes the summary must carry through.
         let near = ProtoLegSummary {
-            packets_dropped_by_reason: Default::default(),
             tag: "near-tag".into(),
             codec: Some("AMR-WB".into()),
             packets_in: 2100,
@@ -3400,6 +3391,7 @@ mod tests {
             packets_out: 2098,
             bytes_out: 335_680,
             packets_dropped: 2,
+            packets_dropped_by_reason: Default::default(),
             ssrc: Some(0xDEAD_BEEF),
             packets_lost: Some(6),
             loss_percent: Some(0.3),
@@ -3418,7 +3410,6 @@ mod tests {
             video: None,
         };
         let far = ProtoLegSummary {
-            packets_dropped_by_reason: Default::default(),
             tag: "far-tag".into(),
             codec: Some("PCMU".into()),
             packets_in: 2099,
@@ -3426,6 +3417,7 @@ mod tests {
             packets_out: 2100,
             bytes_out: 336_000,
             packets_dropped: 0,
+            packets_dropped_by_reason: Default::default(),
             ssrc: None,
             packets_lost: None,
             loss_percent: None,

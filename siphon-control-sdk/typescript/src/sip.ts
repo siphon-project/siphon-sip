@@ -1622,6 +1622,35 @@ export interface StreamOptions {
    * `WsTeeStarted` / `WsTeeEnded` carry it as `stream_id`.
    */
   streamId?: string;
+  /**
+   * Bridge only: a JSON object of at most {@link MAX_STREAM_METADATA_BYTES}
+   * bytes as compact JSON, handed unchanged to the bot the takeover connects,
+   * in its start frame. A re-pointed bridge sends its own. Something that is
+   * not a plain object throws `TypeError`, one over the bound `RangeError`,
+   * before anything is sent. Refused on a tee or a split, and with
+   * `unsupported_verb` on an engine that cannot carry it.
+   */
+  metadata?: Record<string, unknown>;
+}
+
+/** The most bytes a bridge's `metadata` may take as compact JSON. */
+export const MAX_STREAM_METADATA_BYTES = 4096;
+
+/**
+ * A bridge's `metadata` checked against the bound the server and the engine
+ * hold it to. The errors name the size, never the content.
+ */
+function streamMetadataArg(metadata: unknown): Record<string, unknown> {
+  if (typeof metadata !== "object" || metadata === null || Array.isArray(metadata)) {
+    throw new TypeError("stream_start metadata must be a JSON object");
+  }
+  const length = new TextEncoder().encode(JSON.stringify(metadata)).length;
+  if (length > MAX_STREAM_METADATA_BYTES) {
+    throw new RangeError(
+      `stream_start metadata is ${length} bytes serialized, the limit is ${MAX_STREAM_METADATA_BYTES}`,
+    );
+  }
+  return metadata as Record<string, unknown>;
 }
 
 /** Options for {@link Call.streamStop}. */
@@ -2392,6 +2421,11 @@ export class Call {
    *   sampleRate: 16000,
    *   offererProfile: "denoise",
    * });
+   * // A takeover that tells the bot why it was connected, in its start frame.
+   * await call.streamStart("wss://ai.example/agent", {
+   *   mode: "bridge",
+   *   metadata: { reason: "breakout" },
+   * });
    * ```
    *
    * A split needs an engine that lists `ws_split` (`unsupported_verb`
@@ -2434,6 +2468,9 @@ export class Call {
     }
     if (options?.streamId !== undefined) {
       args.stream_id = options.streamId;
+    }
+    if (options?.metadata !== undefined) {
+      args.metadata = streamMetadataArg(options.metadata);
     }
     await this.sip(SipVerb.StreamStart, args);
   }

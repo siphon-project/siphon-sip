@@ -180,7 +180,7 @@ pub(crate) fn json_to_py(py: Python<'_>, value: &serde_json::Value) -> PyResult<
     Ok(json.call_method1("loads", (text,))?.unbind())
 }
 
-fn py_to_json(object: &Bound<'_, PyAny>) -> PyResult<serde_json::Value> {
+pub(crate) fn py_to_json(object: &Bound<'_, PyAny>) -> PyResult<serde_json::Value> {
     if object.is_none() {
         return Ok(serde_json::Value::Null);
     }

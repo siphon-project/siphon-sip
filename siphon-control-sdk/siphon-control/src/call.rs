@@ -16,8 +16,9 @@ use crate::args::{
     build_play_source, extract_dial_offer, extract_dial_on_answer, extract_dial_strategy,
     extract_dial_targets, extract_headers, extract_play_repeat, extract_privacy,
     extract_record_channels, extract_record_direction, extract_record_format, extract_route_target,
-    extract_source_options, extract_stream_channels, extract_stream_direction, extract_stream_mode,
-    optional_media_flags, parse_peer_hangup, transfer_target,
+    extract_source_options, extract_stream_channels, extract_stream_direction,
+    extract_stream_metadata, extract_stream_mode, optional_media_flags, parse_peer_hangup,
+    transfer_target,
 };
 use crate::replies::dialing_to_json;
 use crate::{attach_if_running, interpreter_gone, json_to_py, optional_json, to_pyerr};
@@ -1056,6 +1057,13 @@ impl Call {
     /// an ``answer`` with ``ws_uri`` would. Without it the bridge runs at the
     /// leg's own rate with uplink processing off.
     ///
+    /// ``metadata`` is for a **bridge** only (refused on a tee or a split): a
+    /// ``dict`` of at most 4096 bytes as compact JSON, handed unchanged to the
+    /// bot the takeover connects, in its start frame. A re-pointed bridge sends
+    /// its own. Anything that is not a ``dict``, or is over the bound, raises
+    /// ``ValueError`` before anything is sent. The server refuses it with
+    /// ``unsupported_verb`` on an engine that cannot carry it.
+    ///
     /// ``ws_uri`` may use ``{call_id}`` / ``{from_tag}`` / ``{from_user}`` /
     /// ``{to_user}``, which siphon expands before the engine sees it:
     /// ``{call_id}`` expands to the call's SIP Call-ID (``call.sip_call_id``),
@@ -1068,6 +1076,8 @@ impl Call {
     ///                             direction="caller", sample_rate=16000)
     ///     await call.stream_start("wss://ai.example/agent", mode="bridge",
     ///                             profile="voice_ai")
+    ///     await call.stream_start("wss://ai.example/agent", mode="bridge",
+    ///                             metadata={"reason": "breakout"})
     ///     await call.stream_start("wss://translate.example/call", mode="split",
     ///                             sample_rate=16000, offerer_profile="denoise")
     ///     await call.stream_start("wss://asr.example/t", stream_id="transcript")
@@ -1080,7 +1090,7 @@ impl Call {
     /// (``unsupported_verb``) rather than replacing the default tee, and a
     /// fifth tee ``invalid_state`` (``details["token"] == "ws-tee-limit"``).
     /// The tee's ``WsTeeStarted`` / ``WsTeeEnded`` carry it as ``stream_id``.
-    #[pyo3(signature = (ws_uri, direction=None, channels=None, *, mode="tee", sample_rate=None, profile=None, media_flags=None, offerer_profile=None, answerer_profile=None, stream_id=None))]
+    #[pyo3(signature = (ws_uri, direction=None, channels=None, *, mode="tee", sample_rate=None, profile=None, media_flags=None, offerer_profile=None, answerer_profile=None, metadata=None, stream_id=None))]
     #[allow(clippy::too_many_arguments)]
     fn stream_start<'py>(
         &self,
@@ -1094,6 +1104,7 @@ impl Call {
         media_flags: Option<Bound<'py, PyAny>>,
         offerer_profile: Option<String>,
         answerer_profile: Option<String>,
+        metadata: Option<Bound<'py, PyAny>>,
         stream_id: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let options = StreamOptions {
@@ -1105,6 +1116,7 @@ impl Call {
             media_flags: optional_media_flags(media_flags.as_ref())?,
             offerer_profile,
             answerer_profile,
+            metadata: extract_stream_metadata(metadata.as_ref())?,
             stream_id,
         };
         let call = self.inner.clone();

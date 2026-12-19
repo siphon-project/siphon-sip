@@ -313,7 +313,7 @@ what lets a refused verb be lined up against a capture, a CDR and HEP.
 | `stop` | sip | — | stop the announcement currently playing |
 | `dtmf` | sip | `{digits, duration_ms?, volume_dbm0?, pause_ms?, to_tag?}` | inject DTMF digits toward the A-leg |
 | `hold` / `unhold` | sip | — | silence the call's media on the engine, in both directions, and restore it; a media gate, not a SIP hold |
-| `stream_start` | sip | `{ws_uri, mode?, direction?, channels?, sample_rate?, stream_id?, profile?, media_flags?, offerer_profile?, answerer_profile?}` | attach a WebSocket audio tee (`mode: tee`, the default), takeover bridge (`mode: bridge`) or split (`mode: split`) (siphon-rtp backend only). A tee's `stream_id` names it, so a call can carry several (see [several tees on one call](#several-tees-on-one-call)). `media_flags` go with a bridge and its `profile` (see [per-call media flags](#per-call-media-flags)); a split takes `sample_rate`, `offerer_profile` and `answerer_profile` (see [the split bridge](#the-split-bridge)) |
+| `stream_start` | sip | `{ws_uri, mode?, direction?, channels?, sample_rate?, profile?, media_flags?, offerer_profile?, answerer_profile?, metadata?, stream_id?}` | attach a WebSocket audio tee (`mode: tee`, the default), takeover bridge (`mode: bridge`) or split (`mode: split`) (siphon-rtp backend only). A tee's `stream_id` names it, so a call can carry several (see [several tees on one call](#several-tees-on-one-call)). `media_flags` go with a bridge and its `profile` (see [per-call media flags](#per-call-media-flags)); a split takes `sample_rate`, `offerer_profile` and `answerer_profile` (see [the split bridge](#the-split-bridge)); a bridge takes `metadata` (see [bridge metadata](#bridge-metadata)) |
 | `stream_stop` | sip | `{mode?, stream_id?}` | detach the WebSocket audio tee (`mode: tee`, the default), bridge or split. With `stream_id`, only the tee of that name; without, the call's default tee |
 | `set_var` / `get_var` | — | `{key, value?}` | per-call variables (drain with the call) |
 | `resync` | — | — | re-attach + enumerate this app's owned calls |
@@ -466,6 +466,18 @@ same way every other verb does — never a hang:
   A `bridge` that re-points a leg's media detaches every tee on it first, the
   default and each named one, and does not re-attach them: the app starts the
   tees it wants on the bridged call, as it would after any bridge.
+- <a id="bridge-metadata"></a>`stream_start {mode: "bridge", metadata: {...}}`
+  hands the bot the takeover connects a JSON object, unchanged, in its start
+  frame (`AttachWsBridge.metadata`): why it was connected, a queue, a ticket.
+  A re-pointed bridge sends the new value, and one without `metadata` sends
+  none. It must be a JSON object of at most 4096 bytes as compact JSON; anything
+  else is `bad_request` with `details.argument: "metadata"` and the reason's
+  token in `details.token` (`ws-metadata-not-an-object`,
+  `ws-metadata-too-large`), and the engine's own refusal comes back the same
+  way. On a tee or a split it is `bad_request` with `details.reason: "mode"`.
+  It needs an engine whose `node_info` lists `ws_bridge_metadata`; one that does
+  not, and the rtpengine and rtpproxy backends, answer `unsupported_verb` and
+  nothing is sent. siphon never logs its content.
 - <a id="the-split-bridge"></a>`stream_start {mode: "split"}` is the **split bridge**: both legs of an
   answered two-party call stream to one duplex stereo WebSocket (channel 0 the
   offerer, channel 1 the answerer) and the parties are isolated from each other

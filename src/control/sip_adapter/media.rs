@@ -765,6 +765,12 @@ pub(super) async fn stream_start(channel: &ChannelRef, args: &serde_json::Value)
         Ok(stream_id) => stream_id,
         Err(result) => return result,
     };
+    // A takeover's `start` frame is the only place `metadata` goes.
+    if mode != StreamMode::Bridge {
+        if let Some(refused) = super::stream_metadata::out_of_place(args) {
+            return refused;
+        }
+    }
 
     if mode == StreamMode::Split {
         let request = match super::split::parse_split_request(&ws_uri, args) {
@@ -825,6 +831,11 @@ pub(super) async fn stream_start(channel: &ChannelRef, args: &serde_json::Value)
             Ok(profile) => profile,
             Err(result) => return result,
         };
+        // Handed to the bot in its `start` frame; checked before the call is.
+        let metadata = match super::stream_metadata::parse(args) {
+            Ok(metadata) => metadata,
+            Err(result) => return result,
+        };
         let (backend, call_id, from_tag) = match media_target(channel) {
             Ok(target) => target,
             Err(result) => return result,
@@ -841,7 +852,13 @@ pub(super) async fn stream_start(channel: &ChannelRef, args: &serde_json::Value)
             Err(result) => return result,
         };
         return match backend
-            .attach_ws_bridge(&call_id, &from_tag, &ws_uri, profile.as_ref())
+            .attach_ws_bridge_carrying(
+                &call_id,
+                &from_tag,
+                &ws_uri,
+                profile.as_ref(),
+                metadata.as_ref(),
+            )
             .await
         {
             Ok(()) => {
@@ -851,7 +868,7 @@ pub(super) async fn stream_start(channel: &ChannelRef, args: &serde_json::Value)
                     "state": "bridged",
                 }))
             }
-            Err(error) => media_error(error),
+            Err(error) => super::stream_metadata::attach_error(error),
         };
     }
     // A tee's processing is shaped by `direction` / `channels` / `sample_rate`;
