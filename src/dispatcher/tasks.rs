@@ -230,6 +230,7 @@ pub(crate) fn spawn_timer_sweep(
                             sweep_unacked_uas_2xx(state);
                             sweep_owed_reinvite_acks(state);
                             sweep_ended_reoffers(state);
+                            sweep_bridge_glare(state);
                         });
                     }
                     _ = answer_timeout_interval.tick() => {

@@ -158,6 +158,8 @@ mod b_leg_route_entry_tests;
 #[cfg(test)]
 mod bad_extension_tests;
 #[cfg(test)]
+mod bridge_glare_tests;
+#[cfg(test)]
 mod bridged_pair_media_events_tests;
 #[cfg(test)]
 mod cancel_awaits_provisional_tests;
