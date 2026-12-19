@@ -760,6 +760,11 @@ pub(super) async fn stream_start(channel: &ChannelRef, args: &serde_json::Value)
         Ok(mode) => mode,
         Err(result) => return result,
     };
+    // A tee's name, refused on the other modes before anything else is read.
+    let stream_id = match super::tee_stream::parse_stream_id(args, "stream_start", mode) {
+        Ok(stream_id) => stream_id,
+        Err(result) => return result,
+    };
     // A takeover's `start` frame is the only place `metadata` goes.
     if mode != StreamMode::Bridge {
         if let Some(refused) = super::stream_metadata::out_of_place(args) {
@@ -936,27 +941,14 @@ pub(super) async fn stream_start(channel: &ChannelRef, args: &serde_json::Value)
         Ok(ws_uri) => ws_uri,
         Err(result) => return result,
     };
-    match backend
-        .attach_ws_tee(
-            &call_id,
-            &from_tag,
-            &ws_uri,
-            direction,
-            channels,
-            sample_rate,
-        )
-        .await
-    {
-        Ok(()) => {
-            // Recorded only on acceptance, so a refused attach never leaves a
-            // later bridge plan detaching a tee that is not there.
-            crate::dispatcher::b2bua_media_set_ws_tee(&channel.sip_call_id, Some(ws_uri));
-            ControlResult::Ok(
-                serde_json::json!({ "channel": channel.channel_id, "state": "streaming" }),
-            )
-        }
-        Err(error) => media_error(error),
-    }
+    let request = super::tee_stream::TeeRequest {
+        ws_uri,
+        direction,
+        channels,
+        sample_rate,
+        stream_id,
+    };
+    super::tee_stream::attach_tee(&backend, &call_id, &from_tag, channel, &request).await
 }
 
 /// `stream_start` on a recording session (#891): a tee of every live stream,
@@ -989,6 +981,9 @@ pub(crate) async fn recording_stream_start_on(
         None | Some("tee")
     ) {
         return bad("a recording session can only be streamed as a tee (mode tee)");
+    }
+    if args.get("stream_id").is_some_and(|value| !value.is_null()) {
+        return bad("a recording session carries one tee: args.stream_id does not apply");
     }
     let direction = match args.get("direction").and_then(|value| value.as_str()) {
         None | Some("both") => crate::rtpengine::profile::WsTeeDirection::Both,
@@ -1083,6 +1078,12 @@ pub(crate) async fn recording_stream_stop_on(
             "a recording session is only ever streamed as a tee (mode tee)",
         );
     }
+    if args.get("stream_id").is_some_and(|value| !value.is_null()) {
+        return ControlResult::error(
+            ControlErrorCode::BadRequest,
+            "a recording session carries one tee: args.stream_id does not apply",
+        );
+    }
     let (backend, sources) = match target {
         Ok(target) => target,
         Err(reason) => return ControlResult::error(ControlErrorCode::NotFound, reason),
@@ -1149,9 +1150,13 @@ fn channel_stream_uri(
 
 /// `stream_stop` — detach the WebSocket audio tee (idempotent on siphon-rtp;
 /// `unsupported_verb` on the other backends, same reason as `stream_start`).
-async fn stream_stop(channel: &ChannelRef, args: &serde_json::Value) -> ControlResult {
+pub(super) async fn stream_stop(channel: &ChannelRef, args: &serde_json::Value) -> ControlResult {
     let mode = match parse_stream_mode(args.get("mode"), "stream_stop") {
         Ok(mode) => mode,
+        Err(result) => return result,
+    };
+    let stream_id = match super::tee_stream::parse_stream_id(args, "stream_stop", mode) {
+        Ok(stream_id) => stream_id,
         Err(result) => return result,
     };
     let (backend, call_id, from_tag) = match media_target(channel) {
@@ -1164,7 +1169,17 @@ async fn stream_stop(channel: &ChannelRef, args: &serde_json::Value) -> ControlR
     // surfaced rather than smoothed into an ok, because the alternative is a
     // live call with no audio path at all.
     let outcome = match mode {
-        StreamMode::Tee => backend.detach_ws_tee(&call_id, &from_tag).await,
+        // The named tee, or the default one; every other tee keeps running.
+        StreamMode::Tee => {
+            return super::tee_stream::detach_tee(
+                &backend,
+                &call_id,
+                &from_tag,
+                channel,
+                stream_id.as_deref(),
+            )
+            .await
+        }
         StreamMode::Bridge => backend.detach_ws_bridge(&call_id, &from_tag).await,
         // Idempotent like a tee's, and its own reply: the engine's refusal
         // carries a token a controller branches on.
@@ -1175,15 +1190,12 @@ async fn stream_stop(channel: &ChannelRef, args: &serde_json::Value) -> ControlR
     match outcome {
         Ok(()) => {
             match mode {
-                StreamMode::Tee => {
-                    crate::dispatcher::b2bua_media_set_ws_tee(&channel.sip_call_id, None)
-                }
                 StreamMode::Bridge => crate::dispatcher::b2bua_media_set_ws_bridge_attached(
                     &channel.sip_call_id,
                     false,
                 ),
-                // Answered above, with its own reply.
-                StreamMode::Split => {}
+                // Answered above, each with its own reply.
+                StreamMode::Tee | StreamMode::Split => {}
             }
             ControlResult::Ok(
                 serde_json::json!({ "channel": channel.channel_id, "state": "detached" }),

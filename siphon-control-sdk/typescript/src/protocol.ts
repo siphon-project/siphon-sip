@@ -817,6 +817,7 @@ export interface RecordingSourceRemovedPayload {
  */
 export interface WsTeeStartedPayload {
   from_tag: string;
+  /** The tee's name: the `streamId` it was started with, or `tee-<call_id>` for the default tee. */
   stream_id: string;
   ws_uri: string;
   /** `both`, `caller` or `callee`. */
@@ -837,6 +838,7 @@ export interface WsTeeStartedPayload {
  */
 export interface WsTeeEndedPayload {
   from_tag: string;
+  /** The tee's name, as in its `WsTeeStarted`. */
   stream_id: string;
   /** `detached`, `server_closed`, `server_stopped`, `call_ended` or `transport_error`. */
   reason: string;

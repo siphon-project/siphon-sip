@@ -994,50 +994,6 @@ impl SiphonRtpClient {
         )
     }
 
-    /// Attach a WebSocket tee to a live call — stream a copy of its decoded
-    /// audio to `ws_uri` while the call keeps relaying.
-    ///
-    /// Additive, unlike the `ws_uri` profile flag: the relay/transcode path, any
-    /// SIPREC subscription and the recording all keep running.  The engine
-    /// promotes a plain in-kernel relay to the userspace pipeline for the tee's
-    /// lifetime and demotes it again on detach.
-    pub async fn attach_ws_tee(
-        &self,
-        call_id: &str,
-        from_tag: &str,
-        ws_uri: &str,
-        direction: WsTeeDirection,
-        channels: Option<u8>,
-        sample_rate: Option<u32>,
-    ) -> Result<(), RtpEngineError> {
-        expect_ok(
-            self.request(Command::AttachWsTee {
-                call_id: call_id.to_string(),
-                from_tag: from_tag.to_string(),
-                ws_uri: ws_uri.to_string(),
-                direction: proto_ws_tee_direction(direction),
-                channels,
-                sample_rate,
-                additional_sources: Vec::new(),
-                stream_id: None,
-            })
-            .await?,
-        )
-    }
-
-    /// Detach a call's WebSocket tee, closing its stream.  Idempotent — the
-    /// engine does not treat detaching a call with no tee as an error.
-    pub async fn detach_ws_tee(&self, call_id: &str, from_tag: &str) -> Result<(), RtpEngineError> {
-        expect_ok(
-            self.request(Command::DetachWsTee {
-                call_id: call_id.to_string(),
-                from_tag: from_tag.to_string(),
-                stream_id: None,
-            })
-            .await?,
-        )
-    }
-
     /// Attach a WebSocket **takeover** bridge to a live call, or re-point an
     /// existing one at a different server.
     ///
@@ -1587,26 +1543,6 @@ impl SiphonRtpClientSet {
         self.select(call_id)
             .unsubscribe(call_id, from_tag, to_tag)
             .await
-    }
-
-    /// Attach a WebSocket tee on the instance owning this call.
-    pub async fn attach_ws_tee(
-        &self,
-        call_id: &str,
-        from_tag: &str,
-        ws_uri: &str,
-        direction: WsTeeDirection,
-        channels: Option<u8>,
-        sample_rate: Option<u32>,
-    ) -> Result<(), RtpEngineError> {
-        self.select(call_id)
-            .attach_ws_tee(call_id, from_tag, ws_uri, direction, channels, sample_rate)
-            .await
-    }
-
-    /// Detach the WebSocket tee on the instance owning this call.
-    pub async fn detach_ws_tee(&self, call_id: &str, from_tag: &str) -> Result<(), RtpEngineError> {
-        self.select(call_id).detach_ws_tee(call_id, from_tag).await
     }
 
     /// Attach or re-point a WebSocket takeover bridge on the instance owning

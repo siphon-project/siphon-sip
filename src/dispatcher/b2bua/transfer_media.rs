@@ -161,6 +161,7 @@ pub fn takeover_session(
             // held belonged to the call-id that just went away.
             ws_uri: None,
             ws_tee: None,
+            ws_tee_streams: Default::default(),
             ws_bridge_attached: false,
             ws_split_attached: false,
             bridge_sides,
@@ -334,6 +335,7 @@ mod tests {
             profile: "dialled".to_string(),
             ws_uri: None,
             ws_tee: None,
+            ws_tee_streams: Default::default(),
             ws_bridge_attached: false,
             ws_split_attached: false,
             bridge_sides: None,

@@ -33,6 +33,11 @@ impl Recorded {
             | siphon_rtp_proto::Command::Reoffer { sdp, .. } => Some(sdp.clone()),
             _ => None,
         };
+        let stream_id = match command {
+            siphon_rtp_proto::Command::AttachWsTee { stream_id, .. }
+            | siphon_rtp_proto::Command::DetachWsTee { stream_id, .. } => stream_id.clone(),
+            _ => None,
+        };
         let profile = self.profile.as_ref();
         NativeCommand {
             transport_protocol: profile.and_then(|profile| profile.transport_protocol.clone()),
@@ -62,6 +67,7 @@ impl Recorded {
             sample_rate: self.sample_rate,
             association: self.association,
             sdp,
+            stream_id,
         }
     }
 

@@ -661,9 +661,10 @@ mod tests {
                 WsTeeDirection::Both,
                 None,
                 None,
+                None,
             )
             .await;
-        let _ = client.detach_ws_tee("call-1", "tag-a").await;
+        let _ = client.detach_ws_tee("call-1", "tag-a", None).await;
         let _ = client
             .attach_ws_bridge("call-1", "tag-a", "ws://bridge.example.com/s", None)
             .await;

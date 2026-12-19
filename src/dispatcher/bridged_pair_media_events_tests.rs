@@ -210,7 +210,7 @@ async fn per_party_media_events_on_a_pair_reach_the_leg_they_name() {
         &WsTeeStarted {
             call_id: engine_call_id.clone(),
             from_tag: pair.phone_tag.clone(),
-            stream_id: "tee-1".to_string(),
+            stream_id: "transcript".to_string(),
             ws_uri: "wss://stream.example.test/tee".to_string(),
             direction: WsTeeDirection::Both,
             channels: 2,
@@ -222,7 +222,7 @@ async fn per_party_media_events_on_a_pair_reach_the_leg_they_name() {
         &WsTeeEnded {
             call_id: engine_call_id.clone(),
             from_tag: pair.phone_tag.clone(),
-            stream_id: "tee-1".to_string(),
+            stream_id: "transcript".to_string(),
             reason: WsTeeEndReason::ServerClosed,
             frames_sent: Some(10),
             frames_dropped: Some(0),
@@ -258,6 +258,10 @@ async fn per_party_media_events_on_a_pair_reach_the_leg_they_name() {
             "WsBridgeEnded"
         ]
     );
+    // A named tee's events carry its name, so a controller running several
+    // tees on one call can tell which one started or ended.
+    assert_eq!(phone[0].1["stream_id"], "transcript");
+    assert_eq!(phone[1].1["stream_id"], "transcript");
 }
 
 /// Media starting on the pair's engine call reaches the leg it started on: the

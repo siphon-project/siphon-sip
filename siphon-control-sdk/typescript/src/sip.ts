@@ -1612,6 +1612,17 @@ export interface StreamOptions {
   /** Split only: as `offererProfile`, for the answerer's uplink. */
   answererProfile?: string;
   /**
+   * Tee only: the tee's name, so one call can carry several tees (one
+   * transcribed, one to a second listener), up to 4. 1 to 64 characters of
+   * `[A-Za-z0-9._:-]`; anything else rejects with `bad_request`. Unset is the
+   * call's default tee, as before. Starting a name that is already running
+   * re-points only that tee. An engine that cannot keep several tees rejects
+   * with `unsupported_verb` rather than replacing the default tee, and a fifth
+   * tee with `invalid_state` (`details.token` `"ws-tee-limit"`). The tee's
+   * `WsTeeStarted` / `WsTeeEnded` carry it as `stream_id`.
+   */
+  streamId?: string;
+  /**
    * Bridge only: a JSON object of at most {@link MAX_STREAM_METADATA_BYTES}
    * bytes as compact JSON, handed unchanged to the bot the takeover connects,
    * in its start frame. A re-pointed bridge sends its own. Something that is
@@ -1650,6 +1661,11 @@ export interface StreamStopOptions {
    * without a re-INVITE and is idempotent.
    */
   mode?: StreamMode;
+  /**
+   * Tee only: detach the tee of this name and leave every other tee running.
+   * Unset detaches the call's default tee, as before.
+   */
+  streamId?: string;
 }
 
 function playArgs(source: PlaySource, options?: PlayOptions): Record<string, unknown> {
@@ -2450,6 +2466,9 @@ export class Call {
     if (options?.answererProfile !== undefined) {
       args.answerer_profile = options.answererProfile;
     }
+    if (options?.streamId !== undefined) {
+      args.stream_id = options.streamId;
+    }
     if (options?.metadata !== undefined) {
       args.metadata = streamMetadataArg(options.metadata);
     }
@@ -2464,7 +2483,11 @@ export class Call {
    * detach is idempotent, and is how a split that ended on its own is released.
    */
   async streamStop(options?: StreamStopOptions): Promise<void> {
-    await this.sip(SipVerb.StreamStop, { mode: options?.mode ?? "tee" });
+    const args: Record<string, unknown> = { mode: options?.mode ?? "tee" };
+    if (options?.streamId !== undefined) {
+      args.stream_id = options.streamId;
+    }
+    await this.sip(SipVerb.StreamStop, args);
   }
 
   /**

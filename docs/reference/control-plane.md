@@ -313,8 +313,8 @@ what lets a refused verb be lined up against a capture, a CDR and HEP.
 | `stop` | sip | — | stop the announcement currently playing |
 | `dtmf` | sip | `{digits, duration_ms?, volume_dbm0?, pause_ms?, to_tag?}` | inject DTMF digits toward the A-leg |
 | `hold` / `unhold` | sip | — | silence the call's media on the engine, in both directions, and restore it; a media gate, not a SIP hold |
-| `stream_start` | sip | `{ws_uri, mode?, direction?, channels?, sample_rate?, profile?, media_flags?, offerer_profile?, answerer_profile?, metadata?}` | attach a WebSocket audio tee (`mode: tee`, the default), takeover bridge (`mode: bridge`) or split (`mode: split`) (siphon-rtp backend only). `media_flags` go with a bridge and its `profile` (see [per-call media flags](#per-call-media-flags)); a split takes `sample_rate`, `offerer_profile` and `answerer_profile` (see [the split bridge](#the-split-bridge)); a bridge takes `metadata` (see [bridge metadata](#bridge-metadata)) |
-| `stream_stop` | sip | `{mode?}` | detach the WebSocket audio tee (`mode: tee`, the default), bridge or split |
+| `stream_start` | sip | `{ws_uri, mode?, direction?, channels?, sample_rate?, profile?, media_flags?, offerer_profile?, answerer_profile?, metadata?, stream_id?}` | attach a WebSocket audio tee (`mode: tee`, the default), takeover bridge (`mode: bridge`) or split (`mode: split`) (siphon-rtp backend only). A tee's `stream_id` names it, so a call can carry several (see [several tees on one call](#several-tees-on-one-call)). `media_flags` go with a bridge and its `profile` (see [per-call media flags](#per-call-media-flags)); a split takes `sample_rate`, `offerer_profile` and `answerer_profile` (see [the split bridge](#the-split-bridge)); a bridge takes `metadata` (see [bridge metadata](#bridge-metadata)) |
+| `stream_stop` | sip | `{mode?, stream_id?}` | detach the WebSocket audio tee (`mode: tee`, the default), bridge or split. With `stream_id`, only the tee of that name; without, the call's default tee |
 | `set_var` / `get_var` | — | `{key, value?}` | per-call variables (drain with the call) |
 | `resync` | — | — | re-attach + enumerate this app's owned calls |
 | `registrations` | — | `{after?, limit?}` | the registered AoRs with their contacts, a page at a time in AoR order, and the `seq` the set is current to; for an app subscribed to `registration` (otherwise `forbidden`). See [registration state](#registration-state-registrationchanged-and-registrations) |
@@ -445,6 +445,27 @@ same way every other verb does — never a hang:
   `bad_request` with `reason: tee`. An absent `mode` means `tee`,
   but the SDKs always send it, so a controller that asked for a tee never gets
   a takeover from a server whose default differs.
+- <a id="several-tees-on-one-call"></a>**Several tees on one call.** A tee
+  started with a `stream_id` runs beside the call's default tee and any other
+  named one, so one call can be transcribed and streamed to a second listener
+  at once; at most 4 tees per call. A `stream_id` is 1 to 64 bytes of
+  `[A-Za-z0-9._:-]`; anything else is `bad_request` naming `args.stream_id`
+  before the call is touched, and so is a `stream_id` with `mode: bridge` or
+  `mode: split` (a call has one of each) or on a recording session. Without a
+  `stream_id` the tee is the call's default tee, exactly as before. A
+  `stream_start` with a name already running re-points only that tee, and
+  `stream_stop {mode: "tee", stream_id}` detaches only that tee and leaves the
+  rest running; the `ok` reply echoes the `stream_id`. A name needs an engine
+  that lists `ws_tee_streams` in `node_info` (siphon-rtp-proto 1.8.0); on one
+  that does not, and on rtpengine / rtpproxy, it is `unsupported_verb` and
+  nothing is sent: a name is never folded into the default tee. The engine's
+  refusals come back with their token in `details.token`:
+  `ws-tee-limit` (the call already carries 4 tees) as `invalid_state`,
+  `ws-tee-stream-id` as `bad_request`. Each tee's `WsTeeStarted` /
+  `WsTeeEnded` carries its `stream_id` (`tee-<call_id>` for the default tee).
+  A `bridge` that re-points a leg's media detaches every tee on it first, the
+  default and each named one, and does not re-attach them: the app starts the
+  tees it wants on the bridged call, as it would after any bridge.
 - <a id="bridge-metadata"></a>`stream_start {mode: "bridge", metadata: {...}}`
   hands the bot the takeover connects a JSON object, unchanged, in its start
   frame (`AttachWsBridge.metadata`): why it was connected, a queue, a ticket.

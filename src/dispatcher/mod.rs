@@ -568,6 +568,8 @@ mod undialled_replacement_tests;
 #[cfg(test)]
 mod ws_split_events_tests;
 #[cfg(test)]
+mod ws_tee_streams_tests;
+#[cfg(test)]
 mod ws_uri_expansion_tests;
 
 // The imperative call-control surface the scripting, admin and control-plane

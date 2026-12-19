@@ -2846,6 +2846,37 @@ mod tests {
         );
     }
 
+    /// A named tee carries its `stream_id` on start and on its own stop; the
+    /// default tee's stop names none.
+    #[tokio::test]
+    async fn a_named_tee_sends_its_stream_id_on_start_and_stop() {
+        let recorder = recorder(streaming_result());
+        let transport: Arc<dyn CommandTransport> = recorder.clone();
+        let call = make_call(transport);
+        call.stream_start_with(
+            "wss://asr.example/t",
+            StreamOptions::tee().stream_id("transcript"),
+        )
+        .await
+        .expect("stream_start");
+        call.stream_stop_tee("transcript")
+            .await
+            .expect("stream_stop");
+        call.stream_stop().await.expect("stream_stop");
+
+        let calls = lock(&recorder.calls).clone();
+        assert_eq!(
+            calls[0].args,
+            json!({ "ws_uri": "wss://asr.example/t", "mode": "tee", "stream_id": "transcript" })
+        );
+        assert_eq!(calls[1].verb, "stream_stop");
+        assert_eq!(
+            calls[1].args,
+            json!({ "mode": "tee", "stream_id": "transcript" })
+        );
+        assert_eq!(calls[2].args, json!({ "mode": "tee" }));
+    }
+
     /// A bridge's metadata goes on the wire as the object itself.
     #[tokio::test]
     async fn stream_start_with_a_bridge_carries_its_metadata() {
