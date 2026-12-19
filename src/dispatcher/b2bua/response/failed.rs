@@ -777,6 +777,20 @@ pub fn retry_with_credentials(
                             );
                         }
                         return true; // don't forward 401/407 to A-leg or fire on_failure
+                    } else {
+                        // The leg has credentials and the challenge names a
+                        // realm they answer, but the INVITE the retry is built
+                        // from is not on it. Never declined silently: say so,
+                        // and let it take the failure path, which ACKs it
+                        // (RFC 3261 §17.1.1.3) and ends the branch.
+                        error!(
+                            call_id = %call_id,
+                            branch = %branch,
+                            status = status_code,
+                            has_target = snapshot.b_leg_target.is_some(),
+                            has_invite = snapshot.b_leg_stored_invite.is_some(),
+                            "B2BUA: cannot answer the {status_code} challenge, the B-leg has no stored INVITE to retry"
+                        );
                     }
                 }
             }
