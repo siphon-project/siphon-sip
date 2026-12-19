@@ -13,6 +13,10 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Added
+
+- Control plane: `stream_start` with `mode: bridge` takes `metadata`, a JSON object of at most 4096 bytes that the bot the takeover connects receives unchanged in its start frame, so it knows why it was connected without a side channel. A re-pointed bridge sends its own value. Anything that is not an object, or is over the bound, is `bad_request` naming `metadata` with the reason's token (`ws-metadata-not-an-object`, `ws-metadata-too-large`), as is the engine's own refusal; on a tee or a split it is refused too. It needs a siphon-rtp engine that lists `ws_bridge_metadata` (siphon-rtp 1.8.0); on an older engine and on the rtpengine and rtpproxy backends it is `unsupported_verb` and nothing is sent, never dropped. siphon never logs its content. The Rust (`StreamOptions::metadata`, `StreamMetadata`), Python (`metadata=`) and TypeScript (`metadata`) control SDKs check the same bound before sending. siphon-rtp-proto is now pinned at 1.8.0.
+
 ### Fixed
 
 - Gateway: the lookups that match a next hop to a gateway destination by host or address no longer take whichever group they meet first when several groups share one carrier host, the follow-up to 1.24.3's credentials fix. A leg routed through a gateway group (an LCR route's `gateway_group`, or a `dial`, `originate`, `accept_refer` or `replace_peer` naming one) now takes that group's listener, `verify_server`, cached address and transport, outbound proxy and `session_modification`, never another group's on the same host. A leg that names no group takes each from every group on the host: where they agree, that setting; where they differ, the safe choice (the strictest `verify_server`, no cached address so the URI resolves as any other, no group listener, session modification barred). A host several groups share with different settings is logged once, as a warning naming the groups and the settings, when the configuration that creates it is loaded. A host one group owns behaves as before.

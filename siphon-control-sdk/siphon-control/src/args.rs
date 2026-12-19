@@ -14,6 +14,7 @@ use siphon_control_client::sip::{
     SessionRefresher, SessionTimer, SourceInput, SourceOptions, StreamChannels, StreamDirection,
     StreamMode, TargetIdentity, TransferTarget,
 };
+use siphon_control_client::StreamMetadata;
 
 /// Extract one `route` target: a bare URI `str`, or a dict
 /// `{uri, next_hop?, headers?, timeout?, reroute_after_progress?, route?,
@@ -521,6 +522,26 @@ pub(crate) fn extract_stream_channels(channels: Option<u8>) -> PyResult<Option<S
 
 /// Build a [`PlaySource`] from the mutually-exclusive `file` / `db_id` / `blob`
 /// kwargs (exactly one must be set — mirrors the in-process `play_media`).
+/// A bridge's `metadata`: a `dict`, checked against the same 4096-byte bound
+/// the server and the engine hold it to, so a bad one never leaves the process.
+/// The error names the size, never the content.
+pub(crate) fn extract_stream_metadata(
+    object: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Option<StreamMetadata>> {
+    let Some(object) = object.filter(|object| !object.is_none()) else {
+        return Ok(None);
+    };
+    if !object.is_instance_of::<pyo3::types::PyDict>() {
+        return Err(PyValueError::new_err(
+            "stream_start metadata must be a dict (a JSON object)",
+        ));
+    }
+    let value = crate::py_to_json(object)?;
+    StreamMetadata::try_from(value)
+        .map(Some)
+        .map_err(|error| PyValueError::new_err(format!("stream_start metadata: {error}")))
+}
+
 pub(crate) fn build_play_source(
     file: Option<String>,
     db_id: Option<u64>,

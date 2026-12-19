@@ -67,6 +67,7 @@ mod tee;
 #[cfg(test)]
 mod unknown_reason_tests;
 mod waiters;
+mod ws_bridge;
 mod x3_at_offer;
 pub use app_association::{AppAssociation, ReleaseNotice};
 use connection::connection_manager;
@@ -1018,6 +1019,7 @@ impl SiphonRtpClient {
                 channels,
                 sample_rate,
                 additional_sources: Vec::new(),
+                stream_id: None,
             })
             .await?,
         )
@@ -1030,6 +1032,7 @@ impl SiphonRtpClient {
             self.request(Command::DetachWsTee {
                 call_id: call_id.to_string(),
                 from_tag: from_tag.to_string(),
+                stream_id: None,
             })
             .await?,
         )
@@ -1053,15 +1056,8 @@ impl SiphonRtpClient {
         ws_uri: &str,
         profile: Option<&NgFlags>,
     ) -> Result<(), RtpEngineError> {
-        expect_ok(
-            self.request(Command::AttachWsBridge {
-                call_id: call_id.to_string(),
-                from_tag: from_tag.to_string(),
-                ws_uri: ws_uri.to_string(),
-                profile: profile.map(profile_flags_from_ng),
-            })
-            .await?,
-        )
+        self.attach_ws_bridge_carrying(call_id, from_tag, ws_uri, profile, None)
+            .await
     }
 
     /// Detach a call's WebSocket takeover bridge, returning its media path to
@@ -1622,8 +1618,7 @@ impl SiphonRtpClientSet {
         ws_uri: &str,
         profile: Option<&NgFlags>,
     ) -> Result<(), RtpEngineError> {
-        self.select(call_id)
-            .attach_ws_bridge(call_id, from_tag, ws_uri, profile)
+        self.attach_ws_bridge_carrying(call_id, from_tag, ws_uri, profile, None)
             .await
     }
 
@@ -2252,6 +2247,7 @@ mod tests {
             packets_out: 10,
             bytes_out: 100,
             packets_dropped: 0,
+            packets_dropped_by_reason: Default::default(),
             ssrc: None,
             packets_lost: None,
             loss_percent: None,
@@ -2874,6 +2870,7 @@ mod tests {
             direction: ProtoWsTeeDirection::Both,
             channels: Some(2),
             sample_rate: Some(16_000),
+            stream_id: None,
         })
         .expect("serialize attach_ws_tee");
         assert_eq!(json["sample_rate"], 16_000);
@@ -2972,6 +2969,7 @@ mod tests {
             from_tag: "leg-a".into(),
             ws_uri: "wss://ai.invalid/session-1".into(),
             profile: None,
+            metadata: None,
         })
         .expect("serialize attach_ws_bridge");
         assert_eq!(json["command"], "attach_ws_bridge");
@@ -3457,6 +3455,7 @@ mod tests {
             packets_out: 2098,
             bytes_out: 335_680,
             packets_dropped: 2,
+            packets_dropped_by_reason: Default::default(),
             ssrc: Some(0xDEAD_BEEF),
             packets_lost: Some(6),
             loss_percent: Some(0.3),
@@ -3482,6 +3481,7 @@ mod tests {
             packets_out: 2100,
             bytes_out: 336_000,
             packets_dropped: 0,
+            packets_dropped_by_reason: Default::default(),
             ssrc: None,
             packets_lost: None,
             loss_percent: None,

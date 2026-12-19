@@ -36,6 +36,7 @@ pub use siphon_rtp_proto::X3TargetLeg;
 mod app_client;
 mod conference;
 mod release;
+mod ws_bridge;
 pub use conference::{
     dtmf_label, role_label, AdoptedSeat, BridgeDirection, ConferenceDtmf, ConferenceRole,
     ConferenceSeat,
@@ -1217,21 +1218,8 @@ impl MediaBackend {
         ws_uri: &str,
         profile: Option<&NgFlags>,
     ) -> Result<(), RtpEngineError> {
-        match self {
-            Self::SiphonRtp(client) => {
-                client
-                    .attach_ws_bridge(call_id, from_tag, ws_uri, profile)
-                    .await
-            }
-            Self::RtpEngine(_) => Err(RtpEngineError::Unsupported {
-                operation: "attach_ws_bridge",
-                backend: "rtpengine",
-            }),
-            Self::RtpProxy(_) => Err(RtpEngineError::Unsupported {
-                operation: "attach_ws_bridge",
-                backend: "rtpproxy",
-            }),
-        }
+        self.attach_ws_bridge_carrying(call_id, from_tag, ws_uri, profile, None)
+            .await
     }
 
     /// Detach a call's WebSocket takeover bridge, returning its media path to
