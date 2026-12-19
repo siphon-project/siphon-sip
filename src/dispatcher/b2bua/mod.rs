@@ -72,6 +72,9 @@ mod refresh_answer;
 mod released_referrer;
 #[cfg(test)]
 pub(crate) use refresh_answer::on_marker_published;
+/// RFC 3261 §14.1 on a bridge: a bridge re-INVITE answered 491 is sent again,
+/// and a re-INVITE waiting only for siphon's ACK is held for it.
+mod glare_wait;
 mod refresh_offer_relay;
 mod reinvite_auth;
 mod reinvite_in;
@@ -125,6 +128,7 @@ pub use early_dial::*;
 pub use early_update::*;
 pub use early_update_answer::*;
 pub use forward::*;
+pub use glare_wait::*;
 pub use handover::*;
 pub use held_bye::*;
 pub(in crate::dispatcher) use inbound_admission::forget_refused_invite;
