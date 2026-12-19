@@ -138,6 +138,9 @@ pub fn bridge_leg_snapshot(
             // a takeover — which answers ok, because it is idempotent — while
             // the real tee on a leg that had one was never detached at all.
             has_tee: session.ws_tee.is_some(),
+            // Each named tee needs a detach of its own: the default detach
+            // only reaches the default tee.
+            tee_streams: session.ws_tee_streams.keys().cloned().collect(),
             has_ws_bridge: session.ws_bridge_attached,
             has_ws_split: session.ws_split_attached,
             has_playback: crate::rtpengine::MediaBackend::playback_started(
@@ -256,8 +259,9 @@ pub async fn bridge_run_media_step(
         MediaStep::DetachTee {
             media_call_id,
             from_tag,
+            stream_id,
         } => backend
-            .detach_ws_tee(media_call_id, from_tag)
+            .detach_ws_tee_stream(media_call_id, from_tag, stream_id.as_deref())
             .await
             .map(|()| None),
         MediaStep::DetachBridge {
@@ -1350,6 +1354,7 @@ pub fn bridge_adopt_media(
                 .unwrap_or_default(),
             ws_uri: None,
             ws_tee: None,
+            ws_tee_streams: Default::default(),
             ws_bridge_attached: false,
             ws_split_attached: false,
             bridge_sides,

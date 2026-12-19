@@ -155,6 +155,16 @@ pub struct StreamOptions {
     pub offerer_profile: Option<String>,
     /// A split's answerer uplink, as [`StreamOptions::offerer_profile`].
     pub answerer_profile: Option<String>,
+    /// A tee's name, so one call can carry several tees (one transcribed, one
+    /// to a second listener), up to 4. 1 to 64 bytes of `[A-Za-z0-9._:-]`;
+    /// the server refuses anything else with `bad_request`, and refuses it on
+    /// a bridge or a split. Unset is the call's default tee, as before.
+    /// Starting a name that is already running re-points only that tee. An
+    /// engine that cannot keep several tees answers `unsupported_verb` rather
+    /// than replacing the default tee, and a fifth tee `invalid_state` with
+    /// `details.token` `ws-tee-limit`. The tee's `WsTeeStarted` / `WsTeeEnded`
+    /// carry it as `stream_id`.
+    pub stream_id: Option<String>,
 }
 
 impl StreamOptions {
@@ -200,6 +210,12 @@ impl StreamOptions {
         self
     }
 
+    /// Name this tee, beside the call's default one and any other named tee.
+    pub fn stream_id(mut self, stream_id: impl Into<String>) -> Self {
+        self.stream_id = Some(stream_id.into());
+        self
+    }
+
     /// Stream the tee with this channel layout.
     pub fn channels(mut self, channels: StreamChannels) -> Self {
         self.channels = Some(channels);
@@ -237,6 +253,7 @@ fn stream_start_args(
     profile: Option<&str>,
     media_flags: Option<&siphon_control_proto::media_flags::MediaFlags>,
     party_profiles: (Option<&str>, Option<&str>),
+    stream_id: Option<&str>,
 ) -> serde_json::Value {
     let mut args = serde_json::Map::new();
     args.insert("ws_uri".to_string(), json!(ws_uri));
@@ -262,6 +279,9 @@ fn stream_start_args(
     }
     if let Some(answerer_profile) = answerer_profile {
         args.insert("answerer_profile".to_string(), json!(answerer_profile));
+    }
+    if let Some(stream_id) = stream_id {
+        args.insert("stream_id".to_string(), json!(stream_id));
     }
     serde_json::Value::Object(args)
 }
@@ -323,6 +343,7 @@ impl Call {
             None,
             None,
             (None, None),
+            None,
         );
         self.sip(SipVerb::StreamStart, args).await.map(drop)
     }
@@ -385,6 +406,7 @@ impl Call {
                 options.offerer_profile.as_deref(),
                 options.answerer_profile.as_deref(),
             ),
+            options.stream_id.as_deref(),
         );
         self.sip(SipVerb::StreamStart, args).await.map(drop)
     }
@@ -406,5 +428,18 @@ impl Call {
         self.sip(SipVerb::StreamStop, json!({ "mode": mode.as_str() }))
             .await
             .map(drop)
+    }
+
+    /// Detach the tee named `stream_id` ([`StreamOptions::stream_id`]),
+    /// leaving the call's default tee and every other named tee running.
+    /// Idempotent on siphon-rtp. [`Call::stream_stop`] detaches the default
+    /// tee.
+    pub async fn stream_stop_tee(&self, stream_id: &str) -> Result<(), ControlError> {
+        self.sip(
+            SipVerb::StreamStop,
+            json!({ "mode": StreamMode::Tee.as_str(), "stream_id": stream_id }),
+        )
+        .await
+        .map(drop)
     }
 }

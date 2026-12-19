@@ -128,8 +128,8 @@ await client.command("sip", "answer", { channel: "ch1" }, { code: 200 });
 | `stop()` | `stop` (`sip`) | stop the announcement that is playing |
 | `dtmf(digits, options?)` | `dtmf` (`sip`) | inject DTMF digits toward the caller (`durationMs`, `volumeDbm0`, `pauseMs`, `toTag`) |
 | `hold()` / `unhold()` | `hold` / `unhold` (`sip`) | silence, then restore, the call's media on the engine. A media gate, not a SIP hold; refused `invalid_state` on a call the engine only relays |
-| `streamStart(wsUri, options?)` | `stream_start` (`sip`) | stream the call's audio to a WebSocket server: `mode: "tee"` (default, a copy) or `"bridge"` (a takeover). siphon-rtp only |
-| `streamStop(options?)` | `stream_stop` (`sip`) | detach the stream of `options.mode` |
+| `streamStart(wsUri, options?)` | `stream_start` (`sip`) | stream the call's audio to a WebSocket server: `mode: "tee"` (default, a copy) or `"bridge"` (a takeover). `streamId` names a tee so one call carries several (up to 4; needs an engine that lists `ws_tee_streams`). siphon-rtp only |
+| `streamStop(options?)` | `stream_stop` (`sip`) | detach the stream of `options.mode`; with `streamId`, only that tee |
 | `command(verb, args?)` | (`sip`) | arbitrary SIP-adapter verb |
 | `nextEvent()` / `events()` | — | per-call event stream |
 

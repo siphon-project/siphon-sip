@@ -69,6 +69,10 @@ use result::accepted_result;
 use split::SplitModel;
 pub(crate) use split::NATIVE_ENGINE_WS_SPLIT;
 
+/// What `node_info` lists when the engine keeps several tees on a call, each
+/// named by its `stream_id`.
+pub(crate) const NATIVE_ENGINE_WS_TEE_STREAMS: &str = "ws_tee_streams";
+
 /// The SDP the engine returns for every `offer` and `reoffer`: the relay side
 /// it presents to the leg the offer is for, on an address of its own.
 pub(crate) const NATIVE_ENGINE_OFFER: &str = concat!(
@@ -167,6 +171,9 @@ pub(crate) struct NativeCommand {
     pub(crate) association: Option<siphon_rtp_proto::Association>,
     /// The SDP an `offer`, `answer` or `reoffer` carried, as sent.
     pub(crate) sdp: Option<String>,
+    /// The tee an `attach_ws_tee` or `detach_ws_tee` named (`stream_id`);
+    /// `None` is the call's default tee.
+    pub(crate) stream_id: Option<String>,
 }
 
 /// What the engine makes of a command on a call `offer_far` grew (or the
@@ -791,7 +798,9 @@ fn recording_command(command: &Command) -> (Option<Recorded>, Option<String>, bo
         command @ (Command::AddRecordingSource { .. } | Command::RemoveRecordingSource { .. }) => {
             (live_source::recorded(command), None, false, true)
         }
-        Command::DetachWsTee { call_id, from_tag } => (
+        Command::DetachWsTee {
+            call_id, from_tag, ..
+        } => (
             Some(Recorded::new("detach_ws_tee", call_id, from_tag)),
             None,
             false,
@@ -951,6 +960,14 @@ impl NativeTestEngine {
     pub(crate) async fn start_with_ws_split() -> NativeTestEngine {
         let mut features = NATIVE_ENGINE_FEATURES.to_vec();
         features.push(NATIVE_ENGINE_WS_SPLIT);
+        NativeTestEngine::start_with_features(&features).await
+    }
+
+    /// [`NativeTestEngine::start`] for an engine that lists `ws_tee_streams`:
+    /// it keeps several tees on a call, each named by its `stream_id`.
+    pub(crate) async fn start_with_ws_tee_streams() -> NativeTestEngine {
+        let mut features = NATIVE_ENGINE_FEATURES.to_vec();
+        features.push(NATIVE_ENGINE_WS_TEE_STREAMS);
         NativeTestEngine::start_with_features(&features).await
     }
 

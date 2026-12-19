@@ -130,6 +130,7 @@ pub(super) fn make_engine_offer(
             profile: profile.to_string(),
             ws_uri: flags.ws_uri.clone(),
             ws_tee: flags.ws_tee.clone(),
+            ws_tee_streams: Default::default(),
             ws_bridge_attached: false,
             ws_split_attached: false,
             bridge_sides: None,

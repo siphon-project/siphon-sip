@@ -100,6 +100,7 @@ pub(super) fn answer_first_delayed_offer(
             profile: plan.profile_name.clone(),
             ws_uri: plan.flags.ws_uri.clone(),
             ws_tee: plan.flags.ws_tee.clone(),
+            ws_tee_streams: Default::default(),
             ws_bridge_attached: false,
             ws_split_attached: false,
             bridge_sides: None,

@@ -138,7 +138,9 @@ Every verb the server's `sip` adapter describes has a typed method:
   total play count, or `PlayRepeat::Forever` (`"inf"` on the wire) to play
   until stopped, and `PlayOptions::gain_decibels` plays louder or quieter.
 - **Streaming and recording:** `stream_start` / `stream_start_with` /
-  `stream_stop` / `stream_stop_with`, `record_start` / `record_stop`,
+  `stream_stop` / `stream_stop_with`, and `StreamOptions::stream_id` /
+  `stream_stop_tee` for several tees on one call (up to 4, each named;
+  needs an engine that lists `ws_tee_streams`), `record_start` / `record_stop`,
   `record_add_source` / `record_remove_source` (another channel summed into a
   running recording; `RecordingSourceRemoved` when it comes off).
 - **Headers and variables:** `set_header`, `get_header`, `remove_header`,

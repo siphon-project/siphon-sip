@@ -2178,6 +2178,10 @@ def test_stream_verbs_roundtrip():
                 await call.stream_stop()
                 await call.stream_stop(mode="bridge")
                 await call.stream_stop(mode="split")
+                await call.stream_start(
+                    "wss://asr.example/t", direction="caller", stream_id="transcript"
+                )
+                await call.stream_stop(stream_id="transcript")
                 for kwargs in (
                     {"mode": "takeover"},
                     {"direction": "inbound"},
@@ -2189,6 +2193,10 @@ def test_stream_verbs_roundtrip():
                         refused.append(str(error))
                 try:
                     call.stream_stop(mode="takeover")
+                except ValueError as error:
+                    refused.append(str(error))
+                try:
+                    call.stream_stop(mode="bridge", stream_id="transcript")
                 except ValueError as error:
                     refused.append(str(error))
                 if not done.done():
@@ -2212,6 +2220,8 @@ def test_stream_verbs_roundtrip():
                 "stream_start",
                 "stream_stop",
                 "stream_stop",
+                "stream_stop",
+                "stream_start",
                 "stream_stop",
             ]
             # A tee and a bridge are opposites, so the plain call names the tee
@@ -2252,8 +2262,17 @@ def test_stream_verbs_roundtrip():
             assert frames[6]["args"] == {"mode": "tee"}
             assert frames[7]["args"] == {"mode": "bridge"}
             assert frames[8]["args"] == {"mode": "split"}
-            # Refused before a frame goes out: nothing past the six above.
-            assert len(refused) == 4, refused
+            # A named tee carries its stream_id on start and on its own stop.
+            assert frames[9]["args"] == {
+                "ws_uri": "wss://asr.example/t",
+                "mode": "tee",
+                "direction": "caller",
+                "stream_id": "transcript",
+            }
+            assert frames[10]["args"] == {"mode": "tee", "stream_id": "transcript"}
+            # Refused before a frame goes out: nothing past the frames above.
+            assert len(refused) == 5, refused
+            assert "stream_id" in refused[4], refused
 
             client.shutdown()
             with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):

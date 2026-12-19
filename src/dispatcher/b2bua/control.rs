@@ -238,9 +238,19 @@ pub(crate) fn b2bua_media_profile(name: &str) -> Result<crate::rtpengine::NgFlag
 /// rather than holding one, so the tracking the script API does inline needs
 /// this door. Keyed on the SIP Call-ID, which is the store key.
 pub fn b2bua_media_set_ws_tee(sip_call_id: &str, ws_tee: Option<String>) {
+    b2bua_media_set_ws_tee_stream(sip_call_id, None, ws_tee);
+}
+
+/// [`b2bua_media_set_ws_tee`] for the tee named `stream_id` (`None`: the call's
+/// default tee), so a bridge plan finds every tee the channel carries.
+pub(crate) fn b2bua_media_set_ws_tee_stream(
+    sip_call_id: &str,
+    stream_id: Option<&str>,
+    ws_tee: Option<String>,
+) {
     if let Some(control) = B2BUA_CONTROL.get() {
         if let Some(sessions) = control.state.rtpengine_sessions.as_ref() {
-            sessions.set_ws_tee(sip_call_id, ws_tee);
+            sessions.set_ws_tee_stream(sip_call_id, stream_id, ws_tee);
         }
     }
 }

@@ -26,7 +26,7 @@ use tracing::{debug, info, warn};
 use super::client::{PlayMediaSource, RtpEngineSet};
 use super::error::RtpEngineError;
 use super::events::RecordingRequest;
-use super::profile::{NgFlags, WsTeeDirection};
+use super::profile::NgFlags;
 use super::rtpproxy::RtpProxyClientSet;
 use super::siphon_rtp::{PlayMediaOutcome, SiphonRtpClientSet};
 // The X3 target-leg selector is the engine contract's own type; re-deriving a
@@ -36,6 +36,7 @@ pub use siphon_rtp_proto::X3TargetLeg;
 mod app_client;
 mod conference;
 mod release;
+mod tee;
 pub use conference::{
     dtmf_label, role_label, AdoptedSeat, BridgeDirection, ConferenceDtmf, ConferenceRole,
     ConferenceSeat,
@@ -1124,83 +1125,6 @@ impl MediaBackend {
         }
     }
 
-    /// Attach a WebSocket tee to a live call — stream a copy of its decoded
-    /// audio to `ws_uri` while the call keeps relaying.
-    ///
-    /// A native `siphon-rtp` extension.  The rtpengine and rtpproxy backends
-    /// return [`RtpEngineError::Unsupported`] rather than `Ok(())`: a hollow
-    /// success would read as "the tee is attached" while nothing ever reaches
-    /// the consumer.  The declarative twin (`ws_tee` on a media profile) is
-    /// rejected at config load for the same reason.
-    pub async fn attach_ws_tee(
-        &self,
-        call_id: &str,
-        from_tag: &str,
-        ws_uri: &str,
-        direction: WsTeeDirection,
-        channels: Option<u8>,
-        sample_rate: Option<u32>,
-    ) -> Result<(), RtpEngineError> {
-        match self {
-            Self::SiphonRtp(client) => {
-                client
-                    .attach_ws_tee(call_id, from_tag, ws_uri, direction, channels, sample_rate)
-                    .await
-            }
-            Self::RtpEngine(_) => Err(RtpEngineError::Unsupported {
-                operation: "attach_ws_tee",
-                backend: "rtpengine",
-            }),
-            Self::RtpProxy(_) => Err(RtpEngineError::Unsupported {
-                operation: "attach_ws_tee",
-                backend: "rtpproxy",
-            }),
-        }
-    }
-
-    /// One WebSocket tee fed by several calls, one channel each in order
-    /// (`sources[0]` the call it is attached to). `siphon-rtp` only.
-    pub async fn attach_ws_tee_sources(
-        &self,
-        sources: &[crate::rtpengine::events::MediaSource],
-        ws_uri: &str,
-        direction: WsTeeDirection,
-        channels: Option<u8>,
-        sample_rate: Option<u32>,
-    ) -> Result<(), RtpEngineError> {
-        match self {
-            Self::SiphonRtp(client) => {
-                client
-                    .attach_ws_tee_sources(sources, ws_uri, direction, channels, sample_rate)
-                    .await
-            }
-            Self::RtpEngine(_) => Err(RtpEngineError::Unsupported {
-                operation: "attach_ws_tee",
-                backend: "rtpengine",
-            }),
-            Self::RtpProxy(_) => Err(RtpEngineError::Unsupported {
-                operation: "attach_ws_tee",
-                backend: "rtpproxy",
-            }),
-        }
-    }
-
-    /// Detach a call's WebSocket tee.  Idempotent on `siphon-rtp`; unsupported
-    /// on the other backends for the same reason as [`Self::attach_ws_tee`].
-    pub async fn detach_ws_tee(&self, call_id: &str, from_tag: &str) -> Result<(), RtpEngineError> {
-        match self {
-            Self::SiphonRtp(client) => client.detach_ws_tee(call_id, from_tag).await,
-            Self::RtpEngine(_) => Err(RtpEngineError::Unsupported {
-                operation: "detach_ws_tee",
-                backend: "rtpengine",
-            }),
-            Self::RtpProxy(_) => Err(RtpEngineError::Unsupported {
-                operation: "detach_ws_tee",
-                backend: "rtpproxy",
-            }),
-        }
-    }
-
     /// Attach a WebSocket **takeover** bridge to a live call, or re-point an
     /// existing one at a different server.
     ///
@@ -2210,6 +2134,7 @@ mod tests {
             profile: "default".to_string(),
             ws_uri: None,
             ws_tee: None,
+            ws_tee_streams: Default::default(),
             ws_bridge_attached: false,
             ws_split_attached: false,
             bridge_sides: None,

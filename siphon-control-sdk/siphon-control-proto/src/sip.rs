@@ -1299,7 +1299,9 @@ pub struct WsTeeStartedPayload {
     /// The teed leg's from-tag.
     #[serde(default)]
     pub from_tag: String,
-    /// Correlator between this event and the `start` frame on the socket.
+    /// Correlator between this event and the `start` frame on the socket,
+    /// and the tee's name: the `stream_id` it was started with, or
+    /// `tee-<call_id>` for the call's default tee.
     #[serde(default)]
     pub stream_id: String,
     /// The URI the engine dialled.
@@ -1321,7 +1323,8 @@ pub struct WsTeeStartedPayload {
 pub struct WsTeeEndedPayload {
     #[serde(default)]
     pub from_tag: String,
-    /// The stream id from the matching `WsTeeStarted`.
+    /// The stream id from the matching `WsTeeStarted`: which of the call's
+    /// tees ended.
     #[serde(default)]
     pub stream_id: String,
     /// `detached`, `server_closed`, `server_stopped`, `call_ended` or
