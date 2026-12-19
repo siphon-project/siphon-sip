@@ -2175,6 +2175,11 @@ def test_stream_verbs_roundtrip():
                     offerer_profile="denoise",
                     answerer_profile="denoise",
                 )
+                await call.stream_start(
+                    "wss://ai.example/agent",
+                    mode="bridge",
+                    metadata={"reason": "breakout", "queue": "q1"},
+                )
                 await call.stream_stop()
                 await call.stream_stop(mode="bridge")
                 await call.stream_stop(mode="split")
@@ -2182,6 +2187,9 @@ def test_stream_verbs_roundtrip():
                     {"mode": "takeover"},
                     {"direction": "inbound"},
                     {"channels": 3},
+                    # Not an object, and over the 4096-byte bound.
+                    {"mode": "bridge", "metadata": ["breakout"]},
+                    {"mode": "bridge", "metadata": {"note": "x" * 5000}},
                 ):
                     try:
                         call.stream_start("wss://ai.example/stream", **kwargs)
@@ -2204,6 +2212,7 @@ def test_stream_verbs_roundtrip():
                 assert frame["module"] == "sip"
                 assert frame["target"]["channel"] == "ch1"
             assert [frame["verb"] for frame in frames] == [
+                "stream_start",
                 "stream_start",
                 "stream_start",
                 "stream_start",
@@ -2249,11 +2258,19 @@ def test_stream_verbs_roundtrip():
                 "offerer_profile": "denoise",
                 "answerer_profile": "denoise",
             }
-            assert frames[6]["args"] == {"mode": "tee"}
-            assert frames[7]["args"] == {"mode": "bridge"}
-            assert frames[8]["args"] == {"mode": "split"}
-            # Refused before a frame goes out: nothing past the six above.
-            assert len(refused) == 4, refused
+            # A bridge's metadata goes out as the object itself.
+            assert frames[6]["args"] == {
+                "ws_uri": "wss://ai.example/agent",
+                "mode": "bridge",
+                "metadata": {"reason": "breakout", "queue": "q1"},
+            }
+            assert frames[7]["args"] == {"mode": "tee"}
+            assert frames[8]["args"] == {"mode": "bridge"}
+            assert frames[9]["args"] == {"mode": "split"}
+            # Refused before a frame goes out: nothing past the seven above.
+            assert len(refused) == 6, refused
+            # The refusal names its size, never the content.
+            assert "x" * 50 not in refused[4], refused[4]
 
             client.shutdown()
             with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):

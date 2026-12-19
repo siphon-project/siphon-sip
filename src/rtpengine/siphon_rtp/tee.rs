@@ -40,6 +40,7 @@ impl SiphonRtpClient {
                         from_tag: source.from_tag.clone(),
                     })
                     .collect(),
+                stream_id: None,
             })
             .await?,
         )

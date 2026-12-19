@@ -141,6 +141,11 @@ Every verb the server's `sip` adapter describes has a typed method:
   `stream_stop` / `stream_stop_with`, `record_start` / `record_stop`,
   `record_add_source` / `record_remove_source` (another channel summed into a
   running recording; `RecordingSourceRemoved` when it comes off).
+  `StreamOptions::bridge().metadata(StreamMetadata::try_from(json!({...}))?)`
+  hands the bot a takeover connects a JSON object in its start frame;
+  `StreamMetadata` refuses anything but an object of at most
+  `MAX_STREAM_METADATA_BYTES` (4096) as compact JSON, and its `Debug` prints
+  only the size.
 - **Headers and variables:** `set_header`, `get_header`, `remove_header`,
   `set_var`, `get_var`. `command(verb, args)` is the generic escape hatch.
 

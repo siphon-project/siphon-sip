@@ -10,6 +10,7 @@ use siphon_control_proto::sip::{SipEvent, SipVerb, WsSplitEndedPayload, WsSplitS
 
 use crate::error::ControlError;
 use crate::sip::{Call, CallEvent};
+pub use crate::stream_metadata::StreamMetadata;
 
 /// Which kind of WebSocket stream a `stream_start` / `stream_stop` addresses.
 ///
@@ -155,6 +156,12 @@ pub struct StreamOptions {
     pub offerer_profile: Option<String>,
     /// A split's answerer uplink, as [`StreamOptions::offerer_profile`].
     pub answerer_profile: Option<String>,
+    /// A bridge's per-attach object for the bot, handed to it as `metadata`
+    /// in the `start` frame its socket opens with ([`StreamMetadata`]). A
+    /// re-point sends its own, and none when unset. On a tee or a split the
+    /// server refuses it with `bad_request`; an engine that cannot carry it
+    /// answers [`crate::ControlError::is_unsupported_verb`], never dropping it.
+    pub metadata: Option<StreamMetadata>,
 }
 
 impl StreamOptions {
@@ -221,6 +228,12 @@ impl StreamOptions {
     /// Override the profile's settings for this bridge.
     pub fn media_flags(mut self, flags: siphon_control_proto::media_flags::MediaFlags) -> Self {
         self.media_flags = Some(flags);
+        self
+    }
+
+    /// Hand the bot this object in its `start` frame (a bridge only).
+    pub fn metadata(mut self, metadata: StreamMetadata) -> Self {
+        self.metadata = Some(metadata);
         self
     }
 }
@@ -373,7 +386,7 @@ impl Call {
         ws_uri: &str,
         options: StreamOptions,
     ) -> Result<(), ControlError> {
-        let args = stream_start_args(
+        let mut args = stream_start_args(
             ws_uri,
             options.mode,
             options.direction.map(StreamDirection::as_str),
@@ -386,6 +399,9 @@ impl Call {
                 options.answerer_profile.as_deref(),
             ),
         );
+        if let (Some(metadata), Some(object)) = (&options.metadata, args.as_object_mut()) {
+            object.insert("metadata".to_string(), metadata.to_json());
+        }
         self.sip(SipVerb::StreamStart, args).await.map(drop)
     }
 

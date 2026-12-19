@@ -791,7 +791,9 @@ fn recording_command(command: &Command) -> (Option<Recorded>, Option<String>, bo
         command @ (Command::AddRecordingSource { .. } | Command::RemoveRecordingSource { .. }) => {
             (live_source::recorded(command), None, false, true)
         }
-        Command::DetachWsTee { call_id, from_tag } => (
+        Command::DetachWsTee {
+            call_id, from_tag, ..
+        } => (
             Some(Recorded::new("detach_ws_tee", call_id, from_tag)),
             None,
             false,
