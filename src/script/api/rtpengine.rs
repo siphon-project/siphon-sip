@@ -271,6 +271,23 @@ fn extract_source_ip(object: &Bound<'_, PyAny>) -> Option<String> {
     None
 }
 
+/// What the handler running now decided about capturing the call's media
+/// (`request.capture(media=True)`, `call.capture(media=True)`), read off the
+/// object a media verb was handed. The call's capture does not exist until the
+/// handler returns, so the offer or answer that handler makes cannot find it in
+/// the spool; this is how it still carries the capture.
+fn pending_capture_decision(
+    object: &Bound<'_, PyAny>,
+) -> Option<crate::pcap_spool::CaptureDecision> {
+    if let Ok(request) = object.cast::<PyRequest>() {
+        return request.try_borrow().ok()?.capture_decision();
+    }
+    if let Ok(call) = object.cast::<PyCall>() {
+        return call.try_borrow().ok()?.capture_decision();
+    }
+    None
+}
+
 /// Resolve which WebSocket bridge URI a call should use, before templating.
 ///
 /// Precedence mirrors [`resolve_answer_profile`], for the same reason: an
@@ -704,7 +721,9 @@ impl PyRtpEngine {
         // dialog (an access transfer hands one party's over in another), so it
         // stamps none, as a raw answer does not.
         if body.is_some() {
-            flags.stamp_sip_call_id(&call_id);
+            // The handler's own decision to capture the call's media: the
+            // call's capture opens only once the handler has returned.
+            flags.stamp_sip_call_id_deciding(&call_id, pending_capture_decision(request));
         }
         expand_stream_uris(&mut flags, &call_id, &from_tag, identity.as_ref())?;
         let command = offer::OfferCommand::new(
@@ -1036,7 +1055,7 @@ impl PyRtpEngine {
             &profile_name,
         )?;
         // The engine answers the message's own offer.
-        flags.stamp_sip_call_id(&call_id);
+        flags.stamp_sip_call_id_deciding(&call_id, pending_capture_decision(call));
         expand_stream_uris(&mut flags, &call_id, &from_tag, Some(&message))?;
         let resolved_ws_uri = flags.ws_uri.clone();
 

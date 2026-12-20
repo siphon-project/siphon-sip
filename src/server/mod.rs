@@ -7,6 +7,7 @@ mod admin_start;
 mod bootstrap;
 pub mod config_reload;
 mod diameter_native;
+mod pcap_spool_start;
 mod python_thread;
 pub(crate) mod shutdown_sequence;
 use shutdown_sequence::run_shutdown_sequence;
@@ -2528,6 +2529,9 @@ impl SiphonServer {
         // Probes each cache's Redis; `/admin/ready` is 503 while one is down.
         cache_manager.watch_backends(&drain.participants);
         register_registrar_backend_readiness(registrar_backend_status, &drain.participants);
+
+        // --- Per-call pcap spool (`capture.pcap`) ---
+        pcap_spool_start::start_pcap_spool(&config, local_addr, &listen_addrs, &advertised_addrs);
 
         // --- HTTP admin API (health/readiness probes + registration inspection) ---
         let config_reloader = config_document.map(|(path, document)| {

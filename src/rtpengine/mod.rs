@@ -11,6 +11,8 @@
 
 pub mod backend;
 pub mod bencode;
+#[cfg(test)]
+mod capture_stamp_tests;
 pub mod client;
 pub mod conference_roster;
 pub mod data_channel;

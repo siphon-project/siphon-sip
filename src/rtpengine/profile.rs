@@ -917,6 +917,14 @@ pub struct NgFlags {
     /// `telephone-event` the party already uses. The rtpengine NG and rtpproxy
     /// backends have no such field and ignore it.
     pub receiver_formats: Vec<siphon_rtp_proto::AgreedFormat>,
+    /// Capture this call's media into the engine's pcap spool, from its first
+    /// packet: the name is the call's capture file stem, so the engine's file
+    /// and siphon's SIP file find each other. Per-call data, never populated
+    /// from YAML; stamped by [`NgFlags::stamp_capture`] wherever the dialog's
+    /// Call-ID is. The native `siphon-rtp` engine only; the rtpengine NG and
+    /// rtpproxy backends have no such field and never get a request (the
+    /// configuration and the script API refuse media capture on them).
+    pub capture: Option<siphon_rtp_proto::CaptureRequest>,
 }
 
 impl NgFlags {
@@ -949,6 +957,24 @@ impl NgFlags {
     /// trade, so such a Call-ID is left out and the engine files the leg's
     /// captures under its own call-id instead.
     pub fn stamp_sip_call_id(&mut self, sip_call_id: &str) {
+        self.stamp_sip_call_id_deciding(sip_call_id, None);
+    }
+
+    /// [`stamp_sip_call_id`](Self::stamp_sip_call_id) for a command a script's
+    /// handler sends, with `pending` the capture decision that handler has made
+    /// so far. The decision is read once, here, with the Call-ID: a decision
+    /// stamped after the call's own capture had already put its request on the
+    /// command could not take it back (`media=False` over a node default of
+    /// `sip_and_media`).
+    pub fn stamp_sip_call_id_deciding(
+        &mut self,
+        sip_call_id: &str,
+        pending: Option<crate::pcap_spool::CaptureDecision>,
+    ) {
+        // Every command that names the dialog also carries the capture of the
+        // call it belongs to, so a stamp point cannot name the one and forget
+        // the other.
+        self.stamp_capture(sip_call_id, pending);
         if sip_call_id.is_empty() {
             return;
         }
@@ -962,6 +988,35 @@ impl NgFlags {
             return;
         }
         self.sip_call_id = Some(sip_call_id.to_string());
+    }
+
+    /// Fill in [`NgFlags::capture`] when the call of the dialog `sip_call_id` is
+    /// captured with its media ([`crate::pcap_spool::media_request`]).
+    ///
+    /// `pending` is what the script's handler decided so far, for a command the
+    /// handler itself sends before the call's capture exists. Nothing is
+    /// stamped for a call captured SIP only or not at all, and an existing
+    /// request is never cleared. A name the engine would refuse is not sent: a
+    /// capture label is not worth failing the offer for, and the SIP side then
+    /// publishes without waiting.
+    pub fn stamp_capture(
+        &mut self,
+        sip_call_id: &str,
+        pending: Option<crate::pcap_spool::CaptureDecision>,
+    ) {
+        let Some(request) = crate::pcap_spool::media_request(sip_call_id, pending) else {
+            return;
+        };
+        if let Err(error) = siphon_rtp_proto::validate_capture_name(&request.name) {
+            tracing::error!(
+                %error,
+                name = %request.name,
+                "capture name the media engine would refuse, the call's media is not captured"
+            );
+            crate::pcap_spool::media_refused(sip_call_id);
+            return;
+        }
+        self.capture = Some(request);
     }
 
     /// [`NgFlags::stamp_sip_call_id`] with the Call-ID of `message`, the SIP
@@ -1046,6 +1101,7 @@ impl NgFlags {
             rtcp_mux: config.rtcp_mux.clone(),
             sip_call_id: None,
             receiver_formats: Vec::new(),
+            capture: None,
         }
     }
 

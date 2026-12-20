@@ -11,6 +11,7 @@ import ipaddress
 import uuid
 from typing import Callable, Optional, Union
 
+from siphon_sdk._capture import checked_payload
 from siphon_sdk.types import (
     Action, Contact, Flow, SipUri, _check_param, loose_route_entry, parse_uri,
 )
@@ -191,6 +192,11 @@ class Request:
             dict(headers) if headers else {}
         )
         self._actions: list[Action] = []
+        # What ``capture()`` decided for the pcap spool (``None``: leave the
+        # configured default).
+        self._capture_decision: Optional[bool] = None
+        self._capture_media: Optional[bool] = None
+        self._capture_payload: dict = {}
         # Route URIs popped by ``loose_route()``.  Mirrors the production
         # ``PyRequest.consumed_routes`` field — used so scripts that read
         # ``consumed_route_user`` (e.g. for IMS orig/term sescase) can be
@@ -726,6 +732,78 @@ class Request:
         ))
         self._on_reply_callback = on_reply
         self._on_failure_callback = on_failure
+
+    @property
+    def capture_decision(self) -> Optional[bool]:
+        """What :meth:`capture` decided for the pcap spool: ``True`` or
+        ``False`` overrides ``capture.pcap.default``, ``None`` leaves it.
+
+        Read-only view, for test assertions.
+        """
+        return self._capture_decision
+
+    @property
+    def capture_media(self) -> Optional[bool]:
+        """What :meth:`capture` asked of the media: ``True`` or ``False``, or
+        ``None`` when left out (the node's ``capture.pcap.default`` decides).
+        Read-only view, for test assertions."""
+        return self._capture_media
+
+    @property
+    def capture_payload(self) -> dict:
+        """The ``payload`` :meth:`capture` named (kind to ``"full"`` or
+        ``"header_only"``). Read-only view, for test assertions."""
+        return dict(self._capture_payload)
+
+    def capture(self, enabled: bool = True, media: Optional[bool] = None,
+                payload: Optional[dict] = None) -> None:
+        """Decide whether this call's SIP signalling is captured to the pcap
+        spool (``capture.pcap``), over the configured default and in either
+        direction.
+
+        Meaningful for the INVITE that opens a call, decided in
+        ``@proxy.on_request`` before it is relayed: the INVITE is written
+        first, then every message of the call, until the BYE is answered or
+        the INVITE fails. Any other request ignores it. The last call to
+        ``capture()`` wins.
+
+        ``media`` left out follows ``capture.pcap.default``: on
+        ``sip_and_media`` the call is captured with its media, on ``sip``
+        without. ``media=False`` forces SIP only, ``media=True`` forces media.
+        With media the media engine writes
+        the RTP and RTCP into a file of its own, merged into the call's file
+        when it ends (``capture.pcap.merge``). The offer the handler makes
+        carries the request, so a proxied call's ``rtpengine.offer`` may come
+        before or after this. It needs ``media.backend: siphon-rtp``; the real
+        call raises ``RuntimeError`` on another engine. ``payload`` overrides
+        what ``capture.pcap.media_payload`` keeps per kind. (The mock cannot
+        know whether ``capture.pcap`` is configured or which media backend the
+        node runs, so it does not raise for those; the engine does.)
+
+        Args:
+            enabled: ``True`` to capture this call, ``False`` to leave it out
+                even when ``capture.pcap.default`` is ``sip``.
+            media: ``None`` (default) follows ``capture.pcap.default``;
+                ``True`` captures the media too, ``False`` does not.
+            payload: ``{"audio": "full" | "header_only", "dtmf": ..., "text": ...}``.
+                Needs media (``media=True``, or the default). ``video`` is not
+                captured.
+
+        Raises:
+            ValueError: ``payload`` with ``media=False``, ``media=True`` with
+                ``enabled=False``, an unknown kind or a bad mode.
+
+        Example::
+
+            @proxy.on_request("INVITE")
+            def route(request):
+                request.capture(media=True)
+                request.relay()
+        """
+        named = checked_payload("request.capture", enabled, media, payload)
+        self._capture_decision = enabled
+        self._capture_media = media
+        self._capture_payload = named
 
     def record_route(self) -> None:
         """Insert a Record-Route header so that subsequent in-dialog requests

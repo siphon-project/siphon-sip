@@ -218,6 +218,8 @@ impl CallActorStore {
             // that call's mapping beside this one.
             self.registry
                 .register_call_id(&sip_call_id, call_id, LegSide::B);
+            // A captured call's B-leg is captured in a file of its own.
+            crate::pcap_spool::add_leg(&call.a_leg.dialog.call_id, &sip_call_id);
             true
         } else {
             false
@@ -277,6 +279,8 @@ impl CallActorStore {
             || call.b_legs.iter().any(|b| b.dialog.call_id == *cid);
         if !still_used {
             self.registry.remove_call_id(cid, &call.id);
+            // The leg's own capture is finished: the call goes on without it.
+            crate::pcap_spool::end_leg(cid);
         }
         ended
     }
@@ -523,6 +527,17 @@ impl CallActorStore {
         self.registry
             .register_call_id(&new_sip_call_id, replaced_call_id, LegSide::A);
         self.registry.register_branch(&new_branch, replaced_call_id);
+        // The call's capture follows the new party's Call-ID, so ending the
+        // call ends it: it was registered under the Call-IDs the call had.
+        // (its own file, as a leg of the call), and the party it replaced is
+        // out of the call: its file is finished.
+        crate::pcap_spool::adopt_leg(
+            &[&survivor.dialog.call_id, &replaced.dialog.call_id],
+            &new_sip_call_id,
+        );
+        if replaced.dialog.call_id != new_sip_call_id {
+            crate::pcap_spool::end_leg(&replaced.dialog.call_id);
+        }
 
         self.registry
             .remove_call_id(&replaced.dialog.call_id, replaced_call_id);
@@ -1231,6 +1246,14 @@ impl CallActorStore {
                 call.active_route(),
                 call.answered_at.map(|at| at.elapsed().as_secs()),
             );
+            // The call's capture, if it has one, ends with it. Every teardown
+            // (BYE, failure, CANCEL, admin hangup, the stale sweep) passes here.
+            crate::pcap_spool::end_call(&call.a_leg.dialog.call_id);
+            // A leg a replace or an adoption put in the call is registered in the
+            // capture under its own Call-ID too, and any one of them ends it.
+            for b_leg in &call.b_legs {
+                crate::pcap_spool::end_call(&b_leg.dialog.call_id);
+            }
             // Shutdown any active B-leg actors
             call.shutdown_actors();
             // Any REFER siphon originated on this call is now moot — the call it

@@ -607,6 +607,7 @@ pub(crate) async fn serve_registered_sip_stream<R, W>(
     // Per-connection outbound channel. Cloned for the read task so it can write
     // RFC 5626 §4.4.1 pong (`\r\n`) responses back over the same connection.
     let (outbound_tx, mut outbound_rx) = send_queue::channel(transport, connection_id);
+    outbound_tx.set_endpoints(local_addr, remote_addr);
     connection_map.insert(connection_id, outbound_tx.clone());
     if let Some(registry) = stream_connections.as_ref() {
         registry.register_on_listener(remote_addr, transport, connection_id, local_addr);

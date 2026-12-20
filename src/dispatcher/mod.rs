@@ -266,6 +266,8 @@ mod early_update_bridge_tests;
 #[cfg(test)]
 mod early_update_tests;
 #[cfg(test)]
+mod failed_leg_capture_tests;
+#[cfg(test)]
 mod failure_response_tests;
 #[cfg(test)]
 mod fork_cancel_reason_tests;
@@ -365,6 +367,8 @@ mod originated_reoffer_tests;
 mod originated_terminate_tests;
 #[cfg(test)]
 mod own_process_test;
+#[cfg(test)]
+mod pcap_spool_paths_tests;
 #[cfg(test)]
 mod prack_offer_answer_tests;
 #[cfg(test)]
@@ -616,6 +620,7 @@ pub(crate) use b2bua::{
     OriginateLegProgress, PeerAdoptionRefusal, ReplacementDial, RunningDispatcher,
     DIAL_BRIDGE_CALLER_GONE, DIAL_CANCELLED, DIAL_RINGBACK_ORIGIN,
 };
+pub(crate) use b2bua::{b2bua_capture_media_start, b2bua_capture_media_stop};
 pub(crate) use b2bua::{
     b2bua_dial_refusal, b2bua_progress_call_anchored_from, b2bua_progress_call_anchored_with_flags,
 };

@@ -87,6 +87,8 @@ fn relay_window_hook(key: &TransactionKey) {
 pub(super) struct ScriptDecision {
     action: RequestAction,
     record_routed: bool,
+    /// `request.capture()`: `Some` overrides the pcap spool default either way.
+    capture: Option<crate::pcap_spool::CaptureDecision>,
     on_reply_cb: Option<Py<PyAny>>,
     on_failure_cb: Option<Py<PyAny>>,
     send_via_transport: Option<String>,
@@ -109,6 +111,7 @@ impl ScriptDecision {
         Self {
             action: RequestAction::None,
             record_routed: false,
+            capture: None,
             on_reply_cb: None,
             on_failure_cb: None,
             send_via_transport: None,
@@ -156,6 +159,7 @@ impl ScriptDecision {
         Self {
             action: request.action().clone(),
             record_routed: request.is_record_routed(),
+            capture: request.capture_decision(),
             on_reply_cb: request.take_on_reply_callback(),
             on_failure_cb: request.take_on_failure_callback(),
             send_via_transport: request.via_transport_override().map(|s| s.to_string()),
@@ -370,6 +374,7 @@ pub(super) fn finish_request(scripted: ScriptedRequest, decision: ScriptDecision
     let ScriptDecision {
         action,
         record_routed,
+        capture,
         on_reply_cb,
         on_failure_cb,
         send_via_transport,
@@ -421,6 +426,33 @@ pub(super) fn finish_request(scripted: ScriptedRequest, decision: ScriptDecision
             return;
         }
     };
+    // A call's capture opens here, where the INVITE is in hand and the script
+    // has decided: its decision, else `capture.pcap.default`. Only the INVITE
+    // that opens a call; one the script dropped takes the capture opened on
+    // its receipt with it.
+    if method == "INVITE" && !to_has_tag(&request_message) {
+        if let Some(call_id) = request_message.headers.call_id() {
+            if matches!(action, RequestAction::None) {
+                crate::pcap_spool::discard_pending(call_id);
+            } else {
+                crate::pcap_spool::begin_invite_capture(
+                    crate::pcap_spool::CaptureMode::Proxy,
+                    capture,
+                    call_id,
+                    request_message
+                        .headers
+                        .cseq()
+                        .and_then(|cseq| crate::pcap_spool::cseq_number(cseq)),
+                    crate::pcap_spool::Wire {
+                        peer: inbound.remote_addr,
+                        local: Some(inbound.local_addr),
+                        transport: inbound.transport,
+                    },
+                    &inbound.data,
+                );
+            }
+        }
+    }
     match &action {
         RequestAction::None => {
             debug!("silent drop (no action from script)");

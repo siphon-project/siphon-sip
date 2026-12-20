@@ -567,6 +567,9 @@ pub fn prepare_originate_routed(
     }
 
     let internal_call_id = state.call_actors.create_call(leg);
+    // No script decides an originated call: the configured default does. It
+    // opens before the INVITE below goes out, which the outbound tap writes.
+    crate::pcap_spool::begin_originated(&sip_call_id);
     state
         .call_actors
         .set_a_leg_invite(&internal_call_id, Arc::new(Mutex::new(invite.clone())));

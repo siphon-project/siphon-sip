@@ -28,6 +28,9 @@ pub(super) async fn run_shutdown_sequence(
     dispatcher_handle.abort();
     let _ = dispatcher_handle.await;
 
+    // Finish the captures still open, so their files are `.pcap`, not `.part`.
+    let _ = tokio::task::spawn_blocking(crate::pcap_spool::shutdown).await;
+
     std::process::exit(0);
 }
 

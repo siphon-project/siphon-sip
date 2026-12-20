@@ -15,4 +15,7 @@ def route(request):
         request.reply(403, "Forbidden")
 ```
 
+A proxied call can be captured to the per-call pcap spool with
+`request.capture()`; see [Capturing a call to a pcap spool](call.md#capturing-a-call-to-a-pcap-spool-capturepcap).
+
 ::: siphon_sdk.request.Request

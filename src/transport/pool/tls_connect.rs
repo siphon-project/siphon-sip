@@ -127,6 +127,7 @@ impl ConnectionPool {
             send_queue::channel_with_limit(Transport::Tls, connection_id, self.send_queue_bytes);
 
         // Register in the shared connection map
+        write_tx.set_endpoints(local_addr, destination);
         self.connection_map.insert(connection_id, write_tx.clone());
 
         // Register in the stream-connection registry so the dispatcher can
