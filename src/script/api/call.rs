@@ -320,6 +320,9 @@ pub struct PyCall {
     outbound_credentials: Option<(String, String)>,
     /// Whether li.record() was called for this call.
     li_record_flag: bool,
+    /// What `call.capture()` decided for the pcap spool: `Some(true)` or
+    /// `Some(false)` overrides `capture.pcap.default`, `None` leaves it.
+    capture_decision: Option<crate::pcap_spool::CaptureDecision>,
     /// When true, copy the A-leg Call-ID to B-leg instead of generating a new one.
     preserve_call_id_flag: bool,
     /// When set, pin the B-leg From URI host to this value instead of the
@@ -466,6 +469,7 @@ impl PyCall {
             refer_replaces_info: None,
             outbound_credentials: None,
             li_record_flag: false,
+            capture_decision: None,
             preserve_call_id_flag: false,
             from_host_override: None,
             to_host_override: None,
@@ -697,6 +701,11 @@ impl PyCall {
     /// Whether li.record() was called for this call.
     pub fn li_record(&self) -> bool {
         self.li_record_flag
+    }
+
+    /// What the script decided about capturing this call to the pcap spool.
+    pub fn capture_decision(&self) -> Option<crate::pcap_spool::CaptureDecision> {
+        self.capture_decision
     }
 
     /// Set the li_record flag (called by li.record(call)).
@@ -2066,6 +2075,94 @@ impl PyCall {
         Ok(())
     }
 
+    /// Decide whether this call's SIP signalling is captured to the pcap spool
+    /// (`capture.pcap`), over the configured default and in either direction.
+    ///
+    /// Decide in `@b2bua.on_invite`: the INVITE is already held and is written
+    /// first, then every message follows, one file per leg named after its own
+    /// Call-ID, each with a JSON sidecar. The last call to `capture()` before
+    /// the handler returns wins.
+    ///
+    /// `media` left out follows `capture.pcap.default`: on `sip_and_media` the
+    /// call is captured with its media, on `sip` without. `media=False` forces
+    /// SIP only and `media=True` forces media, either way. `media=True` also
+    /// captures the call's media: the media engine writes the
+    /// RTP and RTCP of the call into a file of its own, and the two are merged
+    /// into each leg's file when the call ends (`capture.pcap.merge`). It needs
+    /// `media.backend: siphon-rtp`; on another engine it raises `RuntimeError`.
+    /// `payload` is a dict that overrides what the configured
+    /// `capture.pcap.media_payload` keeps, per kind of media:
+    /// `{"audio": "full" | "header_only", "dtmf": ..., "text": ...}`; a kind
+    /// left out keeps the configured value. Capturing with no `capture.pcap`
+    /// block configured raises `RuntimeError` too.
+    ///
+    /// Usage in Python:
+    ///   call.capture()          # capture this call, whatever the default
+    ///   call.capture(False)     # do not capture it, even with default: sip
+    ///   call.capture(media=True, payload={"audio": "full"})
+    #[pyo3(signature = (enabled=true, media=None, payload=None))]
+    fn capture(
+        &mut self,
+        enabled: bool,
+        media: Option<bool>,
+        payload: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        self.capture_decision = Some(super::pcap_capture::decide_for_call(
+            "call.capture",
+            enabled,
+            media,
+            payload,
+        )?);
+        Ok(())
+    }
+
+    /// Start capturing a call that is already up, from now on: the messages
+    /// before this call are not in the file. Takes effect at once, and may be
+    /// called from any handler of the call.
+    ///
+    /// `media` left out follows `capture.pcap.default`, as for
+    /// [`capture`](Self::capture); `media=True` starts the media capture on the
+    /// engine too (the call must
+    /// be anchored there; one that is not yet carries it on its offer), with
+    /// the same `payload` override as [`capture`](Self::capture). The media
+    /// before this call is not in the file either. It needs
+    /// `media.backend: siphon-rtp`; on another engine it raises
+    /// `RuntimeError`, and an engine that refuses the capture is logged.
+    ///
+    /// Usage in Python:
+    ///   call.capture_start()
+    ///   call.capture_start(media=True)
+    #[pyo3(signature = (media=None, payload=None))]
+    fn capture_start(
+        &mut self,
+        media: Option<bool>,
+        payload: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        let override_ = super::pcap_capture::decide_start("call.capture_start", media, payload)?;
+        let a_leg_call_id = self.li_call_id();
+        crate::pcap_spool::start_b2bua_capture(&a_leg_call_id, override_)
+            .map_err(|error| pyo3::exceptions::PyRuntimeError::new_err(error.to_string()))?;
+        if override_.is_some() {
+            crate::dispatcher::b2bua_capture_media_start(&a_leg_call_id);
+        }
+        Ok(())
+    }
+
+    /// Stop capturing this call: its file is finished (renamed to `.pcap`) a
+    /// moment later, and the media engine is told to end the media capture so
+    /// its file is closed and merged in. A no-op for a call that is not being
+    /// captured.
+    ///
+    /// Usage in Python:
+    ///   call.capture_stop()
+    fn capture_stop(&mut self) {
+        self.capture_decision = Some(crate::pcap_spool::CaptureDecision::sip(false));
+        let a_leg_call_id = self.li_call_id();
+        if crate::pcap_spool::stop_capture(&a_leg_call_id) {
+            crate::dispatcher::b2bua_capture_media_stop(&a_leg_call_id);
+        }
+    }
+
     /// Terminate the call (send BYE to both legs).
     fn terminate(&mut self) {
         self.action = CallAction::Terminate;
@@ -2892,6 +2989,7 @@ impl PyCall {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pcap_spool::CaptureDecision;
     use crate::sip::builder::SipMessageBuilder;
     use crate::sip::message::Method;
     use crate::sip::uri::SipUri;
@@ -4233,6 +4331,104 @@ mod tests {
             Some(0),
             "the setter must be able to opt a call out, not only tighten it"
         );
+    }
+
+    #[test]
+    fn capture_records_the_decision_in_either_direction() {
+        crate::pcap_spool::test_support::install_global();
+        let mut call = dialing_call();
+        assert_eq!(call.capture_decision(), None);
+        call.capture(true, None, None).expect("capture on");
+        assert_eq!(
+            call.capture_decision(),
+            Some(CaptureDecision::sip(true).per_leg())
+        );
+        call.capture(false, None, None).expect("capture off");
+        assert_eq!(
+            call.capture_decision(),
+            Some(CaptureDecision::sip(false).per_leg()),
+            "the last call wins"
+        );
+    }
+
+    #[test]
+    fn capture_stop_turns_the_capture_off_for_the_call() {
+        crate::pcap_spool::test_support::install_global();
+        let mut call = dialing_call();
+        call.capture(true, None, None).expect("capture on");
+        call.capture_stop();
+        assert_eq!(call.capture_decision(), Some(CaptureDecision::sip(false)));
+    }
+
+    #[test]
+    fn capture_with_media_records_the_decision_and_its_payload() {
+        crate::pcap_spool::test_support::install_global();
+        Python::attach(|py| {
+            let call = Py::new(py, dialing_call()).expect("a call object");
+            let call = call.bind(py);
+            let payload = PyDict::new(py);
+            payload.set_item("audio", "full").expect("item");
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("media", true).expect("kwarg");
+            kwargs.set_item("payload", payload).expect("kwarg");
+            call.call_method("capture", (), Some(&kwargs))
+                .expect("media capture is available");
+            let borrowed = call.cast::<PyCall>().expect("a Call").borrow();
+            let decision = borrowed.capture_decision().expect("a decision");
+            assert!(decision.wants_media());
+            assert_eq!(
+                decision.payload.audio,
+                Some(crate::pcap_spool::CapturePayload::Full)
+            );
+        });
+    }
+
+    #[test]
+    fn capture_refuses_a_payload_without_media_and_a_bad_payload() {
+        crate::pcap_spool::test_support::install_global();
+        Python::attach(|py| {
+            let call = Py::new(py, dialing_call()).expect("a call object");
+            let call = call.bind(py);
+            for method in ["capture", "capture_start"] {
+                let named = PyDict::new(py);
+                named.set_item("audio", "full").expect("item");
+                let kwargs = PyDict::new(py);
+                kwargs.set_item("payload", named).expect("kwarg");
+                call.call_method(method, (), Some(&kwargs))
+                    .expect_err("payload needs media=True");
+
+                let bad = PyDict::new(py);
+                bad.set_item("video", "full").expect("item");
+                let kwargs = PyDict::new(py);
+                kwargs.set_item("media", true).expect("kwarg");
+                kwargs.set_item("payload", bad).expect("kwarg");
+                call.call_method(method, (), Some(&kwargs))
+                    .expect_err("video is not captured");
+            }
+            let borrowed = call.cast::<PyCall>().expect("a Call").borrow();
+            assert_eq!(
+                borrowed.capture_decision(),
+                None,
+                "a refusal decides nothing"
+            );
+        });
+    }
+
+    #[test]
+    fn capture_is_refused_loudly_when_no_spool_is_configured() {
+        // `enabled=False` never needs a spool; asking to capture does. This
+        // process has none unless a sibling test installed one, so look at the
+        // message only when it is absent.
+        let mut call = dialing_call();
+        call.capture(false, None, None)
+            .expect("opting out always works");
+        if !crate::pcap_spool::is_configured() {
+            let error = call
+                .capture(true, None, None)
+                .expect_err("nowhere to write");
+            assert!(error.to_string().contains("capture.pcap is not configured"));
+            assert_eq!(call.capture_decision(), Some(CaptureDecision::sip(false)));
+        }
     }
 
     #[test]

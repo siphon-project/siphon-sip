@@ -186,6 +186,9 @@ pub struct PyRequest {
     source_port: u16,
     /// Whether Record-Route was requested.
     record_routed: bool,
+    /// What `request.capture()` decided for the pcap spool: `Some` overrides
+    /// `capture.pcap.default` either way, `None` leaves it.
+    capture_decision: Option<crate::pcap_spool::CaptureDecision>,
     /// The action the script chose.
     ///
     /// One slot, shared by every handler that runs for this request, and
@@ -275,6 +278,7 @@ impl PyRequest {
             source_ip,
             source_port,
             record_routed: false,
+            capture_decision: None,
             action: RequestAction::None,
             propagation_stopped: false,
             auth_user: None,
@@ -343,6 +347,7 @@ impl PyRequest {
             source_ip,
             source_port,
             record_routed: false,
+            capture_decision: None,
             action: RequestAction::None,
             propagation_stopped: false,
             auth_user: None,
@@ -453,6 +458,11 @@ impl PyRequest {
     /// Whether the script called record_route().
     pub fn is_record_routed(&self) -> bool {
         self.record_routed
+    }
+
+    /// What the script decided about capturing this call to the pcap spool.
+    pub fn capture_decision(&self) -> Option<crate::pcap_spool::CaptureDecision> {
+        self.capture_decision
     }
 
     /// Set the authenticated username (called from auth module after digest check).
@@ -1371,6 +1381,48 @@ impl PyRequest {
         Ok(())
     }
 
+    /// Decide whether this call's SIP signalling is captured to the pcap spool
+    /// (`capture.pcap`), over the configured default and in either direction.
+    ///
+    /// Meaningful for the INVITE that opens a call, decided in `@proxy.on_request`
+    /// before it is relayed: the INVITE is written first, then every message of
+    /// the call, until the BYE is answered or the INVITE fails. Any other
+    /// request ignores it. The last call to `capture()` wins.
+    ///
+    /// `media` left out follows `capture.pcap.default`: on `sip_and_media` the
+    /// call is captured with its media, on `sip` without. `media=False` forces
+    /// SIP only and `media=True` forces media, either way. `media=True` also
+    /// captures the call's media: the media engine writes the
+    /// RTP and RTCP of the call into a file of its own, and the two are merged
+    /// into one file when the call ends (`capture.pcap.merge`). It needs
+    /// `media.backend: siphon-rtp`; on another engine it raises `RuntimeError`.
+    /// Decide it before the `rtpengine.offer()` of the call, which carries it
+    /// to the engine. `payload` is a dict that overrides what the configured
+    /// `capture.pcap.media_payload` keeps, per kind of media:
+    /// `{"audio": "full" | "header_only", "dtmf": ..., "text": ...}`; a kind
+    /// left out keeps the configured value. Capturing with no `capture.pcap`
+    /// block configured raises `RuntimeError` too.
+    ///
+    /// Usage in Python:
+    ///   request.capture()          # capture this call, whatever the default
+    ///   request.capture(False)     # do not capture it, even with default: sip
+    ///   request.capture(media=True, payload={"audio": "full"})
+    #[pyo3(signature = (enabled=true, media=None, payload=None))]
+    fn capture(
+        &mut self,
+        enabled: bool,
+        media: Option<bool>,
+        payload: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        self.capture_decision = Some(super::pcap_capture::decide(
+            "request.capture",
+            enabled,
+            media,
+            payload,
+        )?);
+        Ok(())
+    }
+
     /// Mark that Record-Route should be inserted.
     fn record_route(&mut self) {
         self.record_routed = true;
@@ -2279,6 +2331,7 @@ fn parse_nameaddr_tag(raw: Option<&String>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pcap_spool::CaptureDecision;
     use crate::sip::builder::SipMessageBuilder;
     use crate::sip::headers::SipHeaders;
     use crate::sip::message::{Method, RequestLine, StartLine, Version};
@@ -3210,6 +3263,60 @@ mod tests {
         assert!(!request.is_record_routed());
         request.record_route();
         assert!(request.is_record_routed());
+    }
+
+    #[test]
+    fn capture_records_the_decision_in_either_direction() {
+        crate::pcap_spool::test_support::install_global();
+        let mut request = make_request();
+        assert_eq!(request.capture_decision(), None);
+        request.capture(true, None, None).expect("capture on");
+        assert_eq!(request.capture_decision(), Some(CaptureDecision::sip(true)));
+        request.capture(false, None, None).expect("capture off");
+        assert_eq!(
+            request.capture_decision(),
+            Some(CaptureDecision::sip(false))
+        );
+    }
+
+    #[test]
+    fn request_capture_with_media_records_the_decision() {
+        crate::pcap_spool::test_support::install_global();
+        Python::attach(|py| {
+            let request = Py::new(py, make_request()).expect("a request object");
+            let request = request.bind(py);
+            let payload = pyo3::types::PyDict::new(py);
+            payload.set_item("dtmf", "header_only").expect("item");
+            let kwargs = pyo3::types::PyDict::new(py);
+            kwargs.set_item("media", true).expect("kwarg");
+            kwargs.set_item("payload", payload).expect("kwarg");
+            request
+                .call_method("capture", (), Some(&kwargs))
+                .expect("media capture is available");
+            let borrowed = request.cast::<PyRequest>().expect("a Request").borrow();
+            let decision = borrowed.capture_decision().expect("a decision");
+            assert!(decision.wants_media());
+            assert_eq!(
+                decision.payload.dtmf,
+                Some(crate::pcap_spool::CapturePayload::HeaderOnly)
+            );
+        });
+    }
+
+    #[test]
+    fn request_capture_refuses_a_payload_without_media() {
+        crate::pcap_spool::test_support::install_global();
+        Python::attach(|py| {
+            let request = Py::new(py, make_request()).expect("a request object");
+            let request = request.bind(py);
+            let named = pyo3::types::PyDict::new(py);
+            named.set_item("audio", "full").expect("item");
+            let kwargs = pyo3::types::PyDict::new(py);
+            kwargs.set_item("payload", named).expect("kwarg");
+            request
+                .call_method("capture", (), Some(&kwargs))
+                .expect_err("payload needs media=True");
+        });
     }
 
     #[test]

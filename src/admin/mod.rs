@@ -889,6 +889,7 @@ async fn metrics_json_handler(State(state): State<AdminState>) -> impl IntoRespo
             "uac_pending": metrics.uac_pending_requests.get(),
             "subscribe_dialogs": metrics.subscribe_dialogs.get(),
             "cdr_sessions": metrics.cdr_sessions.get(),
+            "pcap_spool_open_calls": metrics.pcap_spool_open_calls.get(),
             // Per sink: which one is losing records is the whole question when
             // several are configured, so the roll-up would not answer it.
             "cdr_dropped": crate::metrics::int_counter_vec_by_label(&metrics.cdr_dropped_total, "sink"),
@@ -920,6 +921,12 @@ async fn metrics_json_handler(State(state): State<AdminState>) -> impl IntoRespo
             "outbound_unserved": crate::metrics::int_counter_vec_by_label(&metrics.outbound_unserved_total, "transport"),
             "script_errors_total": metrics.script_errors_total.get(),
             "registrar_refusals": crate::metrics::int_counter_vec_by_label(&metrics.registrar_refusals_total, "reason"),
+            "pcap_spool_frames_total": metrics.pcap_spool_frames_total.get(),
+            "pcap_spool_dropped_total": metrics.pcap_spool_dropped_total.get(),
+            "pcap_spool_uncaptured_calls_total": metrics.pcap_spool_uncaptured_calls_total.get(),
+            "pcap_spool_files_total": metrics.pcap_spool_files_total.get(),
+            "pcap_spool_write_errors_total": metrics.pcap_spool_write_errors_total.get(),
+            "pcap_spool_media": crate::metrics::int_counter_vec_by_label(&metrics.pcap_spool_media_total, "outcome"),
         },
         // The registrar's L2 write-through path. `dropped` is the one to watch:
         // any of it means a binding is live in memory and absent from the

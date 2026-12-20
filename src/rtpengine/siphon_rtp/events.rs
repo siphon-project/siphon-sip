@@ -14,10 +14,10 @@ use tracing::{debug, warn};
 
 use super::super::events::{
     ActiveSpeakerEvent, BeepDetectedEvent, CallLegSummary, CallSummary, DtmfEvent, MediaLeg,
-    MediaStartedEvent, PlayEndReason as SiphonPlayEndReason, PlayFinishedEvent, RecordingFinished,
-    RtpEngineEvent, TextEvent, TextStreamStats, WsBridgeEndReason, WsBridgeEnded, WsBridgeStarted,
-    WsSplitEnded, WsSplitStarted, WsTeeEndReason, WsTeeEnded, WsTeeStarted, X3EndedEvent,
-    X3LossEvent, X3StartedEvent,
+    MediaStartedEvent, PcapFinalized, PlayEndReason as SiphonPlayEndReason, PlayFinishedEvent,
+    RecordingFinished, RtpEngineEvent, TextEvent, TextStreamStats, WsBridgeEndReason,
+    WsBridgeEnded, WsBridgeStarted, WsSplitEnded, WsSplitStarted, WsTeeEndReason, WsTeeEnded,
+    WsTeeStarted, X3EndedEvent, X3LossEvent, X3StartedEvent,
 };
 use super::ws_tee_direction_from_proto;
 use crate::rtpengine::data_channel::{DataChannelEvent, DataChannelEventKind};
@@ -329,6 +329,15 @@ pub(super) fn convert_event(event: Event) -> RtpEngineEvent {
             delivered,
             dropped,
         }),
+        Event::PcapFinalized(finalized) => RtpEngineEvent::PcapFinalized(PcapFinalized {
+            call_id: finalized.call_id,
+            from_tag: finalized.from_tag,
+            name: finalized.name,
+            path: finalized.path,
+            packets: finalized.packets,
+            dropped: finalized.dropped,
+            reason: capture_end_reason_name(finalized.reason),
+        }),
         Event::MediaStarted {
             call_id,
             from_tag,
@@ -370,6 +379,19 @@ pub(super) fn convert_event(event: Event) -> RtpEngineEvent {
                 from_tag: None,
             }
         }
+    }
+}
+
+/// Why a capture ended, as a stable string. `CaptureEndReason` is
+/// `#[non_exhaustive]`: a reason a newer engine adds reads `unknown`, and the
+/// file is finished all the same.
+fn capture_end_reason_name(reason: siphon_rtp_proto::CaptureEndReason) -> &'static str {
+    use siphon_rtp_proto::CaptureEndReason;
+    match reason {
+        CaptureEndReason::Stopped => "stopped",
+        CaptureEndReason::CallDeleted => "call_deleted",
+        CaptureEndReason::WriteError => "write_error",
+        _ => "unknown",
     }
 }
 

@@ -15,6 +15,7 @@ from typing import Any, Optional, Union
 from siphon_sdk.types import (
     Action, Contact, FailureResponse, Flow, MediaHandle, SipUri, route_name_addrs,
 )
+from siphon_sdk._capture import checked_payload
 from siphon_sdk.request import _parse_uri, _validate_send_socket
 from siphon_sdk.lcr import Route
 
@@ -256,6 +257,12 @@ class Call:
         # ``b2bua.max_call_duration_secs``; ``0`` opts out of it.  Tests read it
         # through the ``max_duration`` property.
         self._max_duration_secs: Optional[int] = None
+        # What ``capture()`` decided for the pcap spool (``None``: leave the
+        # configured default) and whether ``capture_start()`` is in effect.
+        self._capture_decision: Optional[bool] = None
+        self._capture_media: Optional[bool] = None
+        self._capture_payload: dict = {}
+        self._capturing: bool = False
         # LCR: the carrier that won the sequential failover. In the engine the
         # dispatcher sets this on the on_answer/on_bye Call; in tests pass
         # ``active_route=`` (or set ``call._active_route``) to simulate the winner.
@@ -1553,6 +1560,132 @@ class Call:
                     "remote_tag": remote_tag, "reinvite": reinvite,
                     "headers": checked},
         ))
+
+    @property
+    def capture_decision(self) -> Optional[bool]:
+        """What :meth:`capture` decided for the pcap spool: ``True`` or
+        ``False`` overrides ``capture.pcap.default``, ``None`` leaves it.
+
+        Read-only view, for test assertions.
+        """
+        return self._capture_decision
+
+    @property
+    def capture_media(self) -> Optional[bool]:
+        """What :meth:`capture` / :meth:`capture_start` asked of the media:
+        ``True`` or ``False``, or ``None`` when left out (the node's
+        ``capture.pcap.default`` decides). Read-only view, for test
+        assertions."""
+        return self._capture_media
+
+    @property
+    def capture_payload(self) -> dict:
+        """The ``payload`` the script named (kind to ``"full"`` or
+        ``"header_only"``); a kind it left out keeps the configured value.
+        Read-only view, for test assertions."""
+        return dict(self._capture_payload)
+
+    @property
+    def capturing(self) -> bool:
+        """Whether :meth:`capture_start` is in effect (cleared by
+        :meth:`capture_stop`). Read-only view, for test assertions."""
+        return self._capturing
+
+    def capture(self, enabled: bool = True, media: Optional[bool] = None,
+                payload: Optional[dict] = None) -> None:
+        """Decide whether this call's SIP signalling is captured to the pcap
+        spool (``capture.pcap``), over the configured default and in either
+        direction.
+
+        Decide in ``@b2bua.on_invite``: the INVITE is already held and is
+        written first, then every message of the call follows, one file per leg
+        (the A-leg's named after the A-leg Call-ID, each B-leg's after its own),
+        with a JSON sidecar beside each that lists the call's legs. The last call to ``capture()``
+        before the handler returns wins.
+
+        ``media`` left out follows ``capture.pcap.default``: on
+        ``sip_and_media`` the call is captured with its media, on ``sip``
+        without. ``media=False`` forces SIP only, ``media=True`` forces media.
+        With media the media engine writes
+        the RTP and RTCP of the call into a file of its own, and the two are
+        merged into each leg's file when the call ends (``capture.pcap.merge``). It
+        needs ``media.backend: siphon-rtp``; on another engine the real call
+        raises ``RuntimeError``. ``payload`` overrides what the configured
+        ``capture.pcap.media_payload`` keeps, per kind of media; a kind left
+        out keeps the configured value. (The mock cannot know whether
+        ``capture.pcap`` is configured or which media backend the node runs,
+        so it does not raise for those; the engine does.)
+
+        Args:
+            enabled: ``True`` to capture this call, ``False`` to leave it out
+                even when ``capture.pcap.default`` is ``sip``.
+            media: ``None`` (default) follows ``capture.pcap.default``;
+                ``True`` captures the media too, ``False`` does not.
+            payload: ``{"audio": "full" | "header_only", "dtmf": ..., "text": ...}``.
+                Needs media (``media=True``, or the default). ``video`` is not
+                captured.
+
+        Raises:
+            ValueError: ``payload`` with ``media=False``, ``media=True`` with
+                ``enabled=False``, an unknown kind or a bad mode.
+
+        Example::
+
+            @b2bua.on_invite
+            def route(call):
+                call.capture()          # capture this call, whatever the default
+                call.capture(media=True, payload={"audio": "full"})
+                call.dial("sip:bob@example.com")
+        """
+        named = checked_payload("call.capture", enabled, media, payload)
+        self._capture_decision = enabled
+        self._capture_media = media
+        self._capture_payload = named
+
+    def capture_start(self, media: Optional[bool] = None,
+                      payload: Optional[dict] = None) -> None:
+        """Start capturing a call that is already up, from now on: the messages
+        before this call are not in the file. Takes effect at once, and may be
+        called from any handler of the call.
+
+        ``media`` left out follows ``capture.pcap.default``, as for
+        :meth:`capture` (``capture_start()`` on a ``sip_and_media`` node
+        captures the media too). With media the media engine starts writing the call's RTP and
+        RTCP from now on (what came before is not in the file), and the two
+        files are merged when the call ends. ``payload`` is as for
+        :meth:`capture`. Needs ``media.backend: siphon-rtp`` and an engine that
+        lists ``pcap_capture``; the real call raises ``RuntimeError`` without
+        the first, and an engine that refuses the start is logged and counted
+        (``siphon_pcap_spool_media_total{outcome="engine_refused"}``) with the
+        call captured SIP only.
+
+        Example::
+
+            @b2bua.on_answer
+            def answered(call, reply):
+                call.capture_start(media=True)
+        """
+        named = checked_payload("call.capture_start", True, media, payload)
+        self._capture_media = media
+        self._capture_payload = named
+        self._capturing = True
+
+    def capture_stop(self) -> None:
+        """Stop capturing this call: its file is finished (renamed to
+        ``.pcap``) a moment later, and the media engine, if it was capturing
+        the call's media, closes its file and reports it, so the two are merged
+        right away rather than at the call's end. A no-op for a call that is
+        not being captured.
+
+        Example::
+
+            @b2bua.on_answer
+            def answered(call, reply):
+                call.capture_stop()
+        """
+        self._capture_decision = False
+        self._capture_media = False
+        self._capturing = False
 
     @property
     def max_duration(self) -> Optional[int]:

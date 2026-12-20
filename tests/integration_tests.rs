@@ -20,6 +20,10 @@ mod b2bua_tests;
 #[path = "integration/cache_tests.rs"]
 mod cache_tests;
 
+// The per-call pcap spool: decision, outbound tap, and every teardown path.
+#[path = "integration/pcap_spool_tests.rs"]
+mod pcap_spool_tests;
+
 #[path = "integration/proxy_tests.rs"]
 mod proxy_tests;
 

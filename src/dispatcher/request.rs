@@ -884,6 +884,12 @@ pub(super) fn handle_request_after_queue(
         return;
     }
 
+    // Past every refusal that comes ahead of the script: with
+    // `capture.pcap.default` on, an initial INVITE's capture opens here.
+    if method == "INVITE" {
+        b2bua::open_on_receipt(crate::pcap_spool::CaptureMode::Proxy, &inbound, &message);
+    }
+
     // CDR: open the record before the script runs (cdr.auto_emit), so
     // `cdr.write(request, extra=…)` from the handler attaches its fields to the
     // call's own record instead of queueing a second, timing-less one beside

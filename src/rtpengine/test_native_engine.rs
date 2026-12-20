@@ -47,6 +47,7 @@ use tokio::net::TcpListener;
 use super::MediaBackend;
 
 mod answer_local;
+mod capture;
 mod data_channel;
 mod live_source;
 mod offer_local;
@@ -505,6 +506,17 @@ impl X3Model {
             Command::ConferenceLeave { .. } if refuse_next("conference_leave") => {
                 Some("conference_leave: refused for the test".to_string())
             }
+            // An engine that listed capture and still refuses it (its spool
+            // went away, its ceiling was lowered).
+            Command::Offer { profile, .. } | Command::Answer { profile, .. }
+                if profile.capture.is_some() && refuse_next("capture") =>
+            {
+                Some(
+                    "offer: capture: this node has no pcap spool (set pcap_spool_dir), so it \
+                     does not capture"
+                        .to_string(),
+                )
+            }
             Command::Reoffer { .. } if refuse_next("reoffer") => {
                 Some("reoffer: refused for the test".to_string())
             }
@@ -752,6 +764,10 @@ fn recording_id_for(
 /// A recording on a call the engine holds: `detail` is the file it writes.
 fn recording_command(command: &Command) -> (Option<Recorded>, Option<String>, bool, bool) {
     match command {
+        // A capture verb on a call the engine holds.
+        Command::StartCapture(_) | Command::StopCapture(_) => {
+            (capture::record(command), None, false, true)
+        }
         Command::StartRecording {
             call_id,
             from_tag,

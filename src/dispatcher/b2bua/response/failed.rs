@@ -86,6 +86,7 @@ pub fn b_leg_failed(
         // The call, or the leg, went away underneath this response; it is
         // still owed its ACK.
         ack_b_leg_non2xx(branch, message, state, snapshot);
+        finish_leg_capture(call_id, message, state);
         return;
     };
     cancel_settled_branches(call_id, &settlement.cancelled, state);
@@ -94,6 +95,7 @@ pub fn b_leg_failed(
             // Its branch already had its final response: a retransmission, owed
             // the ACK and nothing else (RFC 3261 §17.1.1.2).
             ack_b_leg_non2xx(branch, message, state, snapshot);
+            finish_leg_capture(call_id, message, state);
             debug!(
                 call_id = %call_id,
                 status = status_code,
@@ -102,6 +104,8 @@ pub fn b_leg_failed(
         }
         None => {
             ack_b_leg_non2xx(branch, message, state, snapshot);
+            // A fork loser's dialog is over with its final response and ACK.
+            finish_leg_capture(call_id, message, state);
             debug!(
                 call_id = %call_id,
                 status = status_code,
@@ -121,8 +125,20 @@ pub fn b_leg_failed(
         }
         Some(best) => {
             ack_b_leg_non2xx(branch, message, state, snapshot);
+            finish_leg_capture(call_id, message, state);
             fail_forked_call(call_id, best, state);
         }
+    }
+}
+
+/// The B-leg that sent `message`, a final non-2xx response, has been ACKed: its
+/// dialog is over though the call goes on, so its pcap file is finished now
+/// rather than with the call.
+pub(super) fn finish_leg_capture(call_id: &str, message: &SipMessage, state: &DispatcherState) {
+    if let Some(leg_sip_call_id) = message.headers.call_id() {
+        state
+            .call_actors
+            .finish_leg_capture(call_id, leg_sip_call_id);
     }
 }
 
@@ -964,6 +980,7 @@ pub fn advance_route_sequence(
                 .settle_route_branch_on(call_id, branch, status_code);
         if !newly_settled || status_code == 487 || snapshot.call_state == CallState::Answered {
             ack_b_leg_non2xx(branch, message, state, snapshot);
+            finish_leg_capture(call_id, message, state);
             info!(call_id = %call_id, status = status_code,
     "LCR: absorbing straggler carrier response (cancelled / post-answer / 487)");
             return None;
@@ -1009,6 +1026,9 @@ pub fn advance_route_sequence(
                 );
                 send_b2bua_to_bleg(ack, b_transport, b_dest, snapshot.b_leg_local_addr, state);
                 sequence_end.b_leg_acked = true;
+                // The failed carrier's dialog is over: its capture finishes
+                // now, not with the call.
+                finish_leg_capture(call_id, message, state);
             }
             let advanced = match snapshot.a_leg_invite.as_ref().map(|arc| arc.lock()) {
                 Some(Ok(guard)) => b2bua_advance_route(call_id, &guard, state),

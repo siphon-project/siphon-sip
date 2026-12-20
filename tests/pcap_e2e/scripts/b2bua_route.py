@@ -1,0 +1,88 @@
+"""Test B2BUA script for the pcap spool e2e rig.
+
+Behaviour comes from environment variables the rig sets per siphon process:
+  PCAP_E2E_CAPTURE  unset | on | off | media | nomedia | full | decline
+  PCAP_E2E_MEDIA    1 -> anchor media through the engine (offer/answer/delete)
+  PCAP_E2E_GATEWAY  unset | name of a gateway group (routes via it)
+An INFO body of capture_start / capture_start_media / capture_stop drives the
+mid-call verbs.
+"""
+import os
+
+from siphon import b2bua, rtpengine, log
+
+MODE = os.environ.get("PCAP_E2E_CAPTURE", "")
+MEDIA = os.environ.get("PCAP_E2E_MEDIA", "") == "1"
+PROFILE = "rtp_passthrough"
+
+
+def decide(call):
+    if MODE == "on":
+        call.capture()
+    elif MODE == "off":
+        call.capture(False)
+    elif MODE == "media":
+        call.capture(media=True)
+    elif MODE == "nomedia":
+        call.capture(media=False)
+    elif MODE == "full":
+        call.capture(media=True, payload={"audio": "full"})
+    elif MODE == "decline":
+        call.capture(media=True)
+
+
+@b2bua.on_invite
+async def on_invite(call):
+    decide(call)
+    if MEDIA:
+        await rtpengine.offer(call, profile=PROFILE)
+    if MODE == "decline":
+        # the offer carried the media request; now say no
+        call.capture(False)
+    fork = os.environ.get("PCAP_E2E_FORK", "")
+    if fork:
+        call.fork([str(call.ruri), os.environ["PCAP_E2E_UAS2"]], strategy=fork, timeout=10)
+    else:
+        call.dial(str(call.ruri))
+
+
+@b2bua.on_answer
+async def on_answer(call, reply):
+    if MEDIA:
+        await rtpengine.answer(reply, profile=PROFILE, call=call)
+
+
+@b2bua.on_failure
+async def on_failure(call, code, reason):
+    if MEDIA:
+        await rtpengine.delete(call)
+    call.reject(code, reason)
+
+
+@b2bua.on_bye
+async def on_bye(call, initiator):
+    if MEDIA:
+        await rtpengine.delete(call)
+    call.terminate()
+
+
+@b2bua.on_cancel
+async def on_cancel(call):
+    if MEDIA:
+        await rtpengine.delete(call)
+
+
+@b2bua.on_info
+def on_info(call, request):
+    body = request.body
+    if isinstance(body, bytes):
+        body = body.decode("utf-8", "replace")
+    body = (body or "").strip()
+    log.info(f"pcap-e2e INFO {body}")
+    if body == "capture_start":
+        call.capture_start(media=False)
+    elif body == "capture_start_media":
+        call.capture_start(media=True)
+    elif body == "capture_stop":
+        call.capture_stop()
+    request.reply(200, "OK")

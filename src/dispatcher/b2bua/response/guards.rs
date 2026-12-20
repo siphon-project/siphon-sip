@@ -2,6 +2,7 @@
 //! the auto-PRACK it owes a reliable provisional, the retransmits it
 //! absorbs, and the leg actor it feeds.
 
+use super::failed::finish_leg_capture;
 use crate::dispatcher::*;
 
 /// A response on a fork branch siphon has given up on because another branch
@@ -42,6 +43,10 @@ pub fn absorb_cancelled_branch_response(
         }
     } else if let Some((leg, invite_ruri)) = state.call_actors.zombie_cancelled_for_non2xx(branch) {
         handle_zombie_cancelled_non2xx(&leg, invite_ruri.as_deref(), message, status_code, state);
+        finish_leg_capture(call_id, message, state);
+    } else {
+        // Nothing left to ACK it with, yet the leg's dialog is over all the same.
+        finish_leg_capture(call_id, message, state);
     }
     true
 }

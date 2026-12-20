@@ -208,14 +208,17 @@ fn the_public_surface_is_pinned() {
     // its entry point, its request and its refusal, plus the 2 crate-internal
     // items a transfer toward a party barring session modification is refused
     // through when it is asked for: `AcceptReferRefusal` (the controller's
-    // `accept_refer`) and `b2bua_accept_refer_refusal` (the script's).
+    // `accept_refer`) and `b2bua_accept_refer_refusal` (the script's), plus
+    // the 2 crate-internal entry points `call.capture_start(media=True)` and
+    // `call.capture_stop()` tell the media engine to start and end the call's
+    // media capture through.
     // All additive, so a minor-compatible change — recorded here because that
     // is the tripwire.
     assert_eq!(
         declared + re_exported,
-        128,
+        130,
         "the dispatcher's public surface is {} items ({declared} declared here, \
-         {re_exported} re-exported), not 128. Adding one is a semver commitment on a \
+         {re_exported} re-exported), not 130. Adding one is a semver commitment on a \
          published crate; removing one breaks embedders. An extraction should move the \
          declaration and add a `pub use`, leaving this total unchanged.",
         declared + re_exported,

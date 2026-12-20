@@ -2283,6 +2283,111 @@ fn adopting_a_replaced_b_leg_moves_the_caller_to_the_b_slot() {
     );
 }
 
+/// The call's capture is registered under the Call-IDs the call had. A party a
+/// `Replaces` put in the call brings a new one, and removing the call has to
+/// end the capture whichever one the call is left with (it stayed open to the
+/// four-hour guard, LIVE above zero and the file a `.part`).
+#[test]
+fn a_captured_call_whose_a_leg_was_replaced_ends_its_capture_with_the_call() {
+    use crate::pcap_spool::test_support::install_global;
+    use crate::pcap_spool::CaptureMode;
+    for replaced_on_a_leg in [true, false] {
+        let spool = install_global();
+        let store = CallActorStore::new();
+        let a_leg = make_a_leg();
+        let a_sip_call_id = format!("{}-capture-{replaced_on_a_leg}", a_leg.dialog.call_id);
+        let mut a_leg = a_leg;
+        a_leg.dialog.call_id = a_sip_call_id.clone();
+        let call_id = store.create_call(a_leg);
+        let mut b_leg = make_b_leg(0);
+        b_leg.dialog.remote_tag = Some("tag-callee".to_string());
+        store.add_b_leg(&call_id, b_leg);
+        store.set_winner(&call_id, 0);
+        spool
+            .begin(CaptureMode::B2bua, &a_sip_call_id, None)
+            .expect("the call is captured");
+
+        let new_call_id = format!("takeover-capture-{replaced_on_a_leg}@10.0.0.9");
+        let mut new_leg = make_a_leg();
+        new_leg.dialog.call_id = new_call_id.clone();
+        new_leg.branch = format!("z9hG4bK-takeover-capture-{replaced_on_a_leg}");
+        store
+            .adopt_replaced_dialog(&call_id, replaced_on_a_leg, new_leg)
+            .expect("the swap succeeds");
+        assert!(
+            spool.is_capturing(&new_call_id),
+            "the new party has a capture of its own, in the call's group"
+        );
+        spool.flush();
+        if replaced_on_a_leg {
+            assert!(
+                !spool.is_capturing(&a_sip_call_id),
+                "the party it replaced is out of the call: its file is finished"
+            );
+        }
+
+        store.remove_call(&call_id);
+        spool.flush();
+        assert!(!spool.is_capturing(&a_sip_call_id), "the capture ended");
+        assert!(!spool.is_capturing(&new_call_id));
+    }
+}
+
+/// Each B-leg of a captured call is captured in a file of its own. A leg that
+/// leaves the call (a failed failover attempt, a fork's loser) finishes its
+/// file then, and the call and its other legs carry on.
+#[test]
+fn a_b_leg_that_leaves_a_captured_call_ends_its_own_capture_only() {
+    use crate::pcap_spool::test_support::install_global;
+    use crate::pcap_spool::CaptureMode;
+    let spool = install_global();
+    let store = CallActorStore::new();
+    let mut a_leg = make_a_leg();
+    let a_sip_call_id = format!("{}-leaving-leg", a_leg.dialog.call_id);
+    a_leg.dialog.call_id = a_sip_call_id.clone();
+    let call_id = store.create_call(a_leg);
+    spool
+        .begin(CaptureMode::B2bua, &a_sip_call_id, None)
+        .expect("the call is captured");
+    let mut first = make_b_leg(0);
+    first.dialog.call_id = format!("{}-first", first.dialog.call_id);
+    let mut second = make_b_leg(1);
+    second.dialog.call_id = format!("{}-second", second.dialog.call_id);
+    let first_id = first.dialog.call_id.clone();
+    let second_id = second.dialog.call_id.clone();
+    store.add_b_leg(&call_id, first);
+    store.add_b_leg(&call_id, second);
+    assert!(spool.is_capturing(&first_id), "a capture of its own");
+    assert!(spool.is_capturing(&second_id));
+
+    store.remove_b_leg(&call_id, 0);
+    spool.flush();
+    assert!(!spool.is_capturing(&first_id), "the leg's file is finished");
+    assert!(spool.is_capturing(&second_id), "the other leg carries on");
+    assert!(spool.is_capturing(&a_sip_call_id), "and so does the call");
+
+    store.remove_call(&call_id);
+    spool.flush();
+    assert!(!spool.is_capturing(&second_id));
+    assert!(!spool.is_capturing(&a_sip_call_id));
+}
+
+#[test]
+fn the_b_leg_call_ids_of_a_call_are_read_by_its_a_leg_call_id() {
+    let store = CallActorStore::new();
+    let a_leg = make_a_leg();
+    let a_sip_call_id = a_leg.dialog.call_id.clone();
+    let call_id = store.create_call(a_leg);
+    assert!(store.b_leg_sip_call_ids(&a_sip_call_id).is_empty());
+    let first = make_b_leg(0);
+    let second = make_b_leg(1);
+    let expected = [first.dialog.call_id.clone(), second.dialog.call_id.clone()];
+    store.add_b_leg(&call_id, first);
+    store.add_b_leg(&call_id, second);
+    assert_eq!(store.b_leg_sip_call_ids(&a_sip_call_id), expected);
+    assert!(store.b_leg_sip_call_ids("unknown@example.test").is_empty());
+}
+
 /// A call that never answered has no negotiated media and no answered party
 /// to keep, so there is nothing to hand over.
 #[test]

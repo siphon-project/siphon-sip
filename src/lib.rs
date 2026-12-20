@@ -36,6 +36,7 @@ pub mod media;
 pub mod metrics;
 pub mod nat;
 pub mod numbers;
+pub mod pcap_spool;
 pub mod presence;
 pub mod proxy;
 pub mod registrant;

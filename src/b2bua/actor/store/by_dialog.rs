@@ -17,6 +17,62 @@ fn from_tag_of(message: &SipMessage) -> Option<String> {
 }
 
 impl CallActorStore {
+    /// The SIP Call-IDs of every B-leg of the call whose A-leg is
+    /// `a_leg_sip_call_id`, and nothing else: the guard on the call is dropped
+    /// before this returns, so a caller may take its own locks next. Empty when
+    /// no call has that A-leg.
+    pub fn b_leg_sip_call_ids(&self, a_leg_sip_call_id: &str) -> Vec<String> {
+        let Some(internal) = self.find_by_sip_call_id(a_leg_sip_call_id) else {
+            return Vec::new();
+        };
+        self.calls
+            .get(&internal)
+            .map(|call| {
+                call.b_legs
+                    .iter()
+                    .map(|leg| leg.dialog.call_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The SIP Call-ID of the B-leg that answered the call whose A-leg is
+    /// `a_leg_sip_call_id`: the one dialog whose media the engine holds the
+    /// callee's side of. `None` before an answer, or when no call has that
+    /// A-leg.
+    pub fn answered_b_leg_sip_call_id(&self, a_leg_sip_call_id: &str) -> Option<String> {
+        let internal = self.find_by_sip_call_id(a_leg_sip_call_id)?;
+        let call = self.calls.get(&internal)?;
+        let winner = call.winner?;
+        call.b_legs
+            .get(winner)
+            .map(|leg| leg.dialog.call_id.clone())
+    }
+
+    /// A B-leg's INVITE ended with a final non-2xx and has been ACKed: finish
+    /// that leg's pcap now, while the call goes on. Nothing is finished when
+    /// another leg of the call still uses the Call-ID (a retry on the same
+    /// dialog, an answered leg), or when it is the A-leg's.
+    pub fn finish_leg_capture(&self, call_id: &str, leg_sip_call_id: &str) {
+        let in_use = self.calls.get(call_id).is_some_and(|call| {
+            call.a_leg.dialog.call_id == leg_sip_call_id
+                || call
+                    .b_legs
+                    .iter()
+                    .zip(call.b_leg_status.iter())
+                    .any(|(leg, status)| {
+                        leg.dialog.call_id == leg_sip_call_id
+                            && matches!(
+                                status,
+                                BLegStatus::Trying | BLegStatus::Ringing | BLegStatus::Answered
+                            )
+                    })
+        });
+        if !in_use {
+            crate::pcap_spool::end_leg(leg_sip_call_id);
+        }
+    }
+
     /// Drop the mappings of `sip_call_id` to calls that are no longer in the
     /// store, before a new one is added.
     ///

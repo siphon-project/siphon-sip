@@ -50,6 +50,7 @@ const HANDSHAKE_REQUEST_ID: u64 = 0;
 #[cfg(test)]
 mod affinity_tests;
 mod app_association;
+mod capture;
 mod conference;
 mod connection;
 mod data_channel;
@@ -170,6 +171,10 @@ pub(crate) fn profile_flags_from_ng(flags: &NgFlags) -> ProfileFlags {
         video_relay: siphon_rtp_proto::VideoRelay::Passthrough,
         // siphon-sip does not mint TURN credentials bound to a call.
         turn_tag: None,
+        // The per-call pcap spool capture, stamped by the path that built the
+        // command (see `NgFlags::stamp_capture`); absent leaves the call
+        // uncaptured on the engine.
+        capture: flags.capture.clone(),
         // The formats the receiving party already agreed, per call.
         receiver_formats: flags.receiver_formats.clone(),
     }
@@ -393,6 +398,14 @@ impl SiphonRtpClient {
     /// Send `command` in a frame carrying exactly `frame_scope`: none for a
     /// verb that names a conference room and not a call.
     async fn request_framed(
+        &self,
+        frame_scope: Option<&CallScope>,
+        command: Command,
+    ) -> Result<CmdResult, RtpEngineError> {
+        self.request_capture_gated(frame_scope, command).await
+    }
+
+    pub(super) async fn request_framed_once(
         &self,
         frame_scope: Option<&CallScope>,
         command: Command,
@@ -2258,6 +2271,14 @@ mod tests {
             rtcp_mux: vec!["require".into()],
             text_events: true,
             sip_call_id: Some("a84b4c76e66710@pc33.example.test".into()),
+            capture: Some(siphon_rtp_proto::CaptureRequest {
+                name: "a84b4c76e66710".into(),
+                payload: siphon_rtp_proto::CapturePayloadPolicy {
+                    audio: siphon_rtp_proto::CapturePayload::Full,
+                    ..Default::default()
+                },
+                coverage: Default::default(),
+            }),
             receiver_formats: vec![siphon_rtp_proto::AgreedFormat {
                 payload_type: 101,
                 encoding: "telephone-event".into(),
@@ -2309,6 +2330,14 @@ mod tests {
             video: None,
             video_relay: siphon_rtp_proto::VideoRelay::Passthrough,
             turn_tag: None,
+            capture: Some(siphon_rtp_proto::CaptureRequest {
+                name: "a84b4c76e66710".into(),
+                payload: siphon_rtp_proto::CapturePayloadPolicy {
+                    audio: siphon_rtp_proto::CapturePayload::Full,
+                    ..Default::default()
+                },
+                coverage: Default::default(),
+            }),
             receiver_formats: vec![siphon_rtp_proto::AgreedFormat {
                 payload_type: 101,
                 encoding: "telephone-event".into(),

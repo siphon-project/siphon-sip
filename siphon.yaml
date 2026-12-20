@@ -1808,6 +1808,84 @@ auth:
 #     # error_log_interval: 30              # Seconds between repeated error logs (default: 30)
 
 # ---------------------------------------------------------------------------
+# Per-call pcap spool (SIP signalling, one file per leg of a call)
+# ---------------------------------------------------------------------------
+# A call chosen for capture gets libpcap files in a day/hour folder of the
+# spool directory: a proxied call one file, a B2BUA call one file PER LEG, each
+# named after its own Call-ID (the A-leg's file holds the caller's dialog, each
+# B-leg's its own dialog with the callee; forked, failed-over and transferred
+# legs get a file each). A file is written as <name>.part and renamed to
+# <name>.pcap when its leg ends, so whatever collects the files never reads a
+# half-written one. Files a dead process left as .part are finished (cut to the
+# last whole packet) at the next start.
+#
+# Beside each <name>.pcap is a <name>.json sidecar, written after the pcap is in
+# place: call_id (the A-leg's Call-ID), leg (a, b, b2, ... or proxy),
+# sip_call_id, file, legs (every leg known at close; the A-leg's sidecar is the
+# authoritative list), started and ended (RFC 3339 UTC), packets, dropped, and
+# media: merged | sip_only | left_separate | engine_refused | missing (with
+# engine_node, media_packets, media_file where they apply). Retention removes a
+# sidecar with its pcap.
+#
+# Which calls: `default`, overridden per call in either direction by the
+# script (`call.capture()` / `call.capture(False)` in @b2bua.on_invite,
+# `request.capture()` in @proxy.on_request; `call.capture_start()` /
+# `call.capture_stop()` mid-call). A script's capture() with no block here is
+# refused with an error. With `default: sip` a call is captured from just ahead of
+# its script (the first 100 Trying is in the file); an INVITE siphon refuses
+# itself first (ban, limits, drain) leaves no file, and a script that says
+# capture(False) removes it with no file left. A call siphon places itself
+# (originate, the control plane) has no script and follows `default`.
+#
+# What is in the file: the messages are re-framed (Ethernet, IPv4/IPv6, UDP or
+# TCP) with the real addresses and ports. TLS, WS and WSS are written as the
+# plaintext SIP message in a synthetic TCP stream (siphon holds no ciphertext
+# there); a viewer that dissects the WS port as HTTP needs "Decode As ... SIP".
+# SCTP and the app-client lane are framed as UDP. This is a debugging and QA
+# record, not lawful intercept.
+#
+# Media (needs `media.backend: siphon-rtp`; refused at load on any other
+# backend, not accepted and ignored): `default: sip_and_media`, or
+# `media=True` / `payload={...}` on the script calls, makes the media engine
+# write the call's RTP/RTCP/DTMF/text into a file per leg. When the engine
+# reports a leg's file closed, the two are merged by timestamp into that leg's
+# .pcap (the SIP message first on a tie) and the engine's file is removed. If its path
+# cannot be read from this host (the engine runs elsewhere), or `merge: false`,
+# both files are left (the SIP file is published when the engine reports, and
+# its sidecar names the engine's file) and that is logged once per engine node. If the engine's
+# report does not arrive within `media_wait_secs`, the SIP file is published
+# alone. A call is never failed for its capture: an engine that lists neither
+# `pcap_capture` (no pcap_spool_dir) nor, for `audio: full`,
+# `pcap_capture_audio_full` is sent no capture request, and the call is captured
+# SIP only. A script's `media` left out follows `default`. Calls captured with media leave the XDP fast path, so
+# `sip_and_media` as the default logs a warning at start. Mid-call
+# `call.capture_start(media=True)` needs an engine that lists `pcap_capture`.
+#
+# capture:
+#   pcap:
+#     directory: /var/spool/siphon/pcap     # created if missing; must be writable (checked at load)
+#     layout: "%Y-%m-%d/%H"                 # UTC; tokens %Y %m %d %H, joined by / - _ .
+#     default: off                          # off | sip | sip_and_media (media needs media.backend: siphon-rtp)
+#     media_payload:                        # what the engine's media file keeps; "full" or "header_only"
+#       audio: header_only                  #   (a script's payload={...} overrides per call)
+#       dtmf: full
+#       text: full
+#     merge: true                           # fold the engine's file into the SIP file; false leaves both
+#     media_wait_secs: 30                   # how long a finished SIP file waits for the engine's report
+#     open_call_max_secs: 14400             # orphan guard: close a capture whose call never ended
+#     retention:                            # sweeps finished .pcap files; never a live .part
+#       max_age_hours: 168                  # 0 = no age bound
+#       max_total_size_mb: 51200            # 0 = no size bound; the oldest go first
+#       sweep_interval_secs: 300
+#     file_mode: "0600"                      # octal; the mode of every capture file (owner-only by default)
+#     directory_mode: "0700"                 # octal; the mode of the spool directories siphon creates
+#     queue_messages: 65536                 # writer queue; a full queue drops and counts
+#                                           # (siphon_pcap_spool_dropped_total), SIP is never blocked;
+#                                           # a new capture is refused at 3/4 of the queue (or a full
+#                                           # finisher backlog), and a call whose capture cannot open counts in
+#                                           # siphon_pcap_spool_uncaptured_calls_total
+
+# ---------------------------------------------------------------------------
 # Server identity headers
 # ---------------------------------------------------------------------------
 # server:

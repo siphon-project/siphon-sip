@@ -241,6 +241,21 @@
         "doc": "Call-ID header value.",
         "kind": "getset_descriptor"
       },
+      "capture": {
+        "doc": "Decide whether this call's SIP signalling is captured to the pcap spool",
+        "kind": "method_descriptor",
+        "sig": "($self, enabled=True, media=None, payload=None)"
+      },
+      "capture_start": {
+        "doc": "Start capturing a call that is already up, from now on: the messages",
+        "kind": "method_descriptor",
+        "sig": "($self, media=None, payload=None)"
+      },
+      "capture_stop": {
+        "doc": "Stop capturing this call: its file is finished (renamed to `.pcap`) a",
+        "kind": "method_descriptor",
+        "sig": "($self)"
+      },
       "conference": {
         "doc": "The room this call is seated in, as `(conference_id, owner_call_id)`, or",
         "kind": "getset_descriptor"
@@ -2132,6 +2147,11 @@
       "call_id": {
         "doc": "Call-ID header value.",
         "kind": "getset_descriptor"
+      },
+      "capture": {
+        "doc": "Decide whether this call's SIP signalling is captured to the pcap spool",
+        "kind": "method_descriptor",
+        "sig": "($self, enabled=True, media=None, payload=None)"
       },
       "client_is_secure": {
         "doc": "Whether the client reached siphon over a secure transport.",

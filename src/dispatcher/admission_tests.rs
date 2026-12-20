@@ -886,3 +886,92 @@ async fn carrier_calls_drain_to_baseline_through_every_ending() {
         assert_eq!(dispatcher.state.call_actors.count(), 0, "round {round}");
     }
 }
+
+// ── the pcap spool: a refusal ahead of the script leaves no capture ─────────
+
+mod pcap_spool_refusals {
+    use super::*;
+    use crate::pcap_spool::test_support::{files_for, install_global, DefaultOn};
+
+    const REFUSED_CALLS: usize = 25;
+
+    fn assert_no_capture(index: usize) {
+        let call_id = sip_call_id(index);
+        assert!(
+            !install_global().is_capturing(&call_id),
+            "{call_id} opened a capture"
+        );
+        assert!(files_for(&call_id).is_empty(), "{call_id} left a file");
+    }
+
+    /// With `capture.pcap.default: sip`, INVITEs the instance's ceiling refuses
+    /// open nothing: no file, no mapping. The one it admits is captured.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn invites_refused_by_the_instance_limit_leave_no_capture() {
+        let _default = DefaultOn::switch(true);
+        let spool = install_global();
+        let dispatcher = limited(DIAL, limits(1, 0));
+        assert_eq!(summaries(&place(&dispatcher, 700)), admitted());
+        assert!(spool.is_capturing(&sip_call_id(700)), "the admitted call");
+        for index in 701..701 + REFUSED_CALLS {
+            let sent = place(&dispatcher, index);
+            assert_eq!(sent.len(), 1, "refused with one response: {index}");
+            assert_ne!(
+                sent[0].message.status_code(),
+                Some(100),
+                "refused, not admitted"
+            );
+        }
+        spool.flush();
+        for index in 701..701 + REFUSED_CALLS {
+            assert_no_capture(index);
+        }
+        crate::pcap_spool::end_call(&sip_call_id(700));
+        spool.flush();
+        assert_eq!(files_for(&sip_call_id(700)).len(), 1);
+    }
+
+    /// The same for a carrier past its gateway group's limit.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn invites_refused_by_a_gateway_groups_limit_leave_no_capture() {
+        let _default = DefaultOn::switch(true);
+        let spool = install_global();
+        let mut dispatcher = test_dispatcher_with_script(DIAL);
+        dispatcher.state.gateway = Some(gateway_with_limit(InboundLimits {
+            max_concurrent_calls: 1,
+            max_calls_per_second: 0,
+            reject_code: 486,
+            retry_after_secs: 0,
+        }));
+        assert_eq!(
+            summaries(&place_from_carrier(&dispatcher, 800)),
+            admitted_from_carrier()
+        );
+        assert!(spool.is_capturing(&sip_call_id(800)));
+        for index in 801..801 + REFUSED_CALLS {
+            let sent = place_from_carrier(&dispatcher, index);
+            assert_eq!(summaries(&sent), [format!("486 to {CARRIER}")]);
+        }
+        spool.flush();
+        for index in 801..801 + REFUSED_CALLS {
+            assert_no_capture(index);
+        }
+        crate::pcap_spool::end_call(&sip_call_id(800));
+    }
+
+    /// A call the script itself refuses was past every gate: it keeps its file.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_invite_the_script_rejects_keeps_its_file() {
+        let _default = DefaultOn::switch(true);
+        let spool = install_global();
+        let dispatcher = limited(REJECT, InboundLimits::UNLIMITED);
+        let sent = place(&dispatcher, 900);
+        assert_eq!(
+            summaries(&sent).last().map(String::as_str),
+            Some("403 to 192.0.2.10:5060")
+        );
+        crate::pcap_spool::end_call(&sip_call_id(900));
+        spool.flush();
+        assert_eq!(files_for(&sip_call_id(900)).len(), 1);
+    }
+}
