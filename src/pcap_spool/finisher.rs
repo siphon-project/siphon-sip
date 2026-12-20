@@ -34,12 +34,38 @@ const THREADS: usize = 4;
 const BATCH_MAX: usize = 512;
 const BATCH_WAIT: Duration = Duration::from_millis(20);
 
+/// A switch a test closes to hold a thread at a point, and opens to release
+/// it: the thread blocks on a condition variable the release wakes.
 #[cfg(test)]
-fn hold_for_test(backlog: &Backlog) {
-    while backlog.held.load(Ordering::Acquire) {
-        // A pool thread of its own, never on the SIP path.
-        #[allow(clippy::disallowed_methods)]
-        std::thread::sleep(Duration::from_millis(1));
+#[derive(Debug, Default)]
+pub(super) struct Gate {
+    closed: std::sync::Mutex<bool>,
+    changed: std::sync::Condvar,
+}
+
+#[cfg(test)]
+impl Gate {
+    pub(super) fn set_closed(&self, closed: bool) {
+        let mut state = self
+            .closed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *state = closed;
+        self.changed.notify_all();
+    }
+
+    /// Return once the gate is open.
+    pub(super) fn wait_open(&self) {
+        let mut state = self
+            .closed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while *state {
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
     }
 }
 
@@ -59,10 +85,13 @@ pub(super) struct Backlog {
     /// a full disk does. Ids start at 1, so zero is no capture.
     #[cfg(test)]
     pub(super) fail_appends_of: std::sync::atomic::AtomicU64,
-    /// Set by a test to keep this pool's files in the pool: the window in
+    /// Closed by a test to keep this pool's files in the pool: the window in
     /// which a capture is closed and not yet written.
     #[cfg(test)]
-    pub(super) held: std::sync::atomic::AtomicBool,
+    pub(super) held: Gate,
+    /// A barrier waits for the pool to go idle: the pool thread that takes the
+    /// backlog to zero wakes the writer, once.
+    pub(super) barrier_waiting: std::sync::atomic::AtomicBool,
 }
 
 impl Backlog {
@@ -150,8 +179,10 @@ impl Finisher {
         file_mode: u32,
         backlog: Arc<Backlog>,
         report: impl Fn(PartOutcome) + Send + Sync + 'static,
+        idle: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<Self> {
         let report = Arc::new(report);
+        let idle = Arc::new(idle);
         let mut queues = Vec::with_capacity(THREADS);
         let mut threads = Vec::with_capacity(THREADS);
         for index in 0..THREADS {
@@ -159,6 +190,7 @@ impl Finisher {
             queues.push(sender);
             let backlog = Arc::clone(&backlog);
             let report = Arc::clone(&report);
+            let idle = Arc::clone(&idle);
             threads.push(
                 std::thread::Builder::new()
                     .name(format!("pcap-finish-{index}"))
@@ -176,7 +208,7 @@ impl Finisher {
                                 }
                             }
                             #[cfg(test)]
-                            hold_for_test(&backlog);
+                            backlog.held.wait_open();
                             let held: usize = batch.iter().map(Job::bytes).sum();
                             let completed = run_batch(
                                 batch,
@@ -186,7 +218,12 @@ impl Finisher {
                                 file_mode,
                             );
                             backlog.sub_bytes(held);
-                            backlog.jobs.fetch_sub(completed, Ordering::AcqRel);
+                            let before = backlog.jobs.fetch_sub(completed, Ordering::AcqRel);
+                            if before == completed
+                                && backlog.barrier_waiting.swap(false, Ordering::AcqRel)
+                            {
+                                idle();
+                            }
                         }
                     })?,
             );
@@ -495,7 +532,7 @@ mod tests {
 
     fn start(report: impl Fn(PartOutcome) + Send + Sync + 'static) -> (Finisher, Arc<Backlog>) {
         let backlog = Arc::new(Backlog::default());
-        let finisher = Finisher::start(0o600, Arc::clone(&backlog), report).expect("starts");
+        let finisher = Finisher::start(0o600, Arc::clone(&backlog), report, || {}).expect("starts");
         (finisher, backlog)
     }
 

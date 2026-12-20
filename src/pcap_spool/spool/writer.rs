@@ -43,9 +43,8 @@ pub(super) struct Worker {
     media: MediaPending,
     /// Does the `fsync` and rename of every finished file, off this thread.
     finisher: Finisher,
-    /// This thread's own queue, to put a barrier back behind the parts the
-    /// finishers have yet to report.
-    requeue: flume::Sender<Command>,
+    /// Barriers waiting for the finisher pool to have written everything.
+    barriers: Vec<flume::Sender<()>>,
 }
 
 impl Worker {
@@ -54,6 +53,7 @@ impl Worker {
         sender: flume::Sender<Command>,
     ) -> std::io::Result<Self> {
         let reports = sender.clone();
+        let wake = sender;
         let finisher = Finisher::start(
             shared.settings.modes.file,
             Arc::clone(&shared.backlog),
@@ -62,6 +62,9 @@ impl Worker {
                 // a finisher, so this cannot deadlock on a full queue.
                 let _ = reports.send(Command::PartClosed(outcome));
             },
+            move || {
+                let _ = wake.send(Command::PoolIdle);
+            },
         )?;
         Ok(Self {
             media: MediaPending::new(Arc::clone(&shared)),
@@ -69,7 +72,7 @@ impl Worker {
             open: HashMap::new(),
             by_name: HashMap::new(),
             finisher,
-            requeue: sender,
+            barriers: Vec::new(),
         })
     }
 
@@ -77,11 +80,7 @@ impl Worker {
         let mut last_housekeeping = Instant::now();
         loop {
             #[cfg(test)]
-            while self.shared.writer_paused.load(Ordering::Acquire) {
-                // The writer is a thread of its own, never on the SIP path.
-                #[allow(clippy::disallowed_methods)]
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            self.shared.writer_paused.wait_open();
             match receiver.recv_timeout(TICK) {
                 Ok(Command::Shutdown) => {
                     self.finish_everything(receiver);
@@ -94,6 +93,7 @@ impl Worker {
                     return;
                 }
             }
+            self.answer_barriers();
             if last_housekeeping.elapsed() >= TICK {
                 last_housekeeping = Instant::now();
                 self.housekeeping(Instant::now());
@@ -190,26 +190,39 @@ impl Worker {
                 for id in ids {
                     self.spill(id, Instant::now());
                 }
-                // Files still being finished report back through this queue:
-                // answer once they have, so what a barrier waited for is on
-                // disk.
-                if self.finisher.busy() > 0 {
-                    // The writer is a thread of its own that never attaches to
-                    // Python: a short pause between looks at the finishers.
-                    #[allow(clippy::disallowed_methods)]
-                    std::thread::sleep(Duration::from_millis(1));
-                    if self
-                        .requeue
-                        .try_send(Command::Barrier(reply.clone()))
-                        .is_ok()
-                    {
-                        return;
-                    }
-                }
-                self.media.barrier();
-                let _ = reply.send(());
+                // Files still being finished: the barrier is answered once
+                // they have been, so what it waited for is on disk.
+                self.barriers.push(reply);
+                self.answer_barriers();
             }
-            Command::Shutdown => {}
+            Command::PoolIdle | Command::Shutdown => {}
+        }
+    }
+
+    /// Answer the barriers waiting for the pool, if it has nothing left to
+    /// write or report. When it has, the pool thread that finishes the last
+    /// job wakes this thread ([`Command::PoolIdle`]); a part still to be
+    /// reported arrives as its own command.
+    fn answer_barriers(&mut self) {
+        if self.barriers.is_empty() {
+            return;
+        }
+        // Raised before the look, so a pool that goes idle after it is seen
+        // and one that went idle before it is not waited for.
+        self.shared
+            .backlog
+            .barrier_waiting
+            .store(true, Ordering::Release);
+        if self.finisher.busy() > 0 {
+            return;
+        }
+        self.shared
+            .backlog
+            .barrier_waiting
+            .store(false, Ordering::Release);
+        self.media.barrier();
+        for reply in self.barriers.drain(..) {
+            let _ = reply.send(());
         }
     }
 

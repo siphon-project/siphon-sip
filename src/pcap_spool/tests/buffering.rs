@@ -461,3 +461,43 @@ fn a_leg_refused_by_the_finisher_backlog_is_not_in_the_a_leg_sidecar() {
     });
     spool.shutdown();
 }
+
+/// A barrier is answered once the pool has written what it was handed, not
+/// before and not by polling: what a flush waited for is on disk.
+#[test]
+fn a_barrier_waits_for_the_finisher_and_is_answered_when_it_goes_idle() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let spool = spool_in(directory.path());
+    spool
+        .begin(CaptureMode::B2bua, CALL_ID, None)
+        .expect("begins");
+    feed_in(&spool, CALL_ID, &invite(CALL_ID));
+    spool.hold_finisher(true);
+    assert!(spool.end(CALL_ID));
+    assert!(wait_until(|| spool.backlog_jobs() == 1));
+
+    let (done, answered) = flume::bounded(1);
+    let flusher = {
+        let spool = Arc::clone(&spool);
+        std::thread::spawn(move || {
+            spool.flush();
+            let _ = done.send(());
+        })
+    };
+    assert!(
+        answered.recv_timeout(Duration::from_millis(500)).is_err(),
+        "the pool still holds the file: the barrier waits"
+    );
+    assert!(files_with_extension(directory.path(), "pcap").is_empty());
+    spool.hold_finisher(false);
+    assert!(
+        answered.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "answered when the pool goes idle"
+    );
+    assert!(
+        is_finished(directory.path(), CALL_ID),
+        "and what it waited for is on disk"
+    );
+    flusher.join().expect("joins");
+    spool.shutdown();
+}

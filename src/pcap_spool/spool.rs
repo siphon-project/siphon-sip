@@ -378,6 +378,8 @@ enum Command {
     /// A finisher thread closed the part file of the capture `name`, which waits
     /// for the media engine's file; or failed to.
     PartClosed(super::finisher::PartOutcome),
+    /// The finisher pool went idle while a barrier waited for it.
+    PoolIdle,
     /// The media engine closed a call's capture file.
     Media(MediaFinalized),
     /// Answered once everything queued before it is processed.
@@ -434,7 +436,7 @@ pub(super) struct Shared {
     fail_control_sends: AtomicBool,
     /// A test holds the writer, so the queue can be filled.
     #[cfg(test)]
-    writer_paused: AtomicBool,
+    writer_paused: super::finisher::Gate,
     /// Calls that could not be captured, and when that was last warned about.
     uncaptured: AtomicU64,
     uncaptured_warned: Mutex<Option<Instant>>,
@@ -579,7 +581,7 @@ impl Spool {
             #[cfg(test)]
             fail_control_sends: AtomicBool::new(false),
             #[cfg(test)]
-            writer_paused: AtomicBool::new(false),
+            writer_paused: super::finisher::Gate::default(),
             uncaptured: AtomicU64::new(0),
             uncaptured_warned: Mutex::new(None),
         });
@@ -716,7 +718,7 @@ impl Spool {
     /// Hold the writer thread (or let it go), so a test can fill the queue.
     #[cfg(test)]
     pub(crate) fn hold_writer(&self, held: bool) {
-        self.shared.writer_paused.store(held, Ordering::Release);
+        self.shared.writer_paused.set_closed(held);
     }
 
     /// Make every control send fail as a full queue does (or stop doing so).
@@ -731,7 +733,7 @@ impl Spool {
     /// capture is closed and not yet on disk.
     #[cfg(test)]
     pub(crate) fn hold_finisher(&self, held: bool) {
-        self.shared.backlog.held.store(held, Ordering::Release);
+        self.shared.backlog.held.set_closed(held);
     }
 
     /// Write out a capture's packets after `age` instead of the default.
