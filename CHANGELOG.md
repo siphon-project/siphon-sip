@@ -13,6 +13,8 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+## [1.25.3] — 2026-12-21
+
 ### Fixed
 
 - App clients: a call an app places keeps its audio when a controller anchors it. A `dial` with a media `profile`, an early-offer leg and a bridge put the app's side on an engine call siphon mints for it, which never named the app's data-only call, so the app side had no media. Such an engine call now follows the app's data call through the SIP dialog its offer or answer is stamped with, and is placed on the data call's engine instance. The binding ends with the last engine call that carried it, so a bridge that moves the app onto a pair call keeps it. The app may be either party of a bridge: the pair's offer also names the peer's dialog, so a pair the other party offers carries the app's data call toward the app from the offer on.
