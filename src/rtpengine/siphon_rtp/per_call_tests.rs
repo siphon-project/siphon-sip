@@ -406,6 +406,71 @@ async fn the_app_answering_on_a_minted_call_is_the_far_side() {
 }
 
 #[tokio::test]
+async fn a_pair_offered_to_the_app_names_its_data_call_from_the_offer_on() {
+    // The app is the bridge's peer: the anchor's offer is stamped with the
+    // anchor's dialog, and names the app's as the pair's other one.
+    let engine = NativeTestEngine::start().await;
+    let (set, _events) = one_engine_set(&engine);
+    let (notice, released) = flume::unbounded();
+    set.bind_app_call("app-1", data_call(), Some(notice));
+    set.offer_for_pair_in(
+        None,
+        "pair-1",
+        "anchor-tag",
+        b"v=0\r\n",
+        &stamped("anchor-1"),
+        Some("app-1"),
+    )
+    .await
+    .expect("offered");
+    let far = associated(&engine, "offer").expect("the offer to the app names the data call");
+    assert_eq!(far.call_id, "data-1");
+    assert_eq!(far.side, siphon_rtp_proto::AssociationSide::Far);
+    assert_eq!(set.app_engine_calls(), 1, "the pair carries the binding");
+
+    set.delete_in(None, "pair-1", "anchor-tag")
+        .await
+        .expect("deleted");
+    assert_eq!(released.try_recv().ok().as_deref(), Some("app-1"));
+    assert_eq!((set.app_calls(), set.app_engine_calls()), (0, 0));
+}
+
+#[tokio::test]
+async fn a_pair_of_two_unbound_dialogs_carries_no_association() {
+    // Another app is bound, but neither party of this pair is it.
+    let engine = NativeTestEngine::start().await;
+    let (set, _events) = one_engine_set(&engine);
+    set.bind_app_call("app-1", data_call(), None);
+    set.offer_for_pair_in(
+        None,
+        "pair-1",
+        "anchor-tag",
+        b"v=0\r\n",
+        &stamped("anchor-1"),
+        Some("peer-1"),
+    )
+    .await
+    .expect("offered");
+    assert_eq!(associated(&engine, "offer"), None);
+    set.answer_in(
+        None,
+        "pair-1",
+        "anchor-tag",
+        "peer-tag",
+        b"v=0\r\n",
+        &stamped("peer-1"),
+    )
+    .await
+    .expect("answered");
+    assert_eq!(associated(&engine, "answer"), None);
+    assert_eq!(set.app_engine_calls(), 0, "nothing aliased to the binding");
+    set.delete_in(None, "pair-1", "anchor-tag")
+        .await
+        .expect("deleted");
+    assert_eq!(set.app_calls(), 1, "the other app's binding is left");
+}
+
+#[tokio::test]
 async fn moving_the_app_onto_a_pair_call_keeps_its_binding_until_the_pair_goes() {
     // A controller answered the app (its own engine call under the app's
     // Call-ID), then bridged it: the pair is offered first and the app's own

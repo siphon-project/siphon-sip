@@ -78,6 +78,16 @@ pub(super) fn caller_invite(call_id: &str, address: &str) -> SipMessage {
 /// [`caller_invite`] whose offer carries `telephone-event` on `event` rather
 /// than 101.
 pub(super) fn caller_invite_with_event(call_id: &str, address: &str, event: u8) -> SipMessage {
+    caller_invite_tagged(call_id, address, event, "caller-tag")
+}
+
+/// [`caller_invite_with_event`] whose From carries `tag`.
+pub(super) fn caller_invite_tagged(
+    call_id: &str,
+    address: &str,
+    event: u8,
+    tag: &str,
+) -> SipMessage {
     let host = address.split(':').next().unwrap_or(address);
     let sdp = format!(
         concat!(
@@ -98,7 +108,7 @@ pub(super) fn caller_invite_with_event(call_id: &str, address: &str, event: u8) 
             "INVITE sip:4000@siphon.example.com SIP/2.0\r\n",
             "Via: SIP/2.0/UDP {address};branch=z9hG4bK-{call_id}\r\n",
             "Max-Forwards: 70\r\n",
-            "From: \"Caller One\" <sip:15550100001@siphon.example.com>;tag=caller-tag\r\n",
+            "From: \"Caller One\" <sip:15550100001@siphon.example.com>;tag={tag}\r\n",
             "To: <sip:4000@siphon.example.com>\r\n",
             "Call-ID: {call_id}\r\n",
             "CSeq: 1 INVITE\r\n",
@@ -110,6 +120,7 @@ pub(super) fn caller_invite_with_event(call_id: &str, address: &str, event: u8) 
         ),
         address = address,
         call_id = call_id,
+        tag = tag,
         length = sdp.len(),
         sdp = sdp,
     );
@@ -141,11 +152,23 @@ pub(super) fn answered_caller_on_event(
     profile: &str,
     event: u8,
 ) -> Caller {
+    answered_caller_tagged(dispatcher, call_id, address, profile, event, "caller-tag")
+}
+
+/// [`answered_caller_on_event`] whose dialog carries the From tag `tag`.
+pub(super) fn answered_caller_tagged(
+    dispatcher: &TestDispatcher,
+    call_id: &str,
+    address: &str,
+    profile: &str,
+    event: u8,
+    tag: &str,
+) -> Caller {
     let state = &dispatcher.state;
-    let invite = caller_invite_with_event(call_id, address, event);
+    let invite = caller_invite_tagged(call_id, address, event, tag);
     let mut leg = Leg::new_a_leg(
         call_id.to_string(),
-        "caller-tag".to_string(),
+        tag.to_string(),
         format!("z9hG4bK-{call_id}"),
         LegTransport {
             remote_addr: socket(address),

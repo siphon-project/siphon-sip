@@ -103,19 +103,27 @@ impl AppAssociations {
     /// The SIP Call-ID of the binding an `offer` or `answer` on the engine
     /// call `call_id`, stamped with `sip_call_id`, speaks for: the engine
     /// call's own binding, the one it was aliased to, else the binding of the
-    /// dialog the command is stamped with. A command stamped with another
-    /// dialog is that dialog's party speaking, never the app.
-    pub(crate) fn resolve(&self, call_id: &str, sip_call_id: Option<&str>) -> Option<String> {
+    /// dialog the command is stamped with, else that of `peer_dialog`, the
+    /// other dialog of a pair whose offer the stamped one makes (a bridge
+    /// offering the app's call the anchor's media). A command for no bound
+    /// dialog carries no association.
+    pub(crate) fn resolve(
+        &self,
+        call_id: &str,
+        sip_call_id: Option<&str>,
+        peer_dialog: Option<&str>,
+    ) -> Option<String> {
         if self.by_call.contains_key(call_id) {
             return Some(call_id.to_owned());
         }
         if let Some(bound) = self.aliases.get(call_id) {
             return Some(bound.clone());
         }
-        let stamped = sip_call_id?;
-        self.by_call
-            .contains_key(stamped)
-            .then(|| stamped.to_owned())
+        [sip_call_id, peer_dialog]
+            .into_iter()
+            .flatten()
+            .find(|dialog| self.by_call.contains_key(*dialog))
+            .map(str::to_owned)
     }
 
     /// Record that the engine call `call_id` now carries the binding `bound`

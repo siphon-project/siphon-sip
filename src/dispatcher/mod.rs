@@ -126,6 +126,8 @@ mod advertised_port_tests;
 #[cfg(test)]
 mod answer_after_preview_tests;
 #[cfg(test)]
+mod app_bridge_order_tests;
+#[cfg(test)]
 mod app_call_bridge_tests;
 #[cfg(test)]
 mod app_client_control_tests;

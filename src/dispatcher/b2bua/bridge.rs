@@ -246,6 +246,20 @@ pub async fn bridge_run_media_step(
     profiles: Option<&Arc<crate::rtpengine::ProfileRegistry>>,
     step: &crate::b2bua::bridge::MediaStep,
 ) -> Result<Option<Vec<u8>>, crate::b2bua::bridge::BridgeError> {
+    bridge_run_pair_step(backend, profiles, step, None).await
+}
+
+/// [`bridge_run_media_step`] for a bridge whose peer is the SIP dialog
+/// `peer_sip_call_id`: the pair's offer, which the anchor makes, also names the
+/// peer's dialog, so an app's call bridged as the peer carries its data call's
+/// association onto the pair from the offer on (the anchor's stamp names only
+/// the anchor). Never serialised; only the association lookup reads it.
+pub(crate) async fn bridge_run_pair_step(
+    backend: &Arc<crate::rtpengine::MediaBackend>,
+    profiles: Option<&Arc<crate::rtpengine::ProfileRegistry>>,
+    step: &crate::b2bua::bridge::MediaStep,
+    peer_sip_call_id: Option<&str>,
+) -> Result<Option<Vec<u8>>, crate::b2bua::bridge::BridgeError> {
     use crate::b2bua::bridge::{classify_media_failure, BridgeError, MediaStep};
 
     let outcome: Result<Option<Vec<u8>>, crate::rtpengine::error::RtpEngineError> = match step {
@@ -330,12 +344,12 @@ pub async fn bridge_run_media_step(
             // an `offer` over something live.
             if matches!(step, MediaStep::Offer { .. }) {
                 backend
-                    .offer(media_call_id, from_tag, sdp, &flags)
+                    .offer_for_pair(media_call_id, from_tag, sdp, &flags, peer_sip_call_id)
                     .await
                     .map(Some)
             } else {
                 backend
-                    .reoffer(media_call_id, from_tag, sdp, &flags)
+                    .reoffer_for_pair(media_call_id, from_tag, sdp, &flags, peer_sip_call_id)
                     .await
                     .map(Some)
             }
@@ -536,7 +550,14 @@ pub(crate) async fn bridge_calls_with_state(
             ));
         };
         for step in &plan {
-            match bridge_run_media_step(&backend, state.rtpengine_profiles.as_ref(), step).await {
+            match bridge_run_pair_step(
+                &backend,
+                state.rtpengine_profiles.as_ref(),
+                step,
+                Some(&peer.sip_call_id),
+            )
+            .await
+            {
                 Ok(Some(sdp)) => renegotiated = Some(sdp),
                 Ok(None) => {}
                 Err(error) => {
