@@ -282,6 +282,11 @@ async fn the_first_phone_to_answer_wins_and_the_other_is_cancelled() {
     let cancels = requests_to(&sent, socket(DESK), Method::Cancel);
     assert_eq!(cancels.len(), 1, "the desk is CANCELled");
     assert_eq!(via_branch(&cancels[0].message), via_branch(&desk_invite));
+    assert_eq!(
+        cancels[0].message.headers.get("Reason").map(String::as_str),
+        Some(crate::transaction::cancel::ANSWERED_ELSEWHERE_REASON),
+        "the desk is told the call was answered elsewhere (RFC 3326), not missed"
+    );
     // Positive control for the CANCEL: the winner is not cancelled.
     assert!(requests_to(&sent, socket(MOBILE), Method::Cancel).is_empty());
     let reported = recorder.take();
@@ -566,6 +571,10 @@ async fn cancelling_a_ringing_group_cancels_every_leg() {
         let cancels = requests_to(&sent, socket(phone), Method::Cancel);
         assert_eq!(cancels.len(), 1, "{phone} is CANCELled");
         assert_eq!(via_branch(&cancels[0].message), via_branch(invite));
+        assert!(
+            cancels[0].message.headers.get("Reason").is_none(),
+            "a caller giving up is not an answer elsewhere"
+        );
     }
     let reported = recorder.take();
     assert_eq!(reported.len(), 3, "{reported:?}");

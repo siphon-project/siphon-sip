@@ -166,7 +166,8 @@ impl Task {
         }
     }
 
-    /// A new call to an app: wake it, or refuse when it cannot be woken.
+    /// A new call to an app: ring the session it has up with the caller, else
+    /// wake it, or refuse when it can be neither.
     fn take(&mut self, invite: &SipMessage) {
         let Some(identity) = called_identity(invite) else {
             self.send(build_response_skeleton(invite, 404, "Not Found"));
@@ -191,7 +192,15 @@ impl Task {
             ));
             return;
         }
-        let Some(wake) = self.setup.wake.clone() else {
+        let (caller, caller_display) = calling_party(invite);
+        // A session the app has up with this caller is rung on its channel:
+        // the app is present, so it is not pushed (`idle_timeout_ms`).
+        let live = self
+            .setup
+            .connections
+            .live_sessions(&super::listener::session_id(&identity, &caller));
+        let answer_timeout = self.setup.wake.as_ref().map(|wake| wake.answer_timeout);
+        if live.is_empty() && answer_timeout.is_none() {
             debug!(%identity, "app front door: no wake webhook; the app cannot be reached");
             self.send_actions(callee.refuse(
                 480,
@@ -199,7 +208,8 @@ impl Task {
                 Some("SIP;cause=480;text=\"App Not Reached\""),
             ));
             return;
-        };
+        }
+        // The app's id for the call, whether it is rung or woken.
         let call_token = match super::wake::mint_call_token() {
             Ok(token) => token,
             Err(error) => {
@@ -212,14 +222,13 @@ impl Task {
                 return;
             }
         };
-        let (caller, caller_display) = calling_party(invite);
         let parties = Parties {
             identity: identity.clone(),
             caller,
             caller_display,
         };
         let (call, effects) =
-            IncomingCall::new(callee, parties, call_token.clone(), wake.answer_timeout);
+            IncomingCall::new(callee, parties, call_token.clone(), answer_timeout, live);
         let sip_call_id = call.call_id().to_owned();
         let caller = call.parties().caller.clone();
         self.door

@@ -36,6 +36,8 @@ const MAX_UNSENT: usize = 8;
 struct Live {
     inputs: flume::Sender<Input>,
     identity: String,
+    /// The app's `sessionId`: the pair of the app and the party it talks to.
+    session_id: String,
 }
 
 /// Live sessions by the app-transport connection their SIP rides, and each
@@ -52,9 +54,26 @@ impl AppConnections {
         connection_id: ConnectionId,
         inputs: flume::Sender<Input>,
         identity: String,
+        session_id: String,
     ) {
+        self.by_connection.insert(
+            connection_id,
+            Live {
+                inputs,
+                identity,
+                session_id,
+            },
+        );
+    }
+
+    /// The live sessions with `session_id`: the devices a call between that
+    /// pair can be rung on without a wake.
+    pub(super) fn live_sessions(&self, session_id: &str) -> Vec<ConnectionId> {
         self.by_connection
-            .insert(connection_id, Live { inputs, identity });
+            .iter()
+            .filter(|entry| entry.value().session_id == session_id)
+            .map(|entry| *entry.key())
+            .collect()
     }
 
     /// End every session of `identity` now: a call on one is hung up and
@@ -213,6 +232,7 @@ pub fn start(setup: Setup, connection: Connection, context: Context) {
         connection.connection_id,
         inputs_tx.clone(),
         setup.identity.clone(),
+        setup.session_id.clone(),
     );
     let (session, effects) = Session::new(setup.clone());
     let task = Task {

@@ -738,6 +738,94 @@ mod tests {
         }
     }
 
+    /// An app client's call (bound to its data-only call under its SIP
+    /// Call-ID) that a controller dials with a profile: the engine call siphon
+    /// mints for it rides the data call on the offer and the answer, and its
+    /// teardown releases the binding.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_app_callers_profiled_dial_rides_its_data_call_until_torn_down() {
+        let engine = crate::rtpengine::test_native_engine::NativeTestEngine::start().await;
+        let mut dispatcher = test_dispatcher();
+        let backend = engine.backend();
+        dispatcher.state.rtpengine_set = Some(backend.clone());
+        dispatcher.state.rtpengine_sessions =
+            Some(Arc::new(crate::rtpengine::MediaSessionStore::new()));
+        dispatcher.state.rtpengine_profiles =
+            Some(Arc::new(crate::rtpengine::ProfileRegistry::new()));
+        let (notice, released) = flume::unbounded();
+        backend
+            .bind_app_call(
+                "control-media@example.com",
+                crate::rtpengine::siphon_rtp::AppAssociation {
+                    data_call_id: "data-1".into(),
+                    data_from_tag: "data-tag".into(),
+                    app_tag: "caller".into(),
+                },
+                Some(notice),
+            )
+            .unwrap();
+        let call_id = park(&dispatcher.state);
+        assert!(dial(&dispatcher.state, "rtp_to_srtp").unwrap());
+
+        let offer = engine.commands("offer").last().cloned().unwrap();
+        assert_ne!(
+            offer.call_id, "control-media@example.com",
+            "the dial anchors on an engine call of its own"
+        );
+        let association = offer
+            .association
+            .expect("the app's offer names its data call");
+        assert_eq!(association.call_id, "data-1");
+        assert_eq!(
+            association.side,
+            siphon_rtp_proto::AssociationSide::Near,
+            "the app offered"
+        );
+
+        let outbound = dispatcher.udp.try_recv().unwrap();
+        let sent_invite = parse_sip_message_bytes(&outbound.data).unwrap();
+        let branch = sent_invite
+            .headers
+            .get("Via")
+            .unwrap()
+            .split("branch=")
+            .nth(1)
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        let mut answer = response(&sent_invite, 200);
+        assert!(handle_b2bua_response(
+            &call_id,
+            &branch,
+            &mut answer,
+            200,
+            "198.51.100.7:5060".parse().unwrap(),
+            &dispatcher.state
+        ));
+        let answered = engine.commands("answer").last().cloned().unwrap();
+        assert_eq!(answered.call_id, offer.call_id);
+        assert_eq!(
+            answered.association.map(|association| association.side),
+            Some(siphon_rtp_proto::AssociationSide::Near),
+            "the far answer on the minted call rides the data call too"
+        );
+        assert!(released.try_recv().is_err(), "the call is up");
+
+        release_failed_call_media("control-media@example.com", &dispatcher.state);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while released.is_empty() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            released.try_recv().ok().as_deref(),
+            Some("control-media@example.com"),
+            "deleting the minted engine call ends the binding"
+        );
+        assert!(!backend.unbind_app_call("control-media@example.com"));
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn failed_dials_release_the_media_store_before_fallback_and_drain_to_baseline() {
         let engine = TestEngine::start(false).await;

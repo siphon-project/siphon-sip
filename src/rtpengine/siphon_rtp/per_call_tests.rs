@@ -289,3 +289,253 @@ async fn deleting_a_bound_phone_call_tells_the_session_that_bound_it() {
         .expect("deleted");
     assert_eq!(released.try_recv(), Ok("phone-1".to_owned()));
 }
+
+/// Flags stamped with the SIP dialog an offer or answer speaks for, as every
+/// B2BUA media path stamps them.
+fn stamped(sip_call_id: &str) -> NgFlags {
+    let mut flags = NgFlags::default();
+    flags.stamp_sip_call_id(sip_call_id);
+    flags
+}
+
+/// A set on one engine, and the receiver its events go to (kept alive).
+fn one_engine_set(
+    engine: &NativeTestEngine,
+) -> (
+    std::sync::Arc<SiphonRtpClientSet>,
+    tokio::sync::mpsc::Receiver<crate::rtpengine::events::RtpEngineEvent>,
+) {
+    let (event_tx, event_rx) = tokio::sync::mpsc::channel(16);
+    let set = SiphonRtpClientSet::new(vec![(engine.address(), 2000, 1)], None, 5_000, event_tx)
+        .expect("a set");
+    (set, event_rx)
+}
+
+#[tokio::test]
+async fn an_engine_call_minted_for_the_apps_dialog_names_the_data_call() {
+    // A controller's `dial` with a profile anchors the app's call on an engine
+    // call-id of its own, stamped with the app's SIP Call-ID; the answer is
+    // stamped with the far leg's.
+    let engine = NativeTestEngine::start().await;
+    let (set, _events) = one_engine_set(&engine);
+    set.bind_app_call("app-1", data_call(), None);
+
+    set.offer_in(None, "minted-1", "app-tag", b"v=0\r\n", &stamped("app-1"))
+        .await
+        .expect("the app's offer");
+    let near = associated(&engine, "offer").expect("the app's offer names the data call");
+    assert_eq!(near.call_id, "data-1");
+    assert_eq!(near.side, siphon_rtp_proto::AssociationSide::Near);
+
+    set.answer_in(
+        None,
+        "minted-1",
+        "app-tag",
+        "far-tag",
+        b"v=0\r\n",
+        &stamped("far-leg-1"),
+    )
+    .await
+    .expect("the far answer");
+    assert_eq!(
+        associated(&engine, "answer").map(|association| association.side),
+        Some(siphon_rtp_proto::AssociationSide::Near),
+        "the answer on the minted call carries it too"
+    );
+}
+
+#[tokio::test]
+async fn an_engine_call_stamped_with_another_dialog_carries_no_association() {
+    let engine = NativeTestEngine::start().await;
+    let (set, _events) = one_engine_set(&engine);
+    set.bind_app_call("app-1", data_call(), None);
+
+    // The far leg's own allocation, and a pair whose offer speaks for another
+    // party: neither is the app's.
+    set.offer_in(None, "far-1", "far-tag", b"v=0\r\n", &stamped("far-leg-1"))
+        .await
+        .expect("offered");
+    assert_eq!(associated(&engine, "offer"), None);
+    set.answer_in(
+        None,
+        "far-1",
+        "far-tag",
+        "other-tag",
+        b"v=0\r\n",
+        &stamped("other-leg"),
+    )
+    .await
+    .expect("answered");
+    assert_eq!(associated(&engine, "answer"), None);
+    set.delete_in(None, "far-1", "far-tag")
+        .await
+        .expect("deleted");
+    assert_eq!(set.app_calls(), 1, "an unrelated call leaves the binding");
+}
+
+#[tokio::test]
+async fn the_app_answering_on_a_minted_call_is_the_far_side() {
+    // The app is the bridge's peer: the pair is offered by the anchor and
+    // answered for the app's dialog.
+    let engine = NativeTestEngine::start().await;
+    let (set, _events) = one_engine_set(&engine);
+    set.bind_app_call("app-1", data_call(), None);
+    set.offer_in(
+        None,
+        "pair-1",
+        "anchor-tag",
+        b"v=0\r\n",
+        &stamped("anchor-1"),
+    )
+    .await
+    .expect("offered");
+    set.answer_in(
+        None,
+        "pair-1",
+        "anchor-tag",
+        "app-tag",
+        b"v=0\r\n",
+        &stamped("app-1"),
+    )
+    .await
+    .expect("the app's answer");
+    assert_eq!(
+        associated(&engine, "answer").map(|association| association.side),
+        Some(siphon_rtp_proto::AssociationSide::Far)
+    );
+}
+
+#[tokio::test]
+async fn moving_the_app_onto_a_pair_call_keeps_its_binding_until_the_pair_goes() {
+    // A controller answered the app (its own engine call under the app's
+    // Call-ID), then bridged it: the pair is offered first and the app's own
+    // call deleted after. The binding must outlive the first delete.
+    let engine = NativeTestEngine::start().await;
+    let (set, _events) = one_engine_set(&engine);
+    let (notice, released) = flume::unbounded();
+    set.bind_app_call("app-1", data_call(), Some(notice));
+    set.offer_in(None, "app-1", "app-tag", b"v=0\r\n", &stamped("app-1"))
+        .await
+        .expect("answer mode");
+    set.offer_in(None, "pair-1", "app-tag", b"v=0\r\n", &stamped("app-1"))
+        .await
+        .expect("the pair");
+    set.delete_in(None, "app-1", "app-tag")
+        .await
+        .expect("the app's own call retired");
+    assert!(
+        released.try_recv().is_err(),
+        "the pair still rides the data call"
+    );
+    assert_eq!(set.app_calls(), 1);
+
+    set.answer_in(
+        None,
+        "pair-1",
+        "app-tag",
+        "peer-tag",
+        b"v=0\r\n",
+        &stamped("peer-1"),
+    )
+    .await
+    .expect("the peer's answer");
+    assert!(associated(&engine, "answer").is_some());
+
+    set.delete_in(None, "pair-1", "app-tag")
+        .await
+        .expect("hung up");
+    assert_eq!(released.try_recv(), Ok("app-1".to_owned()));
+    assert_eq!(set.app_calls(), 0);
+    assert_eq!(set.app_engine_calls(), 0);
+}
+
+#[tokio::test]
+async fn app_calls_on_minted_engine_calls_drain_to_zero() {
+    let engine = NativeTestEngine::start().await;
+    let (set, _events) = one_engine_set(&engine);
+    for call in 0..40 {
+        let app = format!("app-{call}");
+        set.bind_app_call(&app, data_call(), None);
+        set.offer_in(
+            None,
+            &format!("minted-{call}"),
+            "app-tag",
+            b"v=0\r\n",
+            &stamped(&app),
+        )
+        .await
+        .expect("offered");
+    }
+    assert_eq!(set.app_calls(), 40);
+    assert_eq!(set.app_engine_calls(), 40);
+    for call in 0..20 {
+        set.delete_in(None, &format!("minted-{call}"), "app-tag")
+            .await
+            .expect("deleted by tag");
+    }
+    for call in 20..30 {
+        set.delete_call_in(None, &format!("minted-{call}"))
+            .await
+            .expect("deleted by id");
+    }
+    // The session gives up on the rest (its release grace ran out).
+    for call in 30..40 {
+        assert!(set.unbind_app_call(&format!("app-{call}")));
+    }
+    assert_eq!(set.app_calls(), 0);
+    assert_eq!(set.app_engine_calls(), 0);
+    // A later call on a reused engine id is an ordinary call again.
+    set.offer_in(
+        None,
+        "minted-35",
+        "app-tag",
+        b"v=0\r\n",
+        &NgFlags::default(),
+    )
+    .await
+    .expect("offered");
+    assert_eq!(associated(&engine, "offer"), None);
+}
+
+#[tokio::test]
+async fn a_minted_app_call_follows_the_data_call_to_its_instance() {
+    let first = NativeTestEngine::start().await;
+    let second = NativeTestEngine::start().await;
+    let (event_tx, _event_rx) = tokio::sync::mpsc::channel(16);
+    let set = SiphonRtpClientSet::new(
+        vec![(first.address(), 2000, 1), (second.address(), 2000, 1)],
+        None,
+        5_000,
+        event_tx,
+    )
+    .expect("a set");
+    let offer = concat!(
+        "v=0\r\n",
+        "o=- 1 1 IN IP4 192.0.2.1\r\n",
+        "s=-\r\n",
+        "t=0 0\r\n",
+        "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n",
+    );
+    for call in 0..4 {
+        let data_call_id = format!("data-{call}");
+        set.answer_local(&data_call_id, "data-tag", offer, &NgFlags::default())
+            .await
+            .expect("the app's data-only call");
+        let app = format!("app-{call}");
+        set.bind_app_call(
+            &app,
+            AppAssociation {
+                data_call_id: data_call_id.clone(),
+                ..data_call()
+            },
+            None,
+        );
+        let minted = format!("minted-{call}");
+        set.offer_in(None, &minted, "app-tag", b"v=0\r\n", &stamped(&app))
+            .await
+            .expect("offered");
+        let data_on_first = first.holds(&data_call_id);
+        assert_eq!(first.holds(&minted), data_on_first, "call {call}");
+        assert_eq!(second.holds(&minted), !data_on_first, "call {call}");
+    }
+}

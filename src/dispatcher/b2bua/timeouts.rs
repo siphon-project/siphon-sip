@@ -208,6 +208,7 @@ pub fn fail_b2bua_call_on_timeout(call_id: &str, state: &DispatcherState) {
                 "Request Timeout",
                 crate::b2bua::actor::DialBranchCause::Timeout,
             ),
+            &[],
         );
         return;
     }

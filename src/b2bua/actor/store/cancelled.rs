@@ -223,13 +223,25 @@ impl CallActorStore {
     /// answered before it is given up on, and this returns `None`, or given
     /// up on first, and its 2xx is released.
     pub fn give_up_on_pending(&self, call_id: &str) -> Option<Vec<Leg>> {
+        self.give_up_on_pending_because(call_id, &[])
+    }
+
+    /// [`Self::give_up_on_pending`], each pending leg's CANCEL to carry
+    /// `cancel_reasons` (RFC 3326), such as
+    /// [`answered_elsewhere`](crate::transaction::cancel::answered_elsewhere)
+    /// for the losers of a group another leg answered.
+    pub fn give_up_on_pending_because(
+        &self,
+        call_id: &str,
+        cancel_reasons: &'static [String],
+    ) -> Option<Vec<Leg>> {
         let mut call = self.calls.get_mut(call_id)?;
         if call.failure_concluding || call.state == CallState::Answered {
             return None;
         }
         call.failure_concluding = true;
         let pending = pending_legs(&call);
-        self.keep_answerable(&pending);
+        self.keep_answerable_because(&pending, cancel_reasons);
         Some(pending)
     }
 

@@ -126,7 +126,13 @@ pub struct IncomingCall {
     callee: AppCallee,
     parties: Parties,
     call_token: String,
-    answer_timeout: Duration,
+    /// How long a woken app has to come; `None` when there is no wake
+    /// webhook, so only a session already up can be rung.
+    answer_timeout: Option<Duration>,
+    /// Whether the wake was posted, so there is one to cancel.
+    woken: bool,
+    /// Whether the caller was sent `180 Ringing`: once, at the first ring.
+    ringback: bool,
     phase: Phase,
     /// Devices rung and not yet gone.
     ringing: Vec<Device>,
@@ -137,24 +143,54 @@ const APP_NOT_REACHED: &str = "App Not Reached";
 const CHANNEL_LOST: &str = "Channel Lost";
 
 impl IncomingCall {
-    /// A call taken by `callee` for `parties`: trying, then the wake.
+    /// A call taken by `callee` for `parties`: trying, then the app's `live`
+    /// sessions with the caller rung on their channels, or, with none, the
+    /// wake. `answer_timeout` is the wake's, `None` when there is no webhook
+    /// (the caller only calls this with a live session then).
     pub fn new(
         callee: AppCallee,
         parties: Parties,
         call_token: String,
-        answer_timeout: Duration,
+        answer_timeout: Option<Duration>,
+        live: Vec<Device>,
     ) -> (Self, Vec<Effect>) {
         let mut effects: Vec<Effect> = sends(callee.trying());
-        effects.push(Effect::Wake);
-        let call = IncomingCall {
+        let mut call = IncomingCall {
             callee,
             parties,
             call_token,
             answer_timeout,
+            woken: false,
+            ringback: false,
             phase: Phase::Waking,
             ringing: Vec::new(),
         };
+        if live.is_empty() {
+            effects.extend(call.wake_or_fail());
+        } else {
+            // The app counts as present while its channel is up: it is rung
+            // there, with no push.
+            for device in live {
+                effects.extend(call.on_device(device));
+            }
+        }
         (call, effects)
+    }
+
+    /// Post the wake, or fail the call when there is no webhook to post it to.
+    fn wake_or_fail(&mut self) -> Vec<Effect> {
+        if self.answer_timeout.is_none() {
+            // Only reached once the sessions that were up have gone.
+            return self.not_reached(CHANNEL_LOST);
+        }
+        self.woken = true;
+        self.phase = Phase::Waking;
+        vec![Effect::Wake]
+    }
+
+    /// Tell the webhook the call went `reason`, when a wake was posted.
+    fn cancel_wake(&self, reason: CancelReason) -> Option<Effect> {
+        self.woken.then_some(Effect::CancelWake(reason))
     }
 
     /// The call's SIP Call-ID.
@@ -201,7 +237,7 @@ impl IncomingCall {
                         device,
                         notice: Notice::Cancel(CancelReason::Declined),
                     }));
-                    effects.push(Effect::CancelWake(CancelReason::Declined));
+                    effects.extend(self.cancel_wake(CancelReason::Declined));
                     effects.push(self.over());
                     effects
                 }
@@ -209,7 +245,10 @@ impl IncomingCall {
             },
             Input::AnswerFailed => match self.phase {
                 Phase::Waking | Phase::Waiting => {
-                    let mut effects = vec![Effect::CancelWake(CancelReason::CallerCancelled)];
+                    let mut effects: Vec<Effect> = self
+                        .cancel_wake(CancelReason::CallerCancelled)
+                        .into_iter()
+                        .collect();
                     effects.extend(self.not_reached(CHANNEL_LOST));
                     effects
                 }
@@ -217,8 +256,11 @@ impl IncomingCall {
             },
             Input::AnswerTimedOut => match self.phase {
                 Phase::Waking | Phase::Waiting => {
-                    let mut effects = self.not_reached(APP_NOT_REACHED);
-                    effects.insert(0, Effect::CancelWake(CancelReason::CallerCancelled));
+                    let mut effects: Vec<Effect> = self
+                        .cancel_wake(CancelReason::CallerCancelled)
+                        .into_iter()
+                        .collect();
+                    effects.extend(self.not_reached(APP_NOT_REACHED));
                     effects
                 }
                 _ => Vec::new(),
@@ -255,7 +297,10 @@ impl IncomingCall {
             Woken::Pushed { devices } => {
                 debug!(call_id = %self.call_id(), ?devices, "app call: the webhook pushed the wake");
                 self.phase = Phase::Waiting;
-                vec![Effect::AnswerAfter(self.answer_timeout)]
+                self.answer_timeout
+                    .map(Effect::AnswerAfter)
+                    .into_iter()
+                    .collect()
             }
             Woken::NoDevice => self.not_reached(APP_NOT_REACHED),
             Woken::Failed(why) => {
@@ -268,7 +313,8 @@ impl IncomingCall {
     fn on_device(&mut self, device: Device) -> Vec<Effect> {
         match self.phase {
             Phase::Waking | Phase::Waiting | Phase::Ringing => {
-                let first = self.ringing.is_empty();
+                let first = !self.ringback;
+                self.ringback = true;
                 self.ringing.push(device);
                 self.phase = Phase::Ringing;
                 let mut effects = vec![Effect::Tell {
@@ -307,7 +353,7 @@ impl IncomingCall {
         let mut effects = sends(self.callee.answer(sdp));
         effects.extend(self.release_others(device, CancelReason::AnsweredElsewhere));
         // Devices the push reached that have not come yet stop ringing.
-        effects.push(Effect::CancelWake(CancelReason::AnsweredElsewhere));
+        effects.extend(self.cancel_wake(CancelReason::AnsweredElsewhere));
         effects
     }
 
@@ -317,7 +363,7 @@ impl IncomingCall {
         }
         let mut effects = sends(self.callee.refuse(603, "Decline", None));
         effects.extend(self.release_others(device, CancelReason::Declined));
-        effects.push(Effect::CancelWake(CancelReason::Declined));
+        effects.extend(self.cancel_wake(CancelReason::Declined));
         effects.push(self.over());
         effects
     }
@@ -328,6 +374,11 @@ impl IncomingCall {
                 self.ringing.retain(|rung| *rung != device);
                 if !self.ringing.is_empty() {
                     return Vec::new();
+                }
+                if !self.woken {
+                    // Every session that was up is busy or went: the app may
+                    // still take the call on a device the wake reaches.
+                    return self.wake_or_fail();
                 }
                 let mut effects = vec![Effect::CancelWake(CancelReason::CallerCancelled)];
                 effects.extend(self.not_reached(CHANNEL_LOST));
@@ -359,7 +410,7 @@ impl IncomingCall {
                         device,
                         notice: Notice::Cancel(reason),
                     }));
-                    effects.push(Effect::CancelWake(reason));
+                    effects.extend(self.cancel_wake(reason));
                     effects.push(self.over());
                 }
                 CalleeAction::RemoteHangUp => {

@@ -56,7 +56,9 @@ pub struct AppClientConfig {
     pub max_future_ms: u64,
     /// How long an app's data channel is kept with no call on it before
     /// siphon closes it. While it is up the app counts as present: a call to
-    /// it rings over the channel instead of waking the app. Default: 300000
+    /// it from the party the channel is with rings over the channel instead
+    /// of waking the app (a call from anyone else still wakes it, since the
+    /// channel names its party). Default: 300000
     /// (5 min); 10000 to 3600000.
     #[serde(default = "default_idle_timeout_ms")]
     pub idle_timeout_ms: u64,

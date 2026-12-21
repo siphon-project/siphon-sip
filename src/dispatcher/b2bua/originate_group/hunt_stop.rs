@@ -109,7 +109,7 @@ pub fn originate_group_leg_failed(
     // A 6xx stopped the legs still ringing: CANCELled (RFC 3261 §16.7 step 5)
     // and reported before the group's failure is.
     for leg in &ended.stopped {
-        abandon_leg(state, leg, "declined elsewhere");
+        abandon_leg(state, leg, "declined elsewhere", &[]);
         state.originate_groups.forget_leg(&leg.internal_call_id);
         ended.sink.branch_ended(&ended.group_id, &leg.branch);
     }

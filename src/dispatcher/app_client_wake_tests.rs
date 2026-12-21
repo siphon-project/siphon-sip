@@ -559,6 +559,7 @@ fn scenario() {
         let (data_call, data_tag, token) =
             call_answered(&app, &operator, &mut controller, "w-1", 1).await;
         let data = (data_call, data_tag);
+        let first_token = token.clone();
         let reply = controller
             .send("hangup", json!({"channel": "w-1"}), json!({}))
             .await;
@@ -570,10 +571,58 @@ fn scenario() {
         );
         controller.event("StasisEnd", None).await;
 
-        // Answered again, by a second woken session, and hung up by the app.
-        let (data_call, data_tag, token) =
-            call_answered(&app, &operator, &mut controller, "w-2", 2).await;
-        let data = (data_call, data_tag);
+        // Called again while its channel is still up: the app is present, so
+        // it is rung there with no push, answers, and hangs up itself.
+        let seen = app.told(&data, 3).await.len();
+        let reply = controller
+            .send(
+                "originate",
+                Value::Null,
+                json!({
+                    "channel": "w-2",
+                    "to": format!("sip:{}@{DOMAIN}", crate::app_client::ua::escape_user(IDENTITY)),
+                    "sdp": endpoint_sdp("192.0.2.10"),
+                }),
+            )
+            .await;
+        assert_eq!(reply["status"], "ok", "{reply}");
+        let mut told = seen;
+        let ring = loop {
+            told += 1;
+            let sent = app.told(&data, told).await;
+            if let Some(ring) = sent[seen..].iter().find(|message| {
+                message["msgType"] == "signaling"
+                    && message["payload"]["type"] == "offer"
+                    && message["callId"] != first_token.as_str()
+            }) {
+                break ring.clone();
+            }
+        };
+        let token = ring["callId"].as_str().expect("the call's id").to_owned();
+        assert_ne!(
+            token,
+            first_token.as_str(),
+            "a call of its own on the same channel"
+        );
+        controller
+            .event("ChannelStateChange", Some("ringing"))
+            .await;
+        app.says(
+            &data,
+            json!({"msgType": "signaling", "payload": {"type": "answer", "sdp": APP_ANSWER}, "callId": token}),
+        );
+        controller
+            .event("ChannelStateChange", Some("answered"))
+            .await;
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while !app.told(&data, 1).await.iter().any(|message| {
+            message["ackFor"] == "answer" && message["callId"] == token.as_str()
+        }) {
+            assert!(tokio::time::Instant::now() < deadline, "the answer is acked");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(operator.posted("wake").len(), 1, "no second push");
+        assert_eq!(operator.posted("cancel").len(), 1, "no wake to cancel");
         app.says(
             &data,
             json!({"msgType": "call", "action": "end", "reason": "hangup", "callId": token}),

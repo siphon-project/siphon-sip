@@ -30,11 +30,31 @@ pub struct AppAssociation {
 /// app's alone again.
 pub type ReleaseNotice = flume::Sender<String>;
 
-/// Phone calls bound to a data-only call, by the phone call's engine
-/// `call_id`.
+/// One phone call's binding: the data call it borrows from, who hears when it
+/// goes, and the engine calls that carry it.
+#[derive(Debug)]
+struct Binding {
+    association: AppAssociation,
+    on_release: Option<ReleaseNotice>,
+    /// Engine call-ids the app's side was offered or answered on. The phone
+    /// call is over for the data call when the last of them is deleted.
+    holders: Vec<String>,
+}
+
+/// Phone calls bound to a data-only call, by the phone call's SIP Call-ID.
+///
+/// The app-client adapter binds under the SIP Call-ID, which is also the
+/// engine call-id of a call anchored in answer mode. A controller that anchors
+/// the call itself (a `dial` with a media profile, a bridge, an early leg
+/// offer) mints an engine call-id of its own and stamps the command with the
+/// SIP dialog it speaks for; such an engine call is followed to the binding
+/// through that stamp and remembered as an alias, so its later commands and its
+/// delete find the binding by engine call-id alone.
 #[derive(Debug, Default)]
 pub(crate) struct AppAssociations {
-    by_call: DashMap<String, (AppAssociation, Option<ReleaseNotice>)>,
+    by_call: DashMap<String, Binding>,
+    /// Minted engine call-id → the SIP Call-ID it is bound under.
+    aliases: DashMap<String, String>,
 }
 
 impl AppAssociations {
@@ -46,35 +66,108 @@ impl AppAssociations {
         association: AppAssociation,
         on_release: Option<ReleaseNotice>,
     ) {
-        self.by_call
-            .insert(call_id.to_owned(), (association, on_release));
+        let replaced = self.by_call.insert(
+            call_id.to_owned(),
+            Binding {
+                association,
+                on_release,
+                holders: Vec::new(),
+            },
+        );
+        if let Some(replaced) = replaced {
+            self.forget_aliases(call_id, &replaced.holders);
+        }
     }
 
-    /// Forget the binding of `call_id`, telling whoever asked to hear; whether
-    /// there was one.
+    /// Forget the binding of `call_id` and every engine call aliased to it,
+    /// telling whoever asked to hear; whether there was one.
     pub(crate) fn unbind(&self, call_id: &str) -> bool {
-        let Some((_, (_, on_release))) = self.by_call.remove(call_id) else {
+        let Some((_, binding)) = self.by_call.remove(call_id) else {
             return false;
         };
-        if let Some(on_release) = on_release {
+        self.forget_aliases(call_id, &binding.holders);
+        if let Some(on_release) = binding.on_release {
             // A listener that has gone has nothing left to wait for.
             let _ = on_release.send(call_id.to_owned());
         }
         true
     }
 
-    /// The data-only call `call_id` is bound to, if any.
-    pub(crate) fn data_call(&self, call_id: &str) -> Option<String> {
-        self.by_call
-            .get(call_id)
-            .map(|binding| binding.0.data_call_id.clone())
+    fn forget_aliases(&self, call_id: &str, holders: &[String]) {
+        for holder in holders.iter().filter(|holder| holder.as_str() != call_id) {
+            self.aliases
+                .remove_if(holder, |_, bound| bound.as_str() == call_id);
+        }
     }
 
-    /// The `association` an `offer` or `answer` on `call_id` made with
-    /// `from_tag` carries: none for a call no app is on.
-    pub(crate) fn for_command(&self, call_id: &str, from_tag: &str) -> Option<Association> {
-        let entry = self.by_call.get(call_id)?;
-        let binding = &entry.0;
+    /// The SIP Call-ID of the binding an `offer` or `answer` on the engine
+    /// call `call_id`, stamped with `sip_call_id`, speaks for: the engine
+    /// call's own binding, the one it was aliased to, else the binding of the
+    /// dialog the command is stamped with. A command stamped with another
+    /// dialog is that dialog's party speaking, never the app.
+    pub(crate) fn resolve(&self, call_id: &str, sip_call_id: Option<&str>) -> Option<String> {
+        if self.by_call.contains_key(call_id) {
+            return Some(call_id.to_owned());
+        }
+        if let Some(bound) = self.aliases.get(call_id) {
+            return Some(bound.clone());
+        }
+        let stamped = sip_call_id?;
+        self.by_call
+            .contains_key(stamped)
+            .then(|| stamped.to_owned())
+    }
+
+    /// Record that the engine call `call_id` now carries the binding `bound`
+    /// (a command on it was accepted).
+    pub(crate) fn hold(&self, bound: &str, call_id: &str) {
+        {
+            let Some(mut binding) = self.by_call.get_mut(bound) else {
+                return;
+            };
+            if binding.holders.iter().any(|holder| holder == call_id) {
+                return;
+            }
+            binding.holders.push(call_id.to_owned());
+        }
+        if bound != call_id {
+            self.aliases.insert(call_id.to_owned(), bound.to_owned());
+        }
+    }
+
+    /// The engine call `call_id` was deleted. The binding it carried goes with
+    /// the last engine call that carried it, or with the phone call's own
+    /// engine call-id when none ever did; whether a binding went.
+    pub(crate) fn release_engine_call(&self, call_id: &str) -> bool {
+        let bound = match self.aliases.remove(call_id) {
+            Some((_, bound)) => bound,
+            None => call_id.to_owned(),
+        };
+        let last = {
+            let Some(mut binding) = self.by_call.get_mut(&bound) else {
+                return false;
+            };
+            let carried = binding.holders.iter().any(|holder| holder == call_id);
+            binding.holders.retain(|holder| holder != call_id);
+            // An alias that was never accepted carries nothing; the phone
+            // call's own id ends a binding no engine call ever carried.
+            binding.holders.is_empty() && (carried || bound == call_id)
+        };
+        last && self.unbind(&bound)
+    }
+
+    /// The data-only call the binding `bound` names, if any.
+    pub(crate) fn data_call(&self, bound: &str) -> Option<String> {
+        self.by_call
+            .get(bound)
+            .map(|binding| binding.association.data_call_id.clone())
+    }
+
+    /// The `association` a command made with `from_tag` on an engine call
+    /// carrying the binding `bound` names: none for a call no app is on.
+    pub(crate) fn for_command(&self, bound: &str, from_tag: &str) -> Option<Association> {
+        let entry = self.by_call.get(bound)?;
+        let binding = &entry.association;
         Some(Association {
             call_id: binding.data_call_id.clone(),
             from_tag: binding.data_from_tag.clone(),
@@ -89,6 +182,11 @@ impl AppAssociations {
     /// How many phone calls are bound.
     pub(crate) fn len(&self) -> usize {
         self.by_call.len()
+    }
+
+    /// How many minted engine calls are aliased to a binding.
+    pub(crate) fn aliases(&self) -> usize {
+        self.aliases.len()
     }
 }
 
