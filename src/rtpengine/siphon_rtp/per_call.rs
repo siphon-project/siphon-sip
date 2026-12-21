@@ -343,10 +343,11 @@ impl SiphonRtpClientSet {
         call_id: &str,
         from_tag: &str,
         flags: &NgFlags,
+        peer_dialog: Option<&str>,
     ) -> Option<(Association, String)> {
-        let bound = self
-            .associations
-            .resolve(call_id, flags.sip_call_id.as_deref())?;
+        let bound =
+            self.associations
+                .resolve(call_id, flags.sip_call_id.as_deref(), peer_dialog)?;
         let association = self.associations.for_command(&bound, from_tag)?;
         if let Some(data_call) = self.associations.data_call(&bound) {
             let data_key = scoped_key(&data_call, scope);
@@ -368,11 +369,56 @@ impl SiphonRtpClientSet {
         sdp: &[u8],
         flags: &NgFlags,
     ) -> Result<Vec<u8>, RtpEngineError> {
+        self.offer_for_pair_in(scope, call_id, from_tag, sdp, flags, None)
+            .await
+    }
+
+    /// [`Self::offer`] for one party of a pair offering to the other, whose
+    /// dialog is `peer_dialog`: see [`Self::offer_for_pair_in`].
+    pub(crate) async fn offer_for_pair(
+        &self,
+        call_id: &str,
+        from_tag: &str,
+        sdp: &[u8],
+        flags: &NgFlags,
+        peer_dialog: Option<&str>,
+    ) -> Result<Vec<u8>, RtpEngineError> {
+        self.offer_for_pair_in(None, call_id, from_tag, sdp, flags, peer_dialog)
+            .await
+    }
+
+    /// [`Self::reoffer`] for one party of a pair re-offering to the other,
+    /// whose dialog is `peer_dialog`: see [`Self::reoffer_for_pair_in`].
+    pub(crate) async fn reoffer_for_pair(
+        &self,
+        call_id: &str,
+        from_tag: &str,
+        sdp: &[u8],
+        flags: &NgFlags,
+        peer_dialog: Option<&str>,
+    ) -> Result<Vec<u8>, RtpEngineError> {
+        self.reoffer_for_pair_in(None, call_id, from_tag, sdp, flags, peer_dialog)
+            .await
+    }
+
+    /// [`Self::offer_in`] for one party of a pair offering to the other, whose
+    /// dialog is `peer_dialog`: an app's call on either side carries its data
+    /// call's association onto the pair's engine call. Never serialised; only
+    /// the association lookup reads it.
+    pub(crate) async fn offer_for_pair_in(
+        &self,
+        scope: Option<&CallScope>,
+        call_id: &str,
+        from_tag: &str,
+        sdp: &[u8],
+        flags: &NgFlags,
+        peer_dialog: Option<&str>,
+    ) -> Result<Vec<u8>, RtpEngineError> {
         let framed = framed(scope);
         let scope = framed.as_ref();
         let key = scoped_key(call_id, scope);
         let (association, bound) = self
-            .follow_association(scope, &key, call_id, from_tag, flags)
+            .follow_association(scope, &key, call_id, from_tag, flags, peer_dialog)
             .unzip();
         // An `offer` on an id the engine already holds replaces that call.
         let ending = self.calls.ending(scope, call_id, from_tag);
@@ -415,6 +461,23 @@ impl SiphonRtpClientSet {
         sdp: &[u8],
         flags: &NgFlags,
     ) -> Result<Vec<u8>, RtpEngineError> {
+        self.reoffer_for_pair_in(scope, call_id, from_tag, sdp, flags, None)
+            .await
+    }
+
+    /// [`Self::reoffer_in`] for one party of a pair re-offering to the other,
+    /// whose dialog is `peer_dialog`: see [`Self::offer_for_pair_in`]. A
+    /// `reoffer` carries no association; the replacement `offer` it falls back
+    /// to does.
+    pub(crate) async fn reoffer_for_pair_in(
+        &self,
+        scope: Option<&CallScope>,
+        call_id: &str,
+        from_tag: &str,
+        sdp: &[u8],
+        flags: &NgFlags,
+        peer_dialog: Option<&str>,
+    ) -> Result<Vec<u8>, RtpEngineError> {
         let framed = framed(scope);
         let scope = framed.as_ref();
         let key = scoped_key(call_id, scope);
@@ -432,7 +495,8 @@ impl SiphonRtpClientSet {
                      ports are re-allocated and any WebSocket bridge, tee or SIPREC subscription \
                      on it is torn down"
                 );
-                self.offer_in(scope, call_id, from_tag, sdp, flags).await
+                self.offer_for_pair_in(scope, call_id, from_tag, sdp, flags, peer_dialog)
+                    .await
             }
             Err(error) => Err(error),
         }
@@ -470,7 +534,7 @@ impl SiphonRtpClientSet {
         let scope = framed.as_ref();
         let key = scoped_key(call_id, scope);
         let (association, bound) = self
-            .follow_association(scope, &key, call_id, from_tag, flags)
+            .follow_association(scope, &key, call_id, from_tag, flags, None)
             .unzip();
         let answered = self
             .select_key(&key)

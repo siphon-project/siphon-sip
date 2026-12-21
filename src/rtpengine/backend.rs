@@ -281,9 +281,30 @@ impl MediaBackend {
         sdp: &[u8],
         flags: &NgFlags,
     ) -> Result<Vec<u8>, RtpEngineError> {
+        self.offer_for_pair(call_id, from_tag, sdp, flags, None)
+            .await
+    }
+
+    /// [`Self::offer`] for one party of a pair offering to the other, whose
+    /// SIP dialog is `peer_dialog` (a bridge's pair, offered by the anchor to
+    /// the peer). Only the native engine reads it, to carry an app call's
+    /// data-call association onto the pair whichever party the app is; it is
+    /// never serialised, and the other backends ignore it.
+    pub(crate) async fn offer_for_pair(
+        &self,
+        call_id: &str,
+        from_tag: &str,
+        sdp: &[u8],
+        flags: &NgFlags,
+        peer_dialog: Option<&str>,
+    ) -> Result<Vec<u8>, RtpEngineError> {
         match self {
             Self::RtpEngine(set) => set.offer(call_id, from_tag, sdp, flags).await,
-            Self::SiphonRtp(client) => client.offer(call_id, from_tag, sdp, flags).await,
+            Self::SiphonRtp(client) => {
+                client
+                    .offer_for_pair(call_id, from_tag, sdp, flags, peer_dialog)
+                    .await
+            }
             Self::RtpProxy(client) => client.offer(call_id, from_tag, sdp, flags).await,
         }
     }
@@ -1062,9 +1083,27 @@ impl MediaBackend {
         sdp: &[u8],
         flags: &NgFlags,
     ) -> Result<Vec<u8>, RtpEngineError> {
+        self.reoffer_for_pair(call_id, from_tag, sdp, flags, None)
+            .await
+    }
+
+    /// [`Self::reoffer`] for one party of a pair re-offering to the other,
+    /// whose SIP dialog is `peer_dialog`: see [`Self::offer_for_pair`].
+    pub(crate) async fn reoffer_for_pair(
+        &self,
+        call_id: &str,
+        from_tag: &str,
+        sdp: &[u8],
+        flags: &NgFlags,
+        peer_dialog: Option<&str>,
+    ) -> Result<Vec<u8>, RtpEngineError> {
         match self {
             Self::RtpEngine(set) => set.offer(call_id, from_tag, sdp, flags).await,
-            Self::SiphonRtp(client) => client.reoffer(call_id, from_tag, sdp, flags).await,
+            Self::SiphonRtp(client) => {
+                client
+                    .reoffer_for_pair(call_id, from_tag, sdp, flags, peer_dialog)
+                    .await
+            }
             Self::RtpProxy(client) => client.offer(call_id, from_tag, sdp, flags).await,
         }
     }
