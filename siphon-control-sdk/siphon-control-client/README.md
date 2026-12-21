@@ -138,9 +138,16 @@ Every verb the server's `sip` adapter describes has a typed method:
   total play count, or `PlayRepeat::Forever` (`"inf"` on the wire) to play
   until stopped, and `PlayOptions::gain_decibels` plays louder or quieter.
 - **Streaming and recording:** `stream_start` / `stream_start_with` /
-  `stream_stop` / `stream_stop_with`, `record_start` / `record_stop`,
+  `stream_stop` / `stream_stop_with`, and `StreamOptions::stream_id` /
+  `stream_stop_tee` for several tees on one call (up to 4, each named;
+  needs an engine that lists `ws_tee_streams`), `record_start` / `record_stop`,
   `record_add_source` / `record_remove_source` (another channel summed into a
   running recording; `RecordingSourceRemoved` when it comes off).
+  `StreamOptions::bridge().metadata(StreamMetadata::try_from(json!({...}))?)`
+  hands the bot a takeover connects a JSON object in its start frame;
+  `StreamMetadata` refuses anything but an object of at most
+  `MAX_STREAM_METADATA_BYTES` (4096) as compact JSON, and its `Debug` prints
+  only the size.
 - **Headers and variables:** `set_header`, `get_header`, `remove_header`,
   `set_var`, `get_var`. `command(verb, args)` is the generic escape hatch.
 

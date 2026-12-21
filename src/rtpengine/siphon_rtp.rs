@@ -50,6 +50,7 @@ const HANDSHAKE_REQUEST_ID: u64 = 0;
 #[cfg(test)]
 mod affinity_tests;
 mod app_association;
+mod capture;
 mod conference;
 mod connection;
 mod data_channel;
@@ -67,6 +68,7 @@ mod tee;
 #[cfg(test)]
 mod unknown_reason_tests;
 mod waiters;
+mod ws_bridge;
 mod x3_at_offer;
 pub use app_association::{AppAssociation, ReleaseNotice};
 use connection::connection_manager;
@@ -169,6 +171,10 @@ pub(crate) fn profile_flags_from_ng(flags: &NgFlags) -> ProfileFlags {
         video_relay: siphon_rtp_proto::VideoRelay::Passthrough,
         // siphon-sip does not mint TURN credentials bound to a call.
         turn_tag: None,
+        // The per-call pcap spool capture, stamped by the path that built the
+        // command (see `NgFlags::stamp_capture`); absent leaves the call
+        // uncaptured on the engine.
+        capture: flags.capture.clone(),
         // The formats the receiving party already agreed, per call.
         receiver_formats: flags.receiver_formats.clone(),
     }
@@ -392,6 +398,14 @@ impl SiphonRtpClient {
     /// Send `command` in a frame carrying exactly `frame_scope`: none for a
     /// verb that names a conference room and not a call.
     async fn request_framed(
+        &self,
+        frame_scope: Option<&CallScope>,
+        command: Command,
+    ) -> Result<CmdResult, RtpEngineError> {
+        self.request_capture_gated(frame_scope, command).await
+    }
+
+    pub(super) async fn request_framed_once(
         &self,
         frame_scope: Option<&CallScope>,
         command: Command,
@@ -993,48 +1007,6 @@ impl SiphonRtpClient {
         )
     }
 
-    /// Attach a WebSocket tee to a live call — stream a copy of its decoded
-    /// audio to `ws_uri` while the call keeps relaying.
-    ///
-    /// Additive, unlike the `ws_uri` profile flag: the relay/transcode path, any
-    /// SIPREC subscription and the recording all keep running.  The engine
-    /// promotes a plain in-kernel relay to the userspace pipeline for the tee's
-    /// lifetime and demotes it again on detach.
-    pub async fn attach_ws_tee(
-        &self,
-        call_id: &str,
-        from_tag: &str,
-        ws_uri: &str,
-        direction: WsTeeDirection,
-        channels: Option<u8>,
-        sample_rate: Option<u32>,
-    ) -> Result<(), RtpEngineError> {
-        expect_ok(
-            self.request(Command::AttachWsTee {
-                call_id: call_id.to_string(),
-                from_tag: from_tag.to_string(),
-                ws_uri: ws_uri.to_string(),
-                direction: proto_ws_tee_direction(direction),
-                channels,
-                sample_rate,
-                additional_sources: Vec::new(),
-            })
-            .await?,
-        )
-    }
-
-    /// Detach a call's WebSocket tee, closing its stream.  Idempotent — the
-    /// engine does not treat detaching a call with no tee as an error.
-    pub async fn detach_ws_tee(&self, call_id: &str, from_tag: &str) -> Result<(), RtpEngineError> {
-        expect_ok(
-            self.request(Command::DetachWsTee {
-                call_id: call_id.to_string(),
-                from_tag: from_tag.to_string(),
-            })
-            .await?,
-        )
-    }
-
     /// Attach a WebSocket **takeover** bridge to a live call, or re-point an
     /// existing one at a different server.
     ///
@@ -1053,15 +1025,8 @@ impl SiphonRtpClient {
         ws_uri: &str,
         profile: Option<&NgFlags>,
     ) -> Result<(), RtpEngineError> {
-        expect_ok(
-            self.request(Command::AttachWsBridge {
-                call_id: call_id.to_string(),
-                from_tag: from_tag.to_string(),
-                ws_uri: ws_uri.to_string(),
-                profile: profile.map(profile_flags_from_ng),
-            })
-            .await?,
-        )
+        self.attach_ws_bridge_carrying(call_id, from_tag, ws_uri, profile, None)
+            .await
     }
 
     /// Detach a call's WebSocket takeover bridge, returning its media path to
@@ -1593,26 +1558,6 @@ impl SiphonRtpClientSet {
             .await
     }
 
-    /// Attach a WebSocket tee on the instance owning this call.
-    pub async fn attach_ws_tee(
-        &self,
-        call_id: &str,
-        from_tag: &str,
-        ws_uri: &str,
-        direction: WsTeeDirection,
-        channels: Option<u8>,
-        sample_rate: Option<u32>,
-    ) -> Result<(), RtpEngineError> {
-        self.select(call_id)
-            .attach_ws_tee(call_id, from_tag, ws_uri, direction, channels, sample_rate)
-            .await
-    }
-
-    /// Detach the WebSocket tee on the instance owning this call.
-    pub async fn detach_ws_tee(&self, call_id: &str, from_tag: &str) -> Result<(), RtpEngineError> {
-        self.select(call_id).detach_ws_tee(call_id, from_tag).await
-    }
-
     /// Attach or re-point a WebSocket takeover bridge on the instance owning
     /// this call.
     pub async fn attach_ws_bridge(
@@ -1622,8 +1567,7 @@ impl SiphonRtpClientSet {
         ws_uri: &str,
         profile: Option<&NgFlags>,
     ) -> Result<(), RtpEngineError> {
-        self.select(call_id)
-            .attach_ws_bridge(call_id, from_tag, ws_uri, profile)
+        self.attach_ws_bridge_carrying(call_id, from_tag, ws_uri, profile, None)
             .await
     }
 
@@ -2252,6 +2196,7 @@ mod tests {
             packets_out: 10,
             bytes_out: 100,
             packets_dropped: 0,
+            packets_dropped_by_reason: Default::default(),
             ssrc: None,
             packets_lost: None,
             loss_percent: None,
@@ -2326,6 +2271,14 @@ mod tests {
             rtcp_mux: vec!["require".into()],
             text_events: true,
             sip_call_id: Some("a84b4c76e66710@pc33.example.test".into()),
+            capture: Some(siphon_rtp_proto::CaptureRequest {
+                name: "a84b4c76e66710".into(),
+                payload: siphon_rtp_proto::CapturePayloadPolicy {
+                    audio: siphon_rtp_proto::CapturePayload::Full,
+                    ..Default::default()
+                },
+                coverage: Default::default(),
+            }),
             receiver_formats: vec![siphon_rtp_proto::AgreedFormat {
                 payload_type: 101,
                 encoding: "telephone-event".into(),
@@ -2377,6 +2330,14 @@ mod tests {
             video: None,
             video_relay: siphon_rtp_proto::VideoRelay::Passthrough,
             turn_tag: None,
+            capture: Some(siphon_rtp_proto::CaptureRequest {
+                name: "a84b4c76e66710".into(),
+                payload: siphon_rtp_proto::CapturePayloadPolicy {
+                    audio: siphon_rtp_proto::CapturePayload::Full,
+                    ..Default::default()
+                },
+                coverage: Default::default(),
+            }),
             receiver_formats: vec![siphon_rtp_proto::AgreedFormat {
                 payload_type: 101,
                 encoding: "telephone-event".into(),
@@ -2874,6 +2835,7 @@ mod tests {
             direction: ProtoWsTeeDirection::Both,
             channels: Some(2),
             sample_rate: Some(16_000),
+            stream_id: None,
         })
         .expect("serialize attach_ws_tee");
         assert_eq!(json["sample_rate"], 16_000);
@@ -2972,6 +2934,7 @@ mod tests {
             from_tag: "leg-a".into(),
             ws_uri: "wss://ai.invalid/session-1".into(),
             profile: None,
+            metadata: None,
         })
         .expect("serialize attach_ws_bridge");
         assert_eq!(json["command"], "attach_ws_bridge");
@@ -3457,6 +3420,7 @@ mod tests {
             packets_out: 2098,
             bytes_out: 335_680,
             packets_dropped: 2,
+            packets_dropped_by_reason: Default::default(),
             ssrc: Some(0xDEAD_BEEF),
             packets_lost: Some(6),
             loss_percent: Some(0.3),
@@ -3482,6 +3446,7 @@ mod tests {
             packets_out: 2100,
             bytes_out: 336_000,
             packets_dropped: 0,
+            packets_dropped_by_reason: Default::default(),
             ssrc: None,
             packets_lost: None,
             loss_percent: None,

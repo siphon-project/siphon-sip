@@ -286,6 +286,12 @@ pub fn handle_b2bua_reinvite(
     } else {
         a_leg.initial_acked
     };
+    // The only obstacle being that siphon has not yet ACKed the target leg's
+    // 2xx, the re-INVITE waits for that ACK rather than costing the originator
+    // a 491 and the §14.1 wait (`hold_reinvite_for_ack`).
+    if !target_acked && hold_reinvite_for_ack(&call_id, from_a_leg, &inbound, &message, state) {
+        return;
+    }
     if !target_acked {
         debug!(
             call_id = %call_id,

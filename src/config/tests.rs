@@ -3305,6 +3305,69 @@ fn accepts_database_auth_with_a_source() {
     );
     assert!(!database.ha1, "default is a plaintext password column");
     assert_eq!(database.cache_ttl_secs, 0, "caching is opt-in");
+    assert_eq!(
+        database.identity_column, None,
+        "the identity column is opt-in"
+    );
+    assert_eq!(database.expires_column, None, "credential expiry is opt-in");
+}
+
+/// `identity_column` names the column a verified credential maps onto; an
+/// empty name can only be a mistake.
+#[test]
+fn database_auth_identity_column_loads_and_an_empty_one_is_refused() {
+    let config = Config::from_str(&backend_yaml(
+        "auth:\n  backend: database\n  database:\n    url: \"postgresql://db/siphon\"\n    \
+             query: \"SELECT password, extension FROM credentials WHERE username = $1\"\n    \
+             identity_column: extension\n",
+    ))
+    .expect("an identity column loads");
+    assert_eq!(
+        config
+            .auth
+            .database
+            .as_ref()
+            .and_then(|database| database.identity_column.as_deref()),
+        Some("extension")
+    );
+
+    let error = Config::from_str(&backend_yaml(
+        "auth:\n  backend: database\n  database:\n    url: \"postgresql://db/siphon\"\n    \
+             identity_column: \"\"\n",
+    ))
+    .expect_err("an empty identity column is refused");
+    assert!(error.to_string().contains("identity_column"), "{error}");
+}
+
+/// `expires_column` names the expiry; empty, or the identity column too, can
+/// only be a mistake.
+#[test]
+fn database_auth_expires_column_loads_and_a_wrong_one_is_refused() {
+    let config = Config::from_str(&backend_yaml(
+        "auth:\n  backend: database\n  database:\n    url: \"postgresql://db/siphon\"\n    \
+             query: \"SELECT password, valid_until FROM credentials WHERE username = $1\"\n    \
+             expires_column: valid_until\n",
+    ))
+    .expect("an expires column loads");
+    assert_eq!(
+        config
+            .auth
+            .database
+            .as_ref()
+            .and_then(|database| database.expires_column.as_deref()),
+        Some("valid_until")
+    );
+
+    for block in [
+        "    expires_column: \"\"\n",
+        "    identity_column: extension\n    expires_column: extension\n",
+    ] {
+        let error = Config::from_str(&backend_yaml(&format!(
+            "auth:\n  backend: database\n  database:\n    url: \"postgresql://db/siphon\"\n{block}"
+        )))
+        .expect_err("refused");
+        assert!(error.to_string().contains("expires_column"), "{error}");
+    }
 }
 
 #[test]
@@ -7345,4 +7408,254 @@ fn gateway_session_modification_is_allowed_by_default_and_reads_barred() {
         error.to_string().contains("session_modification"),
         "{error}"
     );
+}
+
+fn pcap_block(directory: &std::path::Path, extra: &str) -> String {
+    format!(
+        "capture:\n  pcap:\n    directory: \"{}\"\n{extra}",
+        directory.display()
+    )
+}
+
+#[test]
+fn capture_is_off_when_absent() {
+    let config = base_yaml("").expect("a config with no capture block");
+    assert!(config.capture.pcap.is_none());
+}
+
+#[test]
+fn capture_pcap_defaults_fill_in_and_the_directory_is_created() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let directory = root.path().join("spool").join("pcap");
+    let config = base_yaml(&pcap_block(&directory, "")).expect("a minimal capture.pcap");
+    let pcap = config.capture.pcap.expect("the block parses");
+    assert_eq!(pcap.layout, "%Y-%m-%d/%H");
+    assert_eq!(pcap.default, PcapDefaultMode::Off);
+    assert_eq!(pcap.open_call_max_secs, 14_400);
+    assert_eq!(pcap.queue_messages, 65_536);
+    assert_eq!(pcap.retention.max_age_hours, 168);
+    assert_eq!(pcap.retention.max_total_size_mb, 51_200);
+    assert_eq!(pcap.retention.sweep_interval_secs, 300);
+    assert!(directory.is_dir(), "an absent directory is created at load");
+}
+
+#[test]
+fn capture_pcap_takes_every_key() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let extra = concat!(
+        "    layout: \"%Y/%m/%d/%H\"\n",
+        "    default: sip\n",
+        "    open_call_max_secs: 60\n",
+        "    queue_messages: 100\n",
+        "    retention:\n",
+        "      max_age_hours: 24\n",
+        "      max_total_size_mb: 10\n",
+        "      sweep_interval_secs: 30\n",
+    );
+    let config = base_yaml(&pcap_block(root.path(), extra)).expect("every key set");
+    let pcap = config.capture.pcap.expect("parses");
+    assert_eq!(pcap.layout, "%Y/%m/%d/%H");
+    assert_eq!(pcap.default, PcapDefaultMode::Sip);
+    assert_eq!(pcap.open_call_max_secs, 60);
+    assert_eq!(pcap.queue_messages, 100);
+    assert_eq!(
+        pcap.retention,
+        PcapRetentionConfig {
+            max_age_hours: 24,
+            max_total_size_mb: 10,
+            sweep_interval_secs: 30,
+        }
+    );
+}
+
+fn base_yaml_with_backend(block: &str) -> Result<Config> {
+    base_yaml(&format!("media:\n{SIPHON_RTP_BACKEND}{block}"))
+}
+
+#[test]
+fn capture_pcap_sip_and_media_needs_the_siphon_rtp_backend() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let block = pcap_block(root.path(), "    default: sip_and_media\n");
+    let error = base_yaml(&block).expect_err("no media backend to capture from");
+    let message = error.to_string();
+    assert!(message.contains("sip_and_media"), "{message}");
+    assert!(message.contains("siphon-rtp"), "{message}");
+
+    let config = base_yaml_with_backend(&block).expect("siphon-rtp can capture media");
+    assert!(config.media_backend_is_siphon_rtp());
+}
+
+#[test]
+fn capture_pcap_media_keys_need_the_siphon_rtp_backend_and_are_read_with_it() {
+    let root = tempfile::tempdir().expect("tempdir");
+    for extra in [
+        "    media_payload: { audio: full }\n",
+        "    merge: false\n",
+        "    media_wait_secs: 10\n",
+    ] {
+        let block = pcap_block(root.path(), extra);
+        let error = base_yaml(&block).expect_err("nothing to act on without siphon-rtp");
+        assert!(error.to_string().contains("siphon-rtp"), "{extra}: {error}");
+        base_yaml_with_backend(&block).expect("accepted with siphon-rtp");
+    }
+
+    let config = base_yaml_with_backend(&pcap_block(
+        root.path(),
+        "    media_payload: { audio: full, text: header_only }\n    merge: false\n    media_wait_secs: 7\n",
+    ))
+    .expect("loads");
+    let pcap = config.capture.pcap.expect("pcap");
+    let policy = pcap.media_payload_policy();
+    assert_eq!(policy.audio, siphon_rtp_proto::CapturePayload::Full);
+    assert_eq!(policy.dtmf, siphon_rtp_proto::CapturePayload::Full);
+    assert_eq!(policy.text, siphon_rtp_proto::CapturePayload::HeaderOnly);
+    assert!(!pcap.merge_enabled());
+    assert_eq!(pcap.media_wait(), std::time::Duration::from_secs(7));
+}
+
+#[test]
+fn capture_pcap_media_defaults_header_only_audio_and_merge_on() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let config = base_yaml_with_backend(&pcap_block(root.path(), "")).expect("loads");
+    let pcap = config.capture.pcap.expect("pcap");
+    let policy = pcap.media_payload_policy();
+    assert_eq!(policy.audio, siphon_rtp_proto::CapturePayload::HeaderOnly);
+    assert_eq!(policy.dtmf, siphon_rtp_proto::CapturePayload::Full);
+    assert_eq!(policy.text, siphon_rtp_proto::CapturePayload::Full);
+    assert!(pcap.merge_enabled());
+    assert_eq!(pcap.media_wait(), std::time::Duration::from_secs(30));
+}
+
+#[test]
+fn capture_pcap_refuses_a_zero_media_wait_and_a_video_payload() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let error = base_yaml_with_backend(&pcap_block(root.path(), "    media_wait_secs: 0\n"))
+        .expect_err("a zero wait publishes before the engine can report");
+    assert!(error.to_string().contains("media_wait_secs"), "{error}");
+    base_yaml_with_backend(&pcap_block(
+        root.path(),
+        "    media_payload: { video: full }\n",
+    ))
+    .expect_err("video is not a captured kind");
+}
+
+#[test]
+fn capture_pcap_files_are_private_by_default_and_the_modes_are_configurable() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().expect("tempdir");
+    let spool = root.path().join("fresh").join("spool");
+    let config = base_yaml(&pcap_block(&spool, "")).expect("loads");
+    let pcap = config.capture.pcap.expect("pcap");
+    assert_eq!(pcap.file_mode_bits(), 0o600);
+    assert_eq!(pcap.directory_mode_bits(), 0o700);
+    let mode = |path: &std::path::Path| {
+        std::fs::metadata(path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o7777
+    };
+    assert_eq!(mode(&spool), 0o700, "the spool folder made at load");
+
+    let shared = root.path().join("shared");
+    let config = base_yaml(&pcap_block(
+        &shared,
+        "    file_mode: \"0640\"\n    directory_mode: \"0750\"\n",
+    ))
+    .expect("loads");
+    let pcap = config.capture.pcap.expect("pcap");
+    assert_eq!(pcap.file_mode_bits(), 0o640);
+    assert_eq!(pcap.directory_mode_bits(), 0o750);
+    assert_eq!(mode(&shared), 0o750);
+}
+
+#[test]
+fn capture_pcap_refuses_a_mode_that_is_not_octal_or_locks_siphon_out() {
+    let root = tempfile::tempdir().expect("tempdir");
+    for (extra, field) in [
+        ("    file_mode: \"rw-r-----\"\n", "file_mode"),
+        ("    file_mode: \"0888\"\n", "file_mode"),
+        ("    file_mode: \"4755\"\n", "file_mode"),
+        ("    file_mode: \"0400\"\n", "file_mode"),
+        ("    directory_mode: \"0600\"\n", "directory_mode"),
+        ("    directory_mode: \"\"\n", "directory_mode"),
+    ] {
+        let error = base_yaml(&pcap_block(root.path(), extra))
+            .expect_err("an unusable mode must be refused at load");
+        assert!(error.to_string().contains(field), "{extra}: {error}");
+    }
+}
+
+#[test]
+fn capture_pcap_refuses_an_unknown_key_and_an_unknown_default() {
+    let root = tempfile::tempdir().expect("tempdir");
+    base_yaml(&pcap_block(root.path(), "    retentoin: {}\n"))
+        .expect_err("a misspelt key must not be ignored");
+    base_yaml(&pcap_block(root.path(), "    default: video\n"))
+        .expect_err("an unknown default is refused");
+}
+
+#[test]
+fn capture_pcap_refuses_a_directory_it_cannot_write() {
+    let root = tempfile::tempdir().expect("tempdir");
+    // A file where the directory should be: neither creatable nor writable.
+    let blocker = root.path().join("not-a-directory");
+    std::fs::write(&blocker, b"x").expect("write");
+    let error = base_yaml(&pcap_block(&blocker, "")).expect_err("a file is not a spool");
+    assert!(
+        error.to_string().contains("capture.pcap.directory"),
+        "{error}"
+    );
+
+    let beneath = blocker.join("pcap");
+    let error = base_yaml(&pcap_block(&beneath, "")).expect_err("cannot create beneath a file");
+    assert!(
+        error.to_string().contains("capture.pcap.directory"),
+        "{error}"
+    );
+
+    let error = base_yaml("capture:\n  pcap:\n    directory: \"\"\n")
+        .expect_err("an empty directory is refused");
+    assert!(
+        error.to_string().contains("capture.pcap.directory"),
+        "{error}"
+    );
+}
+
+#[test]
+fn capture_pcap_refuses_a_directory_without_write_permission() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().expect("tempdir");
+    let locked = root.path().join("locked");
+    std::fs::create_dir(&locked).expect("mkdir");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+    // A process that ignores directory permissions (root) cannot show this.
+    let root_can_write = std::fs::write(locked.join("probe"), b"").is_ok();
+    let result = base_yaml(&pcap_block(&locked, ""));
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    if !root_can_write {
+        let error = result.expect_err("a read-only directory is refused");
+        assert!(error.to_string().contains("not writable"), "{error}");
+    }
+}
+
+#[test]
+fn capture_pcap_refuses_what_cannot_work() {
+    let root = tempfile::tempdir().expect("tempdir");
+    for (extra, field) in [
+        ("    open_call_max_secs: 0\n", "open_call_max_secs"),
+        ("    queue_messages: 0\n", "queue_messages"),
+        (
+            "    retention:\n      sweep_interval_secs: 0\n",
+            "sweep_interval_secs",
+        ),
+        ("    layout: \"%Y/%Z\"\n", "layout"),
+        ("    layout: \"../escape\"\n", "layout"),
+        ("    layout: \"/absolute\"\n", "layout"),
+        ("    layout: \"a b\"\n", "layout"),
+    ] {
+        let error = base_yaml(&pcap_block(root.path(), extra))
+            .expect_err("an unusable value must be refused at load");
+        assert!(error.to_string().contains(field), "{extra}: {error}");
+    }
 }

@@ -321,6 +321,41 @@ async fn a_mixed_server_section_applies_the_hot_field_and_names_the_other() {
     assert_eq!(server.restart_required, ["server.drain_secs"]);
 }
 
+/// The pcap spool is installed once at start-up: a change to `capture.pcap`
+/// is not applied, and the report names the key that changed so the operator
+/// knows a restart is needed for it.
+#[tokio::test]
+async fn a_changed_capture_pcap_key_is_named_as_needing_a_restart() {
+    let spool_directory = tempfile::tempdir().expect("a spool directory");
+    let capture = |max_age: u64| {
+        format!(
+            concat!(
+                "capture:\n",
+                "  pcap:\n",
+                "    directory: \"{directory}\"\n",
+                "    retention:\n",
+                "      max_age_hours: {max_age}\n",
+            ),
+            directory = spool_directory.path().display(),
+            max_age = max_age,
+        )
+    };
+    let fixture = Fixture::new(&document(SERVER_A, &capture(24)));
+    fixture.rewrite(&document(SERVER_A, &capture(48)));
+    let report = fixture
+        .reloader
+        .reload()
+        .await
+        .expect("the reload validates");
+    assert_eq!(status(&report, "capture"), SectionStatus::RestartRequired);
+    assert_eq!(
+        report.restart_required,
+        ["capture.pcap.retention.max_age_hours"],
+        "the key that changed is named"
+    );
+    assert!(report.applied.is_empty());
+}
+
 /// A key siphon does not read is still reported, so a typo is visible.
 #[tokio::test]
 async fn an_unknown_top_level_key_is_reported() {

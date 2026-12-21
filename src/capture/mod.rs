@@ -356,6 +356,12 @@ pub fn is_enabled() -> bool {
 /// header scan that stops at the first match — and it only ever runs when
 /// capture is enabled.
 pub fn call_id_from_bytes(raw: &[u8]) -> Option<String> {
+    call_id_ref_from_bytes(raw).map(str::to_string)
+}
+
+/// [`call_id_from_bytes`] without the allocation: the Call-ID as a slice of
+/// `raw`. For a tap that only needs to look the Call-ID up.
+pub fn call_id_ref_from_bytes(raw: &[u8]) -> Option<&str> {
     let text = std::str::from_utf8(raw).ok()?;
     for line in text.lines() {
         if line.is_empty() {
@@ -367,7 +373,7 @@ pub fn call_id_from_bytes(raw: &[u8]) -> Option<String> {
         let name = name.trim();
         // RFC 3261 §7.3.3 compact form `i`.
         if name.eq_ignore_ascii_case("Call-ID") || name.eq_ignore_ascii_case("i") {
-            return Some(value.trim().to_string());
+            return Some(value.trim());
         }
     }
     None

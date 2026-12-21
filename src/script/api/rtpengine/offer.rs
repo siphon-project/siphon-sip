@@ -337,6 +337,7 @@ impl OfferCommand {
                 profile: self.profile,
                 ws_uri: self.ws_uri,
                 ws_tee: flags.ws_tee.clone(),
+                ws_tee_streams: Default::default(),
                 ws_bridge_attached: false,
                 ws_split_attached: false,
                 bridge_sides: None,

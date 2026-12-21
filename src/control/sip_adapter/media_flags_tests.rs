@@ -186,6 +186,7 @@ fn attach_ws_bridge_frame(profile: Option<&crate::rtpengine::NgFlags>) -> String
         from_tag: "leg-a".to_string(),
         ws_uri: "wss://ai.invalid/agent".to_string(),
         profile: profile.map(crate::rtpengine::siphon_rtp::profile_flags_from_ng),
+        metadata: None,
     })
     .expect("the frame encodes")
 }

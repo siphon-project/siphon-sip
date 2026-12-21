@@ -685,6 +685,33 @@ pub struct SiphonMetrics {
     /// Messages refused because their call hit the per-call cap.
     pub capture_dropped_total: IntCounter,
 
+    // --- Per-call pcap spool ---
+    /// Frames written to capture files.
+    pub pcap_spool_frames_total: IntCounter,
+    /// Messages not recorded because the writer queue was full or closed.
+    pub pcap_spool_dropped_total: IntCounter,
+    /// Calls that were to be captured and were not: the writer's queue, the
+    /// finisher backlog or the packet memory had no room to open their capture.
+    pub pcap_spool_uncaptured_calls_total: IntCounter,
+    /// Capture files finished (renamed to `.pcap`).
+    pub pcap_spool_files_total: IntCounter,
+    /// Capture files that failed to open, write, flush or finish.
+    pub pcap_spool_write_errors_total: IntCounter,
+    /// Calls being captured now.
+    pub pcap_spool_open_calls: IntGauge,
+    /// What became of the media half of a call's capture, by `outcome`:
+    /// `merged` (folded into the SIP file), `left_separate` (kept beside it:
+    /// `merge: false`, or the engine's file is not readable here), `missing`
+    /// (no `pcap_finalized` arrived in time, the SIP file was published alone),
+    /// `merge_failed` (the media file was unusable, the SIP file was published
+    /// alone), `unmatched` (an engine file with no SIP capture waiting for it),
+    /// `engine_error` (the engine ended it with a write error, or dropped
+    /// packets, so the media file has gaps), `engine_refused` (the engine
+    /// took no media capture for the call, or refused a mid-call start or
+    /// stop: the call goes on, SIP only), `discarded` (the engine's file of a
+    /// capture the script declined, deleted).
+    pub pcap_spool_media_total: IntCounterVec,
+
     // --- Call rating (LCR carrier cost) ---
     /// Estimated carrier spend, by carrier and ISO 4217 currency, accumulated
     /// as calls end. Derived from the rate the routing API returned — the
@@ -1307,6 +1334,38 @@ impl SiphonMetrics {
             "Messages refused because their call hit the per-call capture cap",
         )?;
 
+        let pcap_spool_frames_total = IntCounter::new(
+            "siphon_pcap_spool_frames_total",
+            "Frames written to per-call pcap spool files",
+        )?;
+        let pcap_spool_dropped_total = IntCounter::new(
+            "siphon_pcap_spool_dropped_total",
+            "Messages not written to the pcap spool because its queue was full or closed",
+        )?;
+        let pcap_spool_uncaptured_calls_total = IntCounter::new(
+            "siphon_pcap_spool_uncaptured_calls_total",
+            "Calls not captured because the pcap spool's queue had no room to open their capture",
+        )?;
+        let pcap_spool_files_total = IntCounter::new(
+            "siphon_pcap_spool_files_total",
+            "Per-call pcap spool files finished",
+        )?;
+        let pcap_spool_write_errors_total = IntCounter::new(
+            "siphon_pcap_spool_write_errors_total",
+            "Per-call pcap spool files that failed to open, write or finish",
+        )?;
+        let pcap_spool_open_calls = IntGauge::new(
+            "siphon_pcap_spool_open_calls",
+            "Calls whose SIP is being captured to the pcap spool",
+        )?;
+        let pcap_spool_media_total = IntCounterVec::new(
+            Opts::new(
+                "siphon_pcap_spool_media_total",
+                "Media captures of calls in the pcap spool by outcome",
+            ),
+            &["outcome"],
+        )?;
+
         let call_cost_total = CounterVec::new(
             Opts::new(
                 "siphon_call_cost_total",
@@ -1337,6 +1396,13 @@ impl SiphonMetrics {
         registry.register(Box::new(capture_bytes.clone()))?;
         registry.register(Box::new(capture_calls.clone()))?;
         registry.register(Box::new(capture_dropped_total.clone()))?;
+        registry.register(Box::new(pcap_spool_frames_total.clone()))?;
+        registry.register(Box::new(pcap_spool_dropped_total.clone()))?;
+        registry.register(Box::new(pcap_spool_uncaptured_calls_total.clone()))?;
+        registry.register(Box::new(pcap_spool_files_total.clone()))?;
+        registry.register(Box::new(pcap_spool_write_errors_total.clone()))?;
+        registry.register(Box::new(pcap_spool_open_calls.clone()))?;
+        registry.register(Box::new(pcap_spool_media_total.clone()))?;
         registry.register(Box::new(call_cost_total.clone()))?;
         registry.register(Box::new(call_spend_rate.clone()))?;
         registry.register(Box::new(log_tail_streams.clone()))?;
@@ -1546,6 +1612,13 @@ impl SiphonMetrics {
             capture_bytes,
             capture_calls,
             capture_dropped_total,
+            pcap_spool_frames_total,
+            pcap_spool_dropped_total,
+            pcap_spool_uncaptured_calls_total,
+            pcap_spool_files_total,
+            pcap_spool_write_errors_total,
+            pcap_spool_open_calls,
+            pcap_spool_media_total,
             call_cost_total,
             call_spend_rate,
             log_tail_streams,

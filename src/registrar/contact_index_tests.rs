@@ -214,6 +214,7 @@ fn a_forced_save_replaces_the_aors_bindings_in_the_index() {
                 flow: FlowCapture::default(),
                 params: vec![],
                 auth_user: None,
+                auth_credential: None,
             }],
             true,
         )

@@ -9,15 +9,16 @@ use pyo3::prelude::*;
 
 use siphon_control_client::sip::{
     Call as RustCall, CallerContact, DialOptions, DtmfOptions, PlayOptions, RecordOptions,
-    ResponseOptions, StreamOptions, TransferDial,
+    ResponseOptions, StreamMode, StreamOptions, TransferDial,
 };
 
 use crate::args::{
     build_play_source, extract_dial_offer, extract_dial_on_answer, extract_dial_strategy,
     extract_dial_targets, extract_headers, extract_play_repeat, extract_privacy,
     extract_record_channels, extract_record_direction, extract_record_format, extract_route_target,
-    extract_source_options, extract_stream_channels, extract_stream_direction, extract_stream_mode,
-    optional_media_flags, parse_peer_hangup, transfer_target,
+    extract_source_options, extract_stream_channels, extract_stream_direction,
+    extract_stream_metadata, extract_stream_mode, optional_media_flags, parse_peer_hangup,
+    transfer_target,
 };
 use crate::replies::dialing_to_json;
 use crate::{attach_if_running, interpreter_gone, json_to_py, optional_json, to_pyerr};
@@ -1056,6 +1057,13 @@ impl Call {
     /// an ``answer`` with ``ws_uri`` would. Without it the bridge runs at the
     /// leg's own rate with uplink processing off.
     ///
+    /// ``metadata`` is for a **bridge** only (refused on a tee or a split): a
+    /// ``dict`` of at most 4096 bytes as compact JSON, handed unchanged to the
+    /// bot the takeover connects, in its start frame. A re-pointed bridge sends
+    /// its own. Anything that is not a ``dict``, or is over the bound, raises
+    /// ``ValueError`` before anything is sent. The server refuses it with
+    /// ``unsupported_verb`` on an engine that cannot carry it.
+    ///
     /// ``ws_uri`` may use ``{call_id}`` / ``{from_tag}`` / ``{from_user}`` /
     /// ``{to_user}``, which siphon expands before the engine sees it:
     /// ``{call_id}`` expands to the call's SIP Call-ID (``call.sip_call_id``),
@@ -1068,9 +1076,21 @@ impl Call {
     ///                             direction="caller", sample_rate=16000)
     ///     await call.stream_start("wss://ai.example/agent", mode="bridge",
     ///                             profile="voice_ai")
+    ///     await call.stream_start("wss://ai.example/agent", mode="bridge",
+    ///                             metadata={"reason": "breakout"})
     ///     await call.stream_start("wss://translate.example/call", mode="split",
     ///                             sample_rate=16000, offerer_profile="denoise")
-    #[pyo3(signature = (ws_uri, direction=None, channels=None, *, mode="tee", sample_rate=None, profile=None, media_flags=None, offerer_profile=None, answerer_profile=None))]
+    ///     await call.stream_start("wss://asr.example/t", stream_id="transcript")
+    ///
+    /// ``stream_id`` names a **tee** (refused on a bridge or a split), so one
+    /// call can carry several, up to 4: 1 to 64 characters of
+    /// ``[A-Za-z0-9._:-]``. Unset is the call's default tee, as before.
+    /// Starting a name that is already running re-points only that tee. An
+    /// engine that cannot keep several tees raises ``ControlError``
+    /// (``unsupported_verb``) rather than replacing the default tee, and a
+    /// fifth tee ``invalid_state`` (``details["token"] == "ws-tee-limit"``).
+    /// The tee's ``WsTeeStarted`` / ``WsTeeEnded`` carry it as ``stream_id``.
+    #[pyo3(signature = (ws_uri, direction=None, channels=None, *, mode="tee", sample_rate=None, profile=None, media_flags=None, offerer_profile=None, answerer_profile=None, metadata=None, stream_id=None))]
     #[allow(clippy::too_many_arguments)]
     fn stream_start<'py>(
         &self,
@@ -1084,6 +1104,8 @@ impl Call {
         media_flags: Option<Bound<'py, PyAny>>,
         offerer_profile: Option<String>,
         answerer_profile: Option<String>,
+        metadata: Option<Bound<'py, PyAny>>,
+        stream_id: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let options = StreamOptions {
             mode: extract_stream_mode(mode)?,
@@ -1094,6 +1116,8 @@ impl Call {
             media_flags: optional_media_flags(media_flags.as_ref())?,
             offerer_profile,
             answerer_profile,
+            metadata: extract_stream_metadata(metadata.as_ref())?,
+            stream_id,
         };
         let call = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
@@ -1112,12 +1136,31 @@ impl Call {
     /// split detach puts the direct path back between the parties without a
     /// re-INVITE and is idempotent; it is also how a split that ended on its own
     /// (``WsSplitEnded`` with ``isolated`` true) is released.
-    #[pyo3(signature = (*, mode="tee"))]
-    fn stream_stop<'py>(&self, py: Python<'py>, mode: &str) -> PyResult<Bound<'py, PyAny>> {
+    ///
+    /// ``stream_id`` detaches the tee of that name and leaves every other tee
+    /// running; unset, ``mode="tee"`` detaches the call's default tee. A
+    /// ``stream_id`` with another mode raises ``ValueError`` before anything
+    /// is sent.
+    #[pyo3(signature = (*, mode="tee", stream_id=None))]
+    fn stream_stop<'py>(
+        &self,
+        py: Python<'py>,
+        mode: &str,
+        stream_id: Option<String>,
+    ) -> PyResult<Bound<'py, PyAny>> {
         let mode = extract_stream_mode(mode)?;
+        if stream_id.is_some() && mode != StreamMode::Tee {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "stream_id names a tee: it applies to mode=\"tee\" only",
+            ));
+        }
         let call = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            call.stream_stop_with(mode).await.map_err(to_pyerr)
+            match stream_id {
+                Some(stream_id) => call.stream_stop_tee(&stream_id).await,
+                None => call.stream_stop_with(mode).await,
+            }
+            .map_err(to_pyerr)
         })
     }
 

@@ -539,6 +539,7 @@ impl ConnectionPool {
 
         // Register in the shared connection map so the outbound distributor
         // can route responses back on this connection.
+        write_tx.set_endpoints(local_addr, destination);
         self.connection_map.insert(connection_id, write_tx.clone());
 
         debug!(
@@ -1573,6 +1574,62 @@ mod tests {
         assert!(
             pool.has_live(server_addr, Transport::Tcp),
             "has_live looks under the same default bind"
+        );
+    }
+
+    /// A request siphon sends over a connection the pool dialled reaches the
+    /// per-call capture, under the connection's real 4-tuple (the dialled
+    /// connection's ephemeral port is what the peer sees).
+    #[tokio::test]
+    async fn a_request_sent_over_a_dialled_tcp_connection_is_captured_with_its_real_ports() {
+        use crate::pcap_spool::test_support::{files_for, install_global};
+        ensure_crypto_provider();
+        let spool = install_global();
+        let call_id = "pool-dialled-tcp@example.test";
+        spool
+            .begin(crate::pcap_spool::CaptureMode::B2bua, call_id, None)
+            .expect("begins");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server_addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let (socket, peer_addr) = listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(socket);
+            peer_addr
+        });
+        let (inbound_tx, _inbound_rx) = flume::unbounded();
+        let pool = ConnectionPool::new(
+            Arc::new(DashMap::new()),
+            inbound_tx,
+            "127.0.0.1:5061".parse().unwrap(),
+            None,
+            None,
+            None,
+            build_outbound_tls_config(None, TlsMethod::default()).expect("outbound tls config"),
+        );
+        let invite = format!(
+            "INVITE sip:bob@example.test SIP/2.0\r\nCall-ID: {call_id}\r\nCSeq: 1 INVITE\r\n\r\n"
+        );
+        pool.send_tcp(server_addr, Bytes::from(invite))
+            .await
+            .expect("send_tcp");
+        let dialled_from = server_task.await.unwrap();
+        spool.flush();
+        spool.end(call_id);
+        spool.flush();
+        let files = files_for(call_id);
+        assert_eq!(files.len(), 1, "{files:?}");
+        let bytes = std::fs::read(&files[0]).unwrap();
+        let tcp = &bytes[24 + 16 + 34..];
+        assert_eq!(
+            u16::from_be_bytes([tcp[0], tcp[1]]),
+            dialled_from.port(),
+            "the source port is the dialled connection's"
+        );
+        assert_eq!(
+            u16::from_be_bytes([tcp[2], tcp[3]]),
+            server_addr.port(),
+            "the destination is the callee"
         );
     }
 

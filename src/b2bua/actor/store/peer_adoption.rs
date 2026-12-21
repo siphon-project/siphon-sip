@@ -473,6 +473,9 @@ impl CallActorStore {
         for leg in &dropped_tracking {
             self.registry.remove_branch(&leg.branch);
         }
+        // The colleague's dialog is the target's now: what it sends and receives
+        // from here on belongs in the target's capture, when it has one.
+        crate::pcap_spool::adopt_leg(&[&target_previous, &target_now], &colleague_call_id);
         Ok(PeerSwap {
             referrer,
             colleague_in_a_slot: referrer_in_a_slot,

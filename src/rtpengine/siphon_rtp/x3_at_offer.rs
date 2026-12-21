@@ -81,6 +81,10 @@ impl X3Feature {
 
 /// Set once the engine has been asked on this connection.
 const ASKED: u8 = 0x80;
+/// The engine lists `pcap_capture`, and `pcap_capture_audio_full`: kept in the
+/// same per-connection word, since both come from the one `node_info`.
+const PCAP_CAPTURE: u8 = 0x20;
+const PCAP_CAPTURE_AUDIO_FULL: u8 = 0x40;
 
 /// Which [`X3Feature`]s the connected engine listed, or nothing yet.
 ///
@@ -97,7 +101,25 @@ impl X3Features {
             .into_iter()
             .filter(|feature| features.iter().any(|name| name == feature.name()))
             .fold(ASKED, |listed, feature| listed | feature.bit());
-        self.0.store(listed, Ordering::Release);
+        let has = |name: &str| features.iter().any(|listed| listed == name);
+        let capture = if has("pcap_capture") { PCAP_CAPTURE } else { 0 }
+            | if has("pcap_capture_audio_full") {
+                PCAP_CAPTURE_AUDIO_FULL
+            } else {
+                0
+            };
+        self.0.store(listed | capture, Ordering::Release);
+    }
+
+    /// What the engine said of capturing calls to its pcap spool: whether it
+    /// lists `pcap_capture`, and `pcap_capture_audio_full`; `None` while it has
+    /// not been asked on this connection.
+    pub(super) fn pcap_capture(&self) -> Option<(bool, bool)> {
+        let state = self.0.load(Ordering::Acquire);
+        (state & ASKED != 0).then_some((
+            state & PCAP_CAPTURE != 0,
+            state & PCAP_CAPTURE_AUDIO_FULL != 0,
+        ))
     }
 
     /// A connection was established: whatever the last one's engine said no

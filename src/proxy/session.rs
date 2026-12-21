@@ -711,6 +711,11 @@ impl ProxySessionStore {
     pub fn remove_dialog_key(&self, request: &SipMessage) {
         if let Some(dialog_key) = Self::invite_dialog_key(request) {
             self.by_dialog_key.remove(&dialog_key);
+            // A rejected or cancelled INVITE is a call that never was: its
+            // pcap capture, if it has one, ends with it.
+            if let Some(call_id) = request.headers.call_id() {
+                crate::pcap_spool::end_call(call_id);
+            }
         }
     }
 

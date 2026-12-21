@@ -421,6 +421,10 @@ pub struct LegMedia {
     /// runs when there is one: a backend that cannot hold a tee, or a session
     /// that never had one, has nothing to confirm.
     pub has_tee: bool,
+    /// The stream ids of the **named** tees on this session, beside the
+    /// default one [`LegMedia::has_tee`] tracks. Each needs its own detach:
+    /// a detach without a stream id only reaches the default tee.
+    pub tee_streams: Vec<String>,
     /// Whether a WebSocket **takeover bridge** was attached to this session
     /// mid-call and is therefore detachable.
     ///
@@ -494,6 +498,7 @@ impl LegMedia {
             // A tee or a takeover bridge is recorded on a leg's own session,
             // and this party has none.
             has_tee: false,
+            tee_streams: Vec::new(),
             has_ws_bridge: false,
             has_ws_split: false,
             has_playback,
@@ -516,6 +521,7 @@ impl LegMedia {
             ingress: own.ingress,
             relaying: false,
             has_tee: false,
+            tee_streams: Vec::new(),
             has_ws_bridge: false,
             has_ws_split: false,
             has_playback: false,
@@ -543,6 +549,8 @@ pub enum MediaStep {
         media_call_id: String,
         /// The leg's engine tag.
         from_tag: String,
+        /// The tee's stream id; `None` is the call's default tee.
+        stream_id: Option<String>,
     },
     /// Detach this leg's WebSocket **takeover bridge**, handing its media path
     /// back to the relay. Ordered after the tee detach: the tee is a copy of
@@ -751,10 +759,18 @@ pub fn bridge_media_plan(
                 from_tag: leg.from_tag.clone(),
             });
         }
-        if leg.has_tee {
+        // The default tee, then each named one: a detach without a stream id
+        // only reaches the default tee.
+        let default_tee = leg.has_tee.then_some(None);
+        let named_tees = leg
+            .tee_streams
+            .iter()
+            .map(|stream_id| Some(stream_id.clone()));
+        for stream_id in default_tee.into_iter().chain(named_tees) {
             steps.push(MediaStep::DetachTee {
                 media_call_id: leg.media_call_id.clone(),
                 from_tag: leg.from_tag.clone(),
+                stream_id,
             });
         }
         if leg.has_ws_bridge {
@@ -1018,6 +1034,7 @@ mod tests {
             ingress: own_ingress("rtp_passthrough"),
             relaying: false,
             has_tee: false,
+            tee_streams: Vec::new(),
             has_ws_bridge: false,
             has_ws_split: false,
             has_playback: false,
@@ -1521,6 +1538,7 @@ mod tests {
             profile: "open_caller".to_string(),
             ws_uri: None,
             ws_tee: None,
+            ws_tee_streams: Default::default(),
             ws_bridge_attached: false,
             ws_split_attached: false,
             bridge_sides: Some(crate::rtpengine::session::BridgeSides {
@@ -1662,6 +1680,67 @@ mod tests {
         );
     }
 
+    /// A leg with several tees gets one detach per tee: the default one and
+    /// each named one by its stream id. A detach without a stream id only
+    /// reaches the default tee, so a named tee left out would keep streaming
+    /// from a leg the bridge re-points.
+    #[test]
+    fn every_tee_on_a_leg_is_detached_by_its_own_stream_id() {
+        let anchor = LegMedia {
+            relaying: true,
+            has_tee: true,
+            tee_streams: vec!["agent-assist".to_string(), "transcript".to_string()],
+            ..local_leg("call-a", "tag-a")
+        };
+        let steps = bridge_media_plan(Some(&anchor), None, offer_of(b"v=0\r\n"), "fresh");
+        let detached: Vec<Option<&str>> = steps
+            .iter()
+            .filter_map(|step| match step {
+                MediaStep::DetachTee {
+                    media_call_id,
+                    from_tag,
+                    stream_id,
+                } => {
+                    assert_eq!(
+                        (media_call_id.as_str(), from_tag.as_str()),
+                        ("call-a", "tag-a")
+                    );
+                    Some(stream_id.as_deref())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            detached,
+            vec![None, Some("agent-assist"), Some("transcript")]
+        );
+        assert_eq!(
+            kinds(&steps),
+            vec!["detach", "detach", "detach", "reoffer"],
+            "every tee comes off before the renegotiation"
+        );
+    }
+
+    /// Named tees with no default tee still come off, and no default detach
+    /// is invented for a tee the leg does not have.
+    #[test]
+    fn named_tees_without_a_default_tee_are_detached_alone() {
+        let anchor = LegMedia {
+            relaying: true,
+            tee_streams: vec!["transcript".to_string()],
+            ..local_leg("call-a", "tag-a")
+        };
+        let steps = bridge_media_plan(Some(&anchor), None, offer_of(b"v=0\r\n"), "fresh");
+        let detached: Vec<Option<&str>> = steps
+            .iter()
+            .filter_map(|step| match step {
+                MediaStep::DetachTee { stream_id, .. } => Some(stream_id.as_deref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(detached, vec![Some("transcript")]);
+    }
+
     /// A leg holding both a copy and a takeover peels the copy off first, then
     /// hands the path back — the tee is a consumer of the audio, so detaching
     /// it after the path has already moved would stream from a leg that is
@@ -1692,6 +1771,7 @@ mod tests {
         let step = MediaStep::DetachTee {
             media_call_id: "cid".to_string(),
             from_tag: "tag".to_string(),
+            stream_id: None,
         };
         assert_eq!(
             classify_media_failure(&step, false, true, "no tee here"),

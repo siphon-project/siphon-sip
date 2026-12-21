@@ -332,8 +332,14 @@ pub fn b2bua_dial_b_leg(
         transport: mut outbound_transport,
         server_name: tls_server_name,
         verify_server: routed_verify_server,
-    } = match resolve_leg_destination(target_uri, next_hop, flow, b_leg_route, &state.dns_resolver)
-    {
+    } = match resolve_leg_destination_through(
+        target_uri,
+        next_hop,
+        flow,
+        b_leg_route,
+        leg_auth.gateway_group.as_deref(),
+        &state.dns_resolver,
+    ) {
         Ok(resolved) => resolved,
         Err(error) => {
             warn!(
@@ -424,6 +430,7 @@ pub fn b2bua_dial_b_leg(
                 routing_uri,
                 destination,
                 outbound_transport,
+                leg_auth.gateway_group.as_deref(),
                 state,
             )
         })
@@ -862,8 +869,12 @@ pub fn b2bua_dial_b_leg(
     // it would have the callee refresh.
     // A barred leg runs none, nor does a call whose timer is `"off"`, and what
     // the caller's INVITE carried is taken off (see `session_modification_bar`).
-    let session_modification =
-        branch_session_modification_for(state, session_modification, routing_uri, destination);
+    let session_modification = branch_session_modification_for(
+        state,
+        session_modification,
+        leg_auth.gateway_group.as_deref(),
+        (routing_uri, destination),
+    );
     let timer_off = per_call_override
         .as_ref()
         .is_some_and(crate::b2bua::session_timer::SessionTimerSetting::is_off);
@@ -997,6 +1008,15 @@ pub fn b2bua_dial_b_leg(
     // timeout landing during destination resolution — has nothing left to dial
     // for. Sending anyway rang the callee for a call nobody was on, with no
     // CANCEL ever coming.
+    //
+    // The leg is complete before it can be found: the hygiene-processed INVITE
+    // the 401/407 retry is rebuilt from is stashed on it, and CSeq 1 is spent
+    // (later requests on the leg use CSeq >= 2), before `add_b_leg`. A response
+    // can be handled on another thread the moment the INVITE is on the wire; a
+    // challenge from a peer answering within microseconds once found the leg
+    // without its INVITE and was forwarded as final instead of answered.
+    b_leg.b_leg_invite = Some(Arc::new(Mutex::new(b_leg_invite.clone())));
+    b_leg.dialog.local_cseq += 1;
     if !state.call_actors.add_b_leg(call_id, b_leg.clone()) {
         debug!(
             call_id = %call_id,
@@ -1042,6 +1062,11 @@ pub fn b2bua_dial_b_leg(
             "B2BUA: dialling B-leg",
         );
     }
+
+    // The window a fast peer's response can land in: the leg is on the call and
+    // the INVITE is about to leave. A test runs the response handler here.
+    #[cfg(test)]
+    before_send_hook::run(&b_leg_invite, state);
 
     // Send: over the captured flow (direct OutboundMessage, bypassing DNS/pool —
     // mirrors the proxy relay(flow=...) path) when one is attached, else via the
@@ -1123,30 +1148,20 @@ pub fn b2bua_dial_b_leg(
         );
     }
 
-    // Persist the fully hygiene-processed B-leg INVITE on the leg.
-    // The 401/407 auto-retry path rebuilds the retry from this — rebuilding
-    // from the A-leg INVITE would leak A-leg headers (Record-Route, Route,
-    // Authorization), the original Call-ID/CSeq/From-host, and the un-anchored
-    // SDP back to the B-leg. Increment B-leg local CSeq after sending the
-    // initial INVITE (CSeq 1 is now used); subsequent requests (re-INVITE,
-    // BYE, 401/407 retry) use CSeq >= 2.
-    //
-    // Also take up the CANCEL this INVITE is owed, if any (RFC 3261 §9.1 —
-    // a CANCEL copies the INVITE's Via branch and CSeq, so it can only be built
-    // once the INVITE is on the wire and its hygiene-processed form stashed):
+    // Take up the CANCEL this INVITE is owed, if any (RFC 3261 §9.1 — a CANCEL
+    // copies the INVITE's Via branch and CSeq, so it can only go once the
+    // INVITE is on the wire). The INVITE and its CSeq were stashed on the leg
+    // before `add_b_leg` (above), so nothing is stashed here:
     //  * a CANCEL was deferred onto the leg while the INVITE was being built —
     //    the caller's CANCEL, or a sibling fork branch answering; or
     //  * the call is gone — torn down between the send above and here — so no
     //    CANCEL path can still reach the leg at all.
     // The leg is found by its branch rather than taken as the last one, since
     // another leg (a fork sibling, a re-INVITE tracker) can be added meanwhile.
-    let stored_invite = Arc::new(Mutex::new(b_leg_invite));
     let cancel_now: Option<Leg> = match state.call_actors.get_call_mut(call_id) {
         Some(mut call) => call
             .find_b_leg_by_branch_mut(&branch)
             .and_then(|(_, stashed)| {
-                stashed.dialog.local_cseq += 1;
-                stashed.b_leg_invite = Some(stored_invite.clone());
                 if stashed.pending_cancel {
                     stashed.pending_cancel = false;
                     Some(stashed.clone())
@@ -1154,12 +1169,7 @@ pub fn b2bua_dial_b_leg(
                     None
                 }
             }),
-        None => {
-            let mut orphan = b_leg.clone();
-            orphan.dialog.local_cseq += 1;
-            orphan.b_leg_invite = Some(stored_invite.clone());
-            Some(orphan)
-        }
+        None => Some(b_leg.clone()),
     };
 
     if let Some(leg) = cancel_now {
@@ -1662,5 +1672,34 @@ mod tests {
         let rendered = format!("{:?}", hostname_destination(true));
         assert!(!rendered.contains("secret123"), "{rendered}");
         assert!(rendered.contains("trunk1"), "the username is not a secret");
+    }
+}
+
+/// A test-only seam in the window between a B-leg going on its call and its
+/// INVITE leaving, where a response from a peer that answers within
+/// microseconds is handled on another thread. Thread-local, so tests running in
+/// parallel never see each other's hook.
+#[cfg(test)]
+pub(crate) mod before_send_hook {
+    use crate::dispatcher::DispatcherState;
+    use crate::sip::message::SipMessage;
+    use std::cell::RefCell;
+
+    type Hook = Box<dyn FnOnce(&SipMessage, &DispatcherState)>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = RefCell::new(None);
+    }
+
+    /// Run `hook` once, with the INVITE about to leave, on this thread's next
+    /// B-leg send.
+    pub(crate) fn set(hook: impl FnOnce(&SipMessage, &DispatcherState) + 'static) {
+        HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(super) fn run(invite: &SipMessage, state: &DispatcherState) {
+        if let Some(hook) = HOOK.with(|slot| slot.borrow_mut().take()) {
+            hook(invite, state);
+        }
     }
 }

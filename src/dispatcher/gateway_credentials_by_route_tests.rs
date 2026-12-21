@@ -158,7 +158,7 @@ fn routed_through(group: &str) -> crate::lcr::Route {
 }
 
 /// A caller's call on a dispatcher whose gateways are `gateway`.
-fn call_on(gateway: Arc<DispatcherManager>) -> Sequence {
+pub(super) fn call_on(gateway: Arc<DispatcherManager>) -> Sequence {
     let mut sequence = Sequence::new_call("");
     sequence.dispatcher.state.gateway = Some(gateway);
     sequence
@@ -166,7 +166,7 @@ fn call_on(gateway: Arc<DispatcherManager>) -> Sequence {
 
 /// Ring `legs` from `sequence`'s call in parallel, each to `address` through
 /// its own [`LegAuth`]: the INVITEs, in the order they were sent.
-fn fork(sequence: &Sequence, legs: &[(&str, LegAuth)]) -> Vec<SipMessage> {
+pub(super) fn fork(sequence: &Sequence, legs: &[(&str, LegAuth)]) -> Vec<SipMessage> {
     {
         let guard = sequence.invite.lock().expect("the A-leg INVITE lock");
         for (address, leg_auth) in legs {

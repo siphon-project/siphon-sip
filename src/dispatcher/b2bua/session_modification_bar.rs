@@ -30,20 +30,20 @@ pub fn bars_session_modification(state: &DispatcherState, leg: &Leg) -> bool {
 
 /// The session modification of a B-leg siphon is about to dial toward
 /// `routing_uri` at `destination`: what a controller named for the branch,
-/// else barred where the gateway group the leg faces bars it.
+/// else barred where the gateway group the leg faces bars it (`group`, the one
+/// the leg was routed through, when it is known).
 pub fn branch_session_modification_for(
     state: &DispatcherState,
     named: Option<SessionModification>,
-    routing_uri: &str,
-    destination: std::net::SocketAddr,
+    group: Option<&str>,
+    (routing_uri, destination): (&str, std::net::SocketAddr),
 ) -> SessionModification {
     if let Some(named) = named {
         return named;
     }
-    let barred = state
-        .gateway
-        .as_ref()
-        .is_some_and(|gateway| gateway.bars_session_modification_toward(routing_uri, destination));
+    let barred = state.gateway.as_ref().is_some_and(|gateway| {
+        gateway.bars_session_modification_via_group(group, routing_uri, destination)
+    });
     if barred {
         SessionModification::Barred
     } else {
@@ -58,10 +58,11 @@ pub fn branch_session_modification_for(
 pub fn originated_session_modification(
     state: &DispatcherState,
     named: Option<SessionModification>,
-    (routing_uri, destination): (&str, std::net::SocketAddr),
+    group: Option<&str>,
+    next_hop: (&str, std::net::SocketAddr),
     session_timer: Option<&crate::b2bua::session_timer::SessionTimerSetting>,
 ) -> (SessionModification, bool) {
-    let setting = branch_session_modification_for(state, named, routing_uri, destination);
+    let setting = branch_session_modification_for(state, named, group, next_hop);
     let timer_off = setting.is_barred() || session_timer.is_some_and(|timer| timer.is_off());
     (setting, timer_off)
 }

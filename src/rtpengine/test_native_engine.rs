@@ -47,6 +47,7 @@ use tokio::net::TcpListener;
 use super::MediaBackend;
 
 mod answer_local;
+mod capture;
 mod data_channel;
 mod live_source;
 mod offer_local;
@@ -68,6 +69,10 @@ use renumber::native_engine_sdp;
 use result::accepted_result;
 use split::SplitModel;
 pub(crate) use split::NATIVE_ENGINE_WS_SPLIT;
+
+/// What `node_info` lists when the engine keeps several tees on a call, each
+/// named by its `stream_id`.
+pub(crate) const NATIVE_ENGINE_WS_TEE_STREAMS: &str = "ws_tee_streams";
 
 /// The SDP the engine returns for every `offer` and `reoffer`: the relay side
 /// it presents to the leg the offer is for, on an address of its own.
@@ -167,6 +172,9 @@ pub(crate) struct NativeCommand {
     pub(crate) association: Option<siphon_rtp_proto::Association>,
     /// The SDP an `offer`, `answer` or `reoffer` carried, as sent.
     pub(crate) sdp: Option<String>,
+    /// The tee an `attach_ws_tee` or `detach_ws_tee` named (`stream_id`);
+    /// `None` is the call's default tee.
+    pub(crate) stream_id: Option<String>,
 }
 
 /// What the engine makes of a command on a call `offer_far` grew (or the
@@ -498,6 +506,17 @@ impl X3Model {
             Command::ConferenceLeave { .. } if refuse_next("conference_leave") => {
                 Some("conference_leave: refused for the test".to_string())
             }
+            // An engine that listed capture and still refuses it (its spool
+            // went away, its ceiling was lowered).
+            Command::Offer { profile, .. } | Command::Answer { profile, .. }
+                if profile.capture.is_some() && refuse_next("capture") =>
+            {
+                Some(
+                    "offer: capture: this node has no pcap spool (set pcap_spool_dir), so it \
+                     does not capture"
+                        .to_string(),
+                )
+            }
             Command::Reoffer { .. } if refuse_next("reoffer") => {
                 Some("reoffer: refused for the test".to_string())
             }
@@ -745,6 +764,10 @@ fn recording_id_for(
 /// A recording on a call the engine holds: `detail` is the file it writes.
 fn recording_command(command: &Command) -> (Option<Recorded>, Option<String>, bool, bool) {
     match command {
+        // A capture verb on a call the engine holds.
+        Command::StartCapture(_) | Command::StopCapture(_) => {
+            (capture::record(command), None, false, true)
+        }
         Command::StartRecording {
             call_id,
             from_tag,
@@ -791,7 +814,9 @@ fn recording_command(command: &Command) -> (Option<Recorded>, Option<String>, bo
         command @ (Command::AddRecordingSource { .. } | Command::RemoveRecordingSource { .. }) => {
             (live_source::recorded(command), None, false, true)
         }
-        Command::DetachWsTee { call_id, from_tag } => (
+        Command::DetachWsTee {
+            call_id, from_tag, ..
+        } => (
             Some(Recorded::new("detach_ws_tee", call_id, from_tag)),
             None,
             false,
@@ -951,6 +976,14 @@ impl NativeTestEngine {
     pub(crate) async fn start_with_ws_split() -> NativeTestEngine {
         let mut features = NATIVE_ENGINE_FEATURES.to_vec();
         features.push(NATIVE_ENGINE_WS_SPLIT);
+        NativeTestEngine::start_with_features(&features).await
+    }
+
+    /// [`NativeTestEngine::start`] for an engine that lists `ws_tee_streams`:
+    /// it keeps several tees on a call, each named by its `stream_id`.
+    pub(crate) async fn start_with_ws_tee_streams() -> NativeTestEngine {
+        let mut features = NATIVE_ENGINE_FEATURES.to_vec();
+        features.push(NATIVE_ENGINE_WS_TEE_STREAMS);
         NativeTestEngine::start_with_features(&features).await
     }
 

@@ -3593,10 +3593,18 @@ jobs:
     # over the runner's 16 GB, and the runner was shut down mid-compile. 16
     # units without debug info peak at ~12.6 GB and build in about half the time.
     # -Cdebuginfo=0 goes through the bundle action, which owns RUSTFLAGS.
+    # The nightly is pinned: nightly-2026-12-18 refuses two async blocks in
+    # the crate with "higher-ranked lifetime error" / "lifetime bound not
+    # satisfied" (rust-lang/rust#100013's known limitation), which stable and
+    # nightly-2026-12-17 accept. Move the pin forward deliberately.
+    env:
+      FUZZ_TOOLCHAIN: nightly-2026-12-17
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # nightly
+        with:
+          toolchain: ${{ env.FUZZ_TOOLCHAIN }}
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
@@ -3608,13 +3616,13 @@ jobs:
         run: cargo install cargo-fuzz
 
       - name: Run fuzz target — SIP parser (60s)
-        run: cargo +nightly fuzz run --codegen-units 16 sip_parser_fuzz -- -max_total_time=60
+        run: cargo +"$FUZZ_TOOLCHAIN" fuzz run --codegen-units 16 sip_parser_fuzz -- -max_total_time=60
 
       - name: Run fuzz target — stream framing (60s)
-        run: cargo +nightly fuzz run --codegen-units 16 stream_framing_fuzz -- -max_total_time=60
+        run: cargo +"$FUZZ_TOOLCHAIN" fuzz run --codegen-units 16 stream_framing_fuzz -- -max_total_time=60
 
       - name: Run fuzz target — framer/parser agreement (60s)
-        run: cargo +nightly fuzz run --codegen-units 16 framing_parser_agreement_fuzz -- -max_total_time=60
+        run: cargo +"$FUZZ_TOOLCHAIN" fuzz run --codegen-units 16 framing_parser_agreement_fuzz -- -max_total_time=60
 
   # ── SIPp IPsec VoLTE test (self-hosted) ────────────────────────────────
   # IPsec XFRM SA installation needs CAP_NET_ADMIN, which GitHub-hosted runners

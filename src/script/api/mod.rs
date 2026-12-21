@@ -37,6 +37,7 @@ pub mod log;
 pub mod metrics;
 mod notify_headers;
 pub mod numbers;
+mod pcap_capture;
 pub mod presence;
 pub mod proxy_utils;
 pub mod qos;

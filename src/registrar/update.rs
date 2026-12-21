@@ -51,6 +51,9 @@ pub(crate) struct ContactUpdate {
     /// the binding from this REGISTER only, never carried over from the one it
     /// replaces.
     pub auth_user: Option<String>,
+    /// The digest credential this REGISTER verified with (username as sent,
+    /// realm). Recorded from this REGISTER only, like `auth_user`.
+    pub auth_credential: Option<(String, Option<String>)>,
 }
 
 /// What one staged Contact owes once the new binding list is committed.
@@ -259,6 +262,7 @@ impl Registrar {
             flow,
             params,
             auth_user,
+            auth_credential,
         } = update;
 
         if expires_secs > 0 && expires_secs < self.config.min_expires {
@@ -336,7 +340,7 @@ impl Registrar {
             inbound_connection_id,
             params,
             kind: ContactKind::Ue,
-            auth_user: auth_user.map(String::into_boxed_str),
+            auth: super::BindingAuth::new(auth_user, auth_credential),
         };
 
         // Replace the binding with the same +sip.instance first (RFC 5627 §4.2:
@@ -516,22 +520,40 @@ impl Registrar {
             .trim_start_matches('<')
             .trim_end_matches('>');
         let parsed = parse_contact_target(contact_uri).map(|uri| uri.to_string());
-        let matches = |uri: &SipUri| {
-            let stored = uri.to_string();
+        let matches = |contact: &Contact| {
+            let stored = contact.uri.to_string();
             stored == raw || parsed.as_deref() == Some(stored.as_str())
         };
+        !self.remove_bindings_where(aor, matches).is_empty()
+    }
 
+    /// Remove the UE bindings of `aor` that `doomed` picks, carried out as
+    /// [`remove_contact`](Self::remove_contact) describes: indexes, backend,
+    /// `Deregistered`, and the AoR itself once no UE binding is left. Returns
+    /// the Contact URIs removed; none removed changes nothing and emits nothing.
+    ///
+    /// The pick runs under the AoR's shard lock against the bindings held at
+    /// that moment, so a binding a REGISTER replaced in the meantime is judged
+    /// as it is now, never as a lookup saw it before.
+    pub(super) fn remove_bindings_where(
+        &self,
+        aor: &str,
+        doomed: impl Fn(&Contact) -> bool,
+    ) -> Vec<String> {
+        let picks = |contact: &Contact| contact.kind == ContactKind::Ue && doomed(contact);
         let primary = self.resolve_alias(aor);
         let aor = primary.as_str();
         let Entry::Occupied(mut entry) = self.bindings.entry(aor.to_string()) else {
-            return false;
+            return Vec::new();
         };
-        if !entry
+        let removed_uris: Vec<String> = entry
             .get()
             .iter()
-            .any(|contact| contact.kind == ContactKind::Ue && matches(&contact.uri))
-        {
-            return false;
+            .filter(|contact| picks(contact))
+            .map(|contact| contact.uri.to_string())
+            .collect();
+        if removed_uris.is_empty() {
+            return removed_uris;
         }
 
         let indexed = self.contact_index.keys_of(entry.get());
@@ -539,7 +561,7 @@ impl Registrar {
         let mut stale_connections = Vec::new();
         let contacts = entry.get_mut();
         contacts.retain(|contact| {
-            let removed = contact.kind == ContactKind::Ue && matches(&contact.uri);
+            let removed = picks(contact);
             if removed {
                 retire(contact, &mut stale_tokens, &mut stale_connections);
             }
@@ -579,7 +601,7 @@ impl Registrar {
             sequence,
             None,
         );
-        true
+        removed_uris
     }
 
     /// Remove the live UE bindings of `aor` (implicit-set aliases resolved, as
@@ -685,6 +707,7 @@ mod tests {
             flow: FlowCapture::default(),
             params: Vec::new(),
             auth_user: None,
+            auth_credential: None,
         }
     }
 
@@ -704,7 +727,7 @@ mod tests {
             .unwrap();
         registrar.set_associated_uris(aor, vec![aor.to_string(), alias.to_string()]);
 
-        assert_eq!(registrar.lookup(aor)[0].auth_user.as_deref(), Some(impi));
+        assert_eq!(registrar.lookup(aor)[0].auth_user(), Some(impi));
         assert!(registrar.is_registered_by(aor, impi));
         assert!(registrar.is_registered_by(alias, impi));
         assert!(!registrar.is_registered_by(aor, "001010000000002@ims.example.com"));
@@ -735,7 +758,7 @@ mod tests {
             .apply_register(aor, vec![update("192.0.2.10", 3600)], false)
             .unwrap();
 
-        assert_eq!(registrar.lookup(aor)[0].auth_user, None);
+        assert_eq!(registrar.lookup(aor)[0].auth_user(), None);
         assert!(!registrar.is_registered_by(aor, impi));
     }
 

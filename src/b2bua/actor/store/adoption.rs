@@ -187,6 +187,13 @@ impl CallActorStore {
         // The far party's dialog is the caller dialog of the call now.
         self.registry
             .register_call_id(&swap.a_call_id, call_id, LegSide::A);
+        // Its capture follows: the call is now known by the far party's Call-ID.
+        // (its own file, as a leg of the call), and the party it replaced is
+        // out of the call: its file is finished.
+        crate::pcap_spool::adopt_leg(&[&swap.previous_a_call_id], &swap.a_call_id);
+        if swap.previous_a_call_id != swap.a_call_id {
+            crate::pcap_spool::end_leg(&swap.previous_a_call_id);
+        }
         self.registry.remove_branch(&swap.replaced.branch);
         let replaced_call_id = &swap.replaced.dialog.call_id;
         if !replaced_on_a_leg && *replaced_call_id != swap.a_call_id {

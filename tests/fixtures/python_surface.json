@@ -241,6 +241,21 @@
         "doc": "Call-ID header value.",
         "kind": "getset_descriptor"
       },
+      "capture": {
+        "doc": "Decide whether this call's SIP signalling is captured to the pcap spool",
+        "kind": "method_descriptor",
+        "sig": "($self, enabled=True, media=None, payload=None)"
+      },
+      "capture_start": {
+        "doc": "Start capturing a call that is already up, from now on: the messages",
+        "kind": "method_descriptor",
+        "sig": "($self, media=None, payload=None)"
+      },
+      "capture_stop": {
+        "doc": "Stop capturing this call: its file is finished (renamed to `.pcap`) a",
+        "kind": "method_descriptor",
+        "sig": "($self)"
+      },
       "conference": {
         "doc": "The room this call is seated in, as `(conference_id, owner_call_id)`, or",
         "kind": "getset_descriptor"
@@ -509,6 +524,10 @@
       },
       "auth_user": {
         "doc": "Identity the REGISTER that stored this binding authenticated as: its",
+        "kind": "getset_descriptor"
+      },
+      "auth_username": {
+        "doc": "The digest username that REGISTER verified with, exactly as the device",
         "kind": "getset_descriptor"
       },
       "client_transport": {
@@ -2117,6 +2136,10 @@
         "doc": "Authenticated username (set after digest auth succeeds).",
         "kind": "getset_descriptor"
       },
+      "auth_username": {
+        "doc": "The digest username the request verified with, exactly as the device",
+        "kind": "getset_descriptor"
+      },
       "body": {
         "doc": "Message body as bytes, or None if empty.",
         "kind": "getset_descriptor"
@@ -2124,6 +2147,11 @@
       "call_id": {
         "doc": "Call-ID header value.",
         "kind": "getset_descriptor"
+      },
+      "capture": {
+        "doc": "Decide whether this call's SIP signalling is captured to the pcap spool",
+        "kind": "method_descriptor",
+        "sig": "($self, enabled=True, media=None, payload=None)"
       },
       "client_is_secure": {
         "doc": "Whether the client reached siphon over a secure transport.",

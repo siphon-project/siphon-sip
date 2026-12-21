@@ -24,6 +24,8 @@ pub struct CallHandlerOutcome {
     /// Outbound digest credentials for the B-leg 401/407 retry.
     pub credentials: Option<Arc<crate::auth::StoredCredentials>>,
     pub li_record: bool,
+    /// `call.capture()`: `Some` overrides the pcap spool default either way.
+    pub capture: Option<crate::pcap_spool::CaptureDecision>,
     pub preserve_call_id: bool,
     pub policy_input: Option<crate::script::api::call::HeaderPolicyInput>,
     pub from_host_override: Option<String>,
@@ -71,6 +73,7 @@ impl CallHandlerOutcome {
                 })
             }),
             li_record: call.li_record(),
+            capture: call.capture_decision(),
             preserve_call_id: call.preserve_call_id(),
             policy_input: call.header_policy_input().cloned(),
             from_host_override: call.from_host_override().map(String::from),
@@ -505,6 +508,10 @@ pub fn handle_b2bua_invite(inbound: InboundMessage, message: SipMessage, state: 
         return;
     };
 
+    // Past every refusal that comes ahead of the script: with the default on,
+    // the call's capture opens here, so the 100 below is in the file.
+    super::capture::open_on_receipt(crate::pcap_spool::CaptureMode::B2bua, &inbound, &message);
+
     // Send 100 Trying immediately to suppress A-leg retransmissions
     // (RFC 3261 §8.2.6.1: SHOULD send 100 within 200ms for INVITE)
     let trying = build_response(
@@ -783,6 +790,7 @@ pub fn handle_b2bua_invite(inbound: InboundMessage, message: SipMessage, state: 
     // Who the caller authenticated as, if the script challenged it: what a
     // registered phone's own call is recognised by (`watch_caller_dialog`).
     let auth_user = outcome.auth_user.clone();
+    super::capture::begin_a_leg_capture(&sip_call_id, outcome.capture, &inbound);
     apply_handler_side_state(&call_id, outcome, state);
 
     // The script took a dialog over itself (`call.take_over()`), for whatever
@@ -1397,6 +1405,7 @@ pub fn apply_handler_side_state(
         timer_override,
         credentials,
         li_record,
+        capture,
         preserve_call_id,
         policy_input,
         from_host_override,
@@ -1417,6 +1426,14 @@ pub fn apply_handler_side_state(
         if let Some(mut session) = state.cdr_sessions.get_mut(call_id) {
             session.set_auth_user(auth_user.clone());
         }
+    }
+
+    // `call.capture()` from a handler that runs after the INVITE (the
+    // `@b2bua.on_failure` re-route): the capture starts or stops now. The
+    // INVITE-time decision was applied by `handle_b2bua_invite`, which holds the
+    // INVITE to write first; both are idempotent.
+    if let Some(decision) = capture {
+        super::capture::apply_capture_decision(call_id, decision, state);
     }
 
     // Resolve script-side header policy input into a per-call ResolvedPolicy.

@@ -869,6 +869,7 @@ fn media_session_store_lifecycle() {
         profile: "srtp_to_rtp".to_string(),
         ws_uri: None,
         ws_tee: None,
+        ws_tee_streams: Default::default(),
         ws_bridge_attached: false,
         ws_split_attached: false,
         bridge_sides: None,

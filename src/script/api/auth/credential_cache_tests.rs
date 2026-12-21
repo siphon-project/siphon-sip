@@ -163,6 +163,8 @@ async fn the_database_cache_is_keyed_by_realm() {
         ha1: true,
         cache_ttl_secs: 300,
         timeout_ms: 2000,
+        identity_column: None,
+        expires_column: None,
     });
     auth.store_credential(
         &CredentialKey::new(REALM_A, "1001", Some("ha1_md5")),

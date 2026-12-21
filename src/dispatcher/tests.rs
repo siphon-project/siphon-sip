@@ -7945,6 +7945,7 @@ fn media_session_fixture(call_id: &str) -> crate::rtpengine::session::MediaSessi
         profile: "srtp_to_rtp".to_string(),
         ws_uri: None,
         ws_tee: None,
+        ws_tee_streams: Default::default(),
         ws_bridge_attached: false,
         ws_split_attached: false,
         bridge_sides: None,

@@ -34,12 +34,25 @@ pub(super) fn group_socket(
     destination: SocketAddr,
     transport: Transport,
 ) -> Option<SendSocket> {
+    group_socket_via_group(state, target_uri, destination, transport, None)
+}
+
+/// [`group_socket`] for a request on a leg routed through the gateway group
+/// `group`, when it is known: that group's listener, never another group's on
+/// a host they share.
+pub(super) fn group_socket_via_group(
+    state: &DispatcherState,
+    target_uri: &str,
+    destination: SocketAddr,
+    transport: Transport,
+    group: Option<&str>,
+) -> Option<SendSocket> {
     let manager = state
         .gateway
         .as_ref()
         .filter(|manager| manager.has_call_listeners())?;
     let host_port = crate::gateway::extract_address_from_uri(target_uri);
-    let listener = manager.call_listener_for(&host_port, destination)?;
+    let listener = manager.call_listener_via_group(group, &host_port, destination)?;
     state.listener_registry.resolve(transport, listener)
 }
 

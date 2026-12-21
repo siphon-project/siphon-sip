@@ -407,7 +407,7 @@ impl PyAuth {
 
         match record_nonce_count(&answer.nonce, verified.nonce_count, nonce_lifetime) {
             NonceCount::Accepted => {
-                request.set_auth_user(answer.username.clone());
+                request.set_authenticated(answer.username.clone(), Some(answer.realm.clone()));
                 request
                     .push_reply_header_replace("Authentication-Info", verified.authentication_info);
                 Ok(true)

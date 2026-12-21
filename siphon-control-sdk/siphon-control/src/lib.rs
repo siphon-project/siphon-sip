@@ -180,7 +180,7 @@ pub(crate) fn json_to_py(py: Python<'_>, value: &serde_json::Value) -> PyResult<
     Ok(json.call_method1("loads", (text,))?.unbind())
 }
 
-fn py_to_json(object: &Bound<'_, PyAny>) -> PyResult<serde_json::Value> {
+pub(crate) fn py_to_json(object: &Bound<'_, PyAny>) -> PyResult<serde_json::Value> {
     if object.is_none() {
         return Ok(serde_json::Value::Null);
     }
@@ -350,8 +350,9 @@ impl ControlClient {
     ///
     /// Each contact carries `uri`, `expires`, `q`, `received` (where the
     /// REGISTER came from), `transport`, `client_transport` (only when a front
-    /// declared a different one), `instance`, `reg_id`, `path`, `call_id` and
-    /// `cseq`. Every page is fetched and merged, keeping the first page's
+    /// declared a different one), `instance`, `reg_id`, `path`, `call_id`,
+    /// `cseq`, and when it authenticated `auth_user`, `auth_username` (the
+    /// digest username, verbatim) and `auth_realm`. Every page is fetched and merged, keeping the first page's
     /// `seq`. Ask on connecting and whenever a `RegistrationChanged` `seq`
     /// skips a number: replace your copy with the reply and apply only events
     /// numbered above its `seq`.

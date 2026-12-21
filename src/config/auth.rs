@@ -231,6 +231,59 @@ pub struct DatabaseAuthConfig {
     /// Per-query deadline in milliseconds, connection included.
     #[serde(default = "default_auth_query_timeout_ms")]
     pub timeout_ms: u64,
+    /// A text column of the query's result naming the identity the credential
+    /// belongs to. When set, a digest that verifies sets `request.auth_user`
+    /// to it (NULL keeps the digest username), while `request.auth_username`
+    /// and the binding keep the username the device sent. That is how several
+    /// credentials (a desk phone, a softphone, an app) register one AoR with
+    /// `registrar.enforce_auth_aor_match` on and no script logic. Cached with
+    /// the credential. Unset (the default), every column is a credential.
+    #[serde(default)]
+    pub identity_column: Option<String>,
+    /// A `timestamptz` column of the query's result: when the credential stops
+    /// verifying. At or after it the digest is refused, cached or not, and a
+    /// cached credential is kept no longer than it (the cache TTL is the
+    /// shorter of `cache_ttl_secs` and the time left). NULL never expires.
+    /// Unset (the default), credentials do not expire.
+    #[serde(default)]
+    pub expires_column: Option<String>,
+}
+
+impl DatabaseAuthConfig {
+    /// What makes this block unable to answer a lookup correctly, if anything.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        if !self.query.contains("$1") {
+            return Err(format!(
+                "auth.database.query does not reference $1, so the digest username is never \
+                 bound and the same credential would be returned for every subscriber. \
+                 Query: {:?}",
+                self.query
+            ));
+        }
+        if self
+            .identity_column
+            .as_deref()
+            .is_some_and(|column| column.trim().is_empty())
+        {
+            return Err(
+                "auth.database.identity_column is empty: name the column of the \
+                        query's result that holds the identity, or leave it out."
+                    .to_string(),
+            );
+        }
+        match self.expires_column.as_deref() {
+            Some(column) if column.trim().is_empty() => Err(
+                "auth.database.expires_column is empty: name the timestamptz column of the \
+                 query's result that holds when the credential expires, or leave it out."
+                    .to_string(),
+            ),
+            Some(column) if self.identity_column.as_deref() == Some(column) => Err(format!(
+                "auth.database.expires_column and identity_column both name {column:?}: one \
+                 column cannot be the identity and the expiry."
+            )),
+            _ => Ok(()),
+        }
+    }
 }
 
 fn default_auth_query() -> String {

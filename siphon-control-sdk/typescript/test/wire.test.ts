@@ -919,6 +919,39 @@ describe("Call verbs map to the in-process-mirrored wire verbs", () => {
     ]);
   });
 
+  it("stream: a bridge carries its metadata object as is, and a bad one never leaves", async () => {
+    const transport = new RecordingTransport();
+    const call = makeCall(transport);
+    await call.streamStart("wss://ai.example/agent", {
+      mode: "bridge",
+      metadata: { reason: "breakout", queue: "q1" },
+    });
+    await expect(
+      call.streamStart("wss://ai.example/agent", {
+        mode: "bridge",
+        metadata: ["breakout"] as unknown as Record<string, unknown>,
+      }),
+    ).rejects.toThrow(TypeError);
+    const oversized = call.streamStart("wss://ai.example/agent", {
+      mode: "bridge",
+      metadata: { note: "x".repeat(5000) },
+    });
+    await expect(oversized).rejects.toThrow(RangeError);
+    await expect(oversized).rejects.not.toThrow("xxxxxxxxxx");
+    expect(transport.calls).toEqual([
+      {
+        module: MODULE_SIP,
+        verb: "stream_start",
+        target: { channel: "ch1" },
+        args: {
+          ws_uri: "wss://ai.example/agent",
+          mode: "bridge",
+          metadata: { reason: "breakout", queue: "q1" },
+        },
+      },
+    ]);
+  });
+
   it("stream — the mode always rides the frame, a tee carries its sample rate", async () => {
     const transport = new RecordingTransport();
     const call = makeCall(transport);
@@ -952,6 +985,31 @@ describe("Call verbs map to the in-process-mirrored wire verbs", () => {
       },
       { module: MODULE_SIP, verb: "stream_stop", target: { channel: "ch1" }, args: { mode: "tee" } },
       { module: MODULE_SIP, verb: "stream_stop", target: { channel: "ch1" }, args: { mode: "bridge" } },
+    ]);
+  });
+
+  it("stream: a named tee carries its stream_id on start and stop, the default tee none", async () => {
+    const transport = new RecordingTransport();
+    const call = makeCall(transport);
+    await call.streamStart("wss://asr.example/t", { streamId: "transcript" });
+    await call.streamStart("wss://assist.example/a", { direction: "caller", streamId: "agent-assist" });
+    await call.streamStop({ streamId: "transcript" });
+    await call.streamStop();
+    expect(transport.calls).toEqual([
+      {
+        module: MODULE_SIP,
+        verb: "stream_start",
+        target: { channel: "ch1" },
+        args: { ws_uri: "wss://asr.example/t", mode: "tee", stream_id: "transcript" },
+      },
+      {
+        module: MODULE_SIP,
+        verb: "stream_start",
+        target: { channel: "ch1" },
+        args: { ws_uri: "wss://assist.example/a", mode: "tee", direction: "caller", stream_id: "agent-assist" },
+      },
+      { module: MODULE_SIP, verb: "stream_stop", target: { channel: "ch1" }, args: { mode: "tee", stream_id: "transcript" } },
+      { module: MODULE_SIP, verb: "stream_stop", target: { channel: "ch1" }, args: { mode: "tee" } },
     ]);
   });
 

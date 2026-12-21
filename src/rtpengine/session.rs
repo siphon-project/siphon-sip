@@ -40,6 +40,14 @@ pub struct MediaSession {
     /// bridge time — the wrong verb succeeds harmlessly and the media path the
     /// bridge was about to renegotiate is still owned by the WebSocket server.
     pub ws_tee: Option<String>,
+    /// The **named** WebSocket tees on this session, by `stream_id`, each
+    /// with the URI it streams to. A call can carry several tees at once (one
+    /// transcribed, one sent to a second listener); [`MediaSession::ws_tee`]
+    /// stays the call's default tee, the one attached without a name, which a
+    /// named one never replaces. Bounded by the engine
+    /// ([`siphon_rtp_proto::MAX_WS_TEES_PER_CALL`]), and dropped with the
+    /// session.
+    pub ws_tee_streams: std::collections::BTreeMap<String, String>,
     /// Whether a WebSocket **takeover bridge** was attached to this session
     /// *mid-call* (`attach_ws_bridge`) rather than negotiated through the
     /// profile's `ws_uri`.
@@ -182,7 +190,7 @@ impl MediaSession {
         if self.ws_bridge_attached || self.ws_uri.is_some() {
             streams.push("bridge");
         }
-        if self.ws_tee.is_some() {
+        if self.ws_tee.is_some() || !self.ws_tee_streams.is_empty() {
             streams.push("tee");
         }
         if self.ws_split_attached {
@@ -307,6 +315,7 @@ mod media_session_tests {
             profile: "default".to_string(),
             ws_uri: None,
             ws_tee: None,
+            ws_tee_streams: Default::default(),
             ws_bridge_attached: false,
             ws_split_attached: false,
             bridge_sides: None,
@@ -833,8 +842,31 @@ impl MediaSessionStore {
     /// conflated flag leaves the media path still owned by the WebSocket
     /// server while the plan believes it was handed back.
     pub fn set_ws_tee(&self, call_id: &str, ws_tee: Option<String>) {
-        if let Some(mut entry) = self.sessions.get_mut(call_id) {
-            entry.ws_tee = ws_tee;
+        self.set_ws_tee_stream(call_id, None, ws_tee);
+    }
+
+    /// Record a WebSocket tee attached to a session under `stream_id`, or
+    /// clear it on detach (`ws_tee` `None`). `stream_id` `None` is the call's
+    /// default tee ([`MediaSession::ws_tee`]); a named one is kept beside it in
+    /// [`MediaSession::ws_tee_streams`], so a bridge plan detaches every tee
+    /// the session carries.
+    pub fn set_ws_tee_stream(
+        &self,
+        call_id: &str,
+        stream_id: Option<&str>,
+        ws_tee: Option<String>,
+    ) {
+        let Some(mut entry) = self.sessions.get_mut(call_id) else {
+            return;
+        };
+        match (stream_id, ws_tee) {
+            (None, ws_tee) => entry.ws_tee = ws_tee,
+            (Some(stream_id), Some(ws_tee)) => {
+                entry.ws_tee_streams.insert(stream_id.to_string(), ws_tee);
+            }
+            (Some(stream_id), None) => {
+                entry.ws_tee_streams.remove(stream_id);
+            }
         }
     }
 
@@ -974,6 +1006,7 @@ mod tests {
             profile: "srtp_to_rtp".to_string(),
             ws_uri: None,
             ws_tee: None,
+            ws_tee_streams: Default::default(),
             ws_bridge_attached: false,
             ws_split_attached: false,
             bridge_sides: None,
@@ -1186,6 +1219,102 @@ mod tests {
             store.get("call-1").expect("session").ws_uri.is_some(),
             "detaching a tee must not disturb the takeover"
         );
+    }
+
+    /// A named tee sits beside the default one: setting or clearing either
+    /// leaves the other alone, and the session reports a tee while any is on.
+    #[test]
+    fn named_tees_are_tracked_beside_the_default_tee() {
+        let store = MediaSessionStore::new();
+        store.insert(make_session("call-1"));
+
+        store.set_ws_tee_stream(
+            "call-1",
+            Some("transcript"),
+            Some("wss://asr.invalid/t".to_string()),
+        );
+        let session = store.get("call-1").expect("session");
+        assert!(session.ws_tee.is_none(), "a named tee is not the default");
+        assert_eq!(
+            session.ws_tee_streams.get("transcript").map(String::as_str),
+            Some("wss://asr.invalid/t")
+        );
+        assert!(session.websocket_streams().contains(&"tee"));
+
+        store.set_ws_tee("call-1", Some("wss://asr.invalid/default".to_string()));
+        store.set_ws_tee_stream(
+            "call-1",
+            Some("agent-assist"),
+            Some("wss://assist.invalid/a".to_string()),
+        );
+        store.set_ws_tee_stream("call-1", Some("transcript"), None);
+        let session = store.get("call-1").expect("session");
+        assert_eq!(session.ws_tee.as_deref(), Some("wss://asr.invalid/default"));
+        assert_eq!(
+            session.ws_tee_streams.keys().collect::<Vec<_>>(),
+            vec!["agent-assist"]
+        );
+
+        store.set_ws_tee("call-1", None);
+        let session = store.get("call-1").expect("session");
+        assert_eq!(
+            session.ws_tee_streams.len(),
+            1,
+            "the default stop keeps named tees"
+        );
+        assert!(session.websocket_streams().contains(&"tee"));
+
+        store.set_ws_tee_stream("call-1", Some("agent-assist"), None);
+        let session = store.get("call-1").expect("session");
+        assert!(session.ws_tee_streams.is_empty());
+        assert!(!session.websocket_streams().contains(&"tee"));
+    }
+
+    /// Leak test: the per-call tee map goes with its session. After N calls
+    /// each carrying named tees end, the store is back to empty and a new
+    /// session on a reused call-id starts with no tee of a previous call.
+    #[test]
+    fn the_per_call_tee_map_drains_when_the_call_ends() {
+        let store = MediaSessionStore::new();
+        for index in 0..200 {
+            let call_id = format!("call-{index}");
+            store.insert(make_session(&call_id));
+            for stream_id in ["transcript", "agent-assist", "archive"] {
+                store.set_ws_tee_stream(
+                    &call_id,
+                    Some(stream_id),
+                    Some("wss://asr.invalid/t".to_string()),
+                );
+            }
+        }
+        let named: usize = (0..200)
+            .filter_map(|index| store.get(&format!("call-{index}")))
+            .map(|session| session.ws_tee_streams.len())
+            .sum();
+        assert_eq!(named, 600);
+
+        for index in 0..200 {
+            let removed = store.remove(&format!("call-{index}")).expect("session");
+            assert_eq!(removed.ws_tee_streams.len(), 3);
+        }
+        assert!(
+            store.is_empty(),
+            "every session drained, got {}",
+            store.len()
+        );
+
+        store.insert(make_session("call-0"));
+        assert!(
+            store
+                .get("call-0")
+                .expect("session")
+                .ws_tee_streams
+                .is_empty(),
+            "a reused call-id carries no tee of the call before it"
+        );
+        // A tee recorded for a call that is gone is not resurrected.
+        store.set_ws_tee_stream("gone", Some("transcript"), Some("wss://x.invalid".into()));
+        assert!(store.get("gone").is_none());
     }
 
     /// Only a mid-call attach is detachable, so it is tracked separately from

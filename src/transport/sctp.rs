@@ -123,6 +123,7 @@ pub async fn listen(
                         // Per-connection outbound channel
                         let (outbound_tx, mut outbound_rx) =
                             send_queue::channel(Transport::Sctp, connection_id);
+                        outbound_tx.set_endpoints(local, remote_addr);
                         connection_map.insert(connection_id, outbound_tx);
 
                         // Read task — message-oriented: each recvmsg returns one SIP message
