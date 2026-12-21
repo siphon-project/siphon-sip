@@ -13,6 +13,7 @@ import oracle_sip
 import pcapio
 import rig
 import sipp_gen
+import srtp
 from harness import call_env, siphon_config
 from rig import SIPHON_IP, UAC_IP, UAS_IP
 
@@ -56,7 +57,7 @@ def streams_spec(role, rtcp="none", text=False, audio=True, audio_send=True):
 
 def run_pyua_call(ctx, mode="b2bua", default="sip_and_media", capture="", pcap_cfg=None, engine_extra="default",
                   rtcp="none", text=False, audio=True, hold_s=1.0, engine=True, media_cfg=None, use_media=True,
-                  uac_streams=None, uas_streams=None, config_hook=None, infos=None):
+                  uac_streams=None, uas_streams=None, config_hook=None, infos=None, env_extra=None):
     ctx.start_wire_capture()
     if engine:
         extra = {"pcap_spool_dir": ctx.engine_spool_dir} if engine_extra == "default" else dict(engine_extra)
@@ -64,7 +65,7 @@ def run_pyua_call(ctx, mode="b2bua", default="sip_and_media", capture="", pcap_c
     config = siphon_config(ctx, mode=mode, default=default, media=media_cfg if media_cfg is not None else {}, pcap=pcap_cfg)
     if config_hook:
         config_hook(config)
-    siphon = ctx.start_siphon(config, env=call_env(capture, media=use_media))
+    siphon = ctx.start_siphon(config, env=dict(call_env(capture, media=use_media), **(env_extra or {})))
     target = f"sip:bob@{UAS_IP}:{ctx.uas_port};transport=udp"
     uas_spec = {"role": "uas", "local_ip": UAS_IP, "sip_port": ctx.uas_port, "siphon": [SIPHON_IP, ctx.siphon_port],
                 "log": ctx.path("uas.json"), "streams": uas_streams or streams_spec("uas", rtcp, text, audio)}
@@ -531,9 +532,130 @@ def _(ctx):
     failures, _ = oracle_sip.compare("self", [], wire_msgs)
     ctx.check("sip oracle flags a wire message missing from the spool", bool(failures), "")
 
+    # SRTP: the rig's own AES/SRTP against FIPS-197, RFC 3711 B.2/B.3 and openssl, then the wire decryptor
+    import srtp
+    problems = srtp.selftest()
+    ctx.check("srtp.py holds every known answer (FIPS-197, RFC 3711 B.2 and B.3, openssl AES-CTR)", not problems, "\n".join(problems))
+    party, engine = srtp.Context(bytes(range(16)), bytes(range(14))), srtp.Context(bytes(16), bytes(14))
+    srtp_wire = [(1.0 + 0.02 * i, gen_media.udp_frame("127.0.0.3", "127.0.0.1", 6000, 20010, party.protect(payload(i + 1)))) for i in range(3)]
+    srtp_path = ctx.path("self_srtp_wire.pcap")
+    pcapio.write_pcap(srtp_path, srtp_wire)
+    srtp_frames = pcapio.read_frames(srtp_path)
+    plain, failures, count = oracle_media.decrypt_wire(srtp_frames, rng, "127.0.0.3", party.inline(), engine.inline())
+    ctx.check("wire decryptor recovers the plaintext and the plaintext lengths",
+              not failures and count == 3 and [f.payload for f in plain] == [payload(i + 1) for i in range(3)] and
+              all(f.udp_len == 8 + len(f.payload) for f in plain), "\n".join(failures))
+    _plain, failures, _count = oracle_media.decrypt_wire(srtp_frames, rng, "127.0.0.3", engine.inline(), engine.inline())
+    ctx.check("wire decryptor flags SRTP under the wrong key", len(failures) == 3, f"{len(failures)} flagged")
+    tampered = [(ts, data[:-1] + bytes([data[-1] ^ 1])) for ts, data in srtp_wire]
+    pcapio.write_pcap(srtp_path, tampered)
+    _plain, failures, _count = oracle_media.decrypt_wire(pcapio.read_frames(srtp_path), rng, "127.0.0.3", party.inline(), engine.inline())
+    ctx.check("wire decryptor flags a tampered authentication tag", len(failures) == 3, f"{len(failures)} flagged")
+
 
 @mcase("media_sipp_pcap_play_rtp_stream")
 def _(ctx):
     """SIPp as the media source (pcap_play / rtp_stream)."""
     ctx.skip("SIPp 3.7.7 here: pcap_play needs a raw IPv4 socket (root, 'Can't create raw IPv4 socket') and the build has no "
              "rtp_stream support; media is driven by pyua.py (UDP sockets, no privilege) instead")
+
+
+# ------------------------------------------------------------------ SDES-SRTP
+
+def srtp_case(ctx, mode):
+    """Caller on SDES-SRTP (RTP/SAVP + a=crypto, RTCP on its own port), callee on plain RTP (srtp_to_rtp)."""
+    uac_streams = streams_spec("uac", rtcp="separate")
+    uac_streams["audio"]["srtp"] = True
+    uas_streams = streams_spec("uas", rtcp="separate")
+    info = run_pyua_call(ctx, mode=mode, uac_streams=uac_streams, uas_streams=uas_streams, rtcp="separate",
+                         pcap_cfg={"media_payload": dict(FULL_POLICY)},
+                         engine_extra={"pcap_spool_dir": ctx.engine_spool_dir, "pcap_audio_max": "full"},
+                         env_extra={"PCAP_E2E_PROFILE": "srtp_to_rtp"})
+    finish(ctx, info, expect_final=nfiles(mode))
+    uac = json.load(open(info["uac_log"])) if os.path.exists(info["uac_log"]) else {}
+    keys = (uac.get("srtp") or {}).get("audio") or {}
+    ctx.check("the engine answered the caller with RTP/SAVP and an AES_CM_128_HMAC_SHA1_80 a=crypto key",
+              bool(keys.get("local")) and bool(keys.get("remote")), f"{keys}")
+    if not keys.get("remote"):
+        return
+    received = uac.get("received", [])
+    ctx.check("every datagram the engine sent the caller authenticated and decrypted under the engine's key (SRTP and SRTCP)",
+              bool(received) and all(entry.get("auth") == "ok" for entry in received),
+              f"{sum(1 for e in received if e.get('auth') == 'ok')}/{len(received)} ok; "
+              f"first failure {next((e.get('auth') for e in received if e.get('auth') != 'ok'), None)}")
+    wire_frames = pcapio.read_frames(ctx.wire_path)
+    sender_ground_truth(ctx, info, wire_frames)
+    plain_wire, failures, decrypted = oracle_media.decrypt_wire(wire_frames, port_range(ctx), UAC_IP, keys["local"], keys["remote"])
+    ctx.check("every caller-side datagram on the wire is SRTP/SRTCP that verifies under the right key, both directions",
+              not failures and decrypted > 0, "\n".join(failures[:8]) or f"{decrypted} decrypted")
+    caller_wire = [f for f in wire_frames if f.proto == "udp" and UAC_IP in (f.src, f.dst) and oracle_media.is_media_frame(f, port_range(ctx))]
+    ciphertext = {f.payload for f in caller_wire}
+    plaintext = {bytes.fromhex(e["plain"]) for e in uac.get("sent", []) if "plain" in e}
+    ctx.check("the caller's hop is ciphertext on the wire (no datagram there equals the plaintext the caller protected)",
+              bool(caller_wire) and plaintext and not (plaintext & ciphertext), f"{len(caller_wire)} caller-side datagrams")
+    files = leg_files(ctx, info)
+    ctx.check(f"{nfiles(mode)} final .pcap(s) for the call", len(files) == nfiles(mode), f"{[f for f, _ in files]}")
+    for relative, doc in files:
+        path = os.path.join(ctx.spool_dir, relative)
+        tag = f"srtp[{doc.get('leg', 'call')}]"
+        failures, stats = oracle_media.compare(path, plain_wire, port_range(ctx), FULL_POLICY, party_ip=party_of(doc, mode))
+        ctx.check(f"{tag}: every packet of this leg matches the DECRYPTED wire (5-tuple, SSRC, seq, ts, PT, plaintext lengths, "
+                  f"payload bytes, UDP checksum over the plaintext); none missing", not failures, "\n".join(failures[:15]))
+        ctx.note(f"{tag}: {stats}")
+        spool_payloads = {f.payload for f in media_frames_in(ctx, path)}
+        ctx.check(f"{tag}: no SRTP ciphertext in the file", not (spool_payloads & ciphertext),
+                  f"{len(spool_payloads & ciphertext)} ciphertext payloads")
+        caller_leg = mode != "b2bua" or doc.get("leg") == "a"
+        if caller_leg:
+            kinds = stats.get("by_kind", {})
+            ctx.check(f"{tag}: caller-side RTP, DTMF and RTCP (decrypted SRTCP) all present, both directions",
+                      kinds.get("audio", 0) > 0 and kinds.get("dtmf", 0) > 0 and kinds.get("rtcp", 0) > 0 and
+                      0 < stats["of_which_engine_egress"] < stats["matched"], f"{stats}")
+        non_vacuous(ctx, path, FULL_POLICY, tag)
+        if caller_leg:
+            wireshark_reads_decrypted(ctx, path, tag, uac)
+    harness.verify_sip(ctx, label="srtp-sip", expect_files=nfiles(mode), media_range=port_range(ctx), expect_media="merged",
+                       tshark_extra=WIRESHARK_DECRYPTED)
+
+
+# The captured SDP still says RTP/SAVP (the SIP is byte-identical to the wire), so by default Wireshark
+# sets the stream up as SRTP from it and reads the last 10 plaintext bytes as an auth tag. A capture of
+# a secure call is read with SDP conversation setup off and the media port decoded as RTP.
+WIRESHARK_DECRYPTED = ("-o", "sdp.establish_conversation:FALSE")
+
+
+def wireshark_reads_decrypted(ctx, path, tag, uac):
+    """tshark, set up as the docs tell an operator, reads the secure leg as plain RTP: no SRTP fields, nothing
+    malformed, the RFC 4733 digit the caller sent, every audio payload its full plaintext size."""
+    engine_port = next((int(e["dst"][1]) for e in uac.get("sent", []) if not srtp.is_rtcp(bytes.fromhex(e["plain"]))), None)
+    if engine_port is None:
+        ctx.check(f"{tag}: caller sent RTP to an engine port", False, "")
+        return
+    args = list(WIRESHARK_DECRYPTED) + ["-d", f"udp.port=={engine_port},rtp", "-d", f"udp.port=={engine_port + 1},rtcp",
+                                        "-Y", f"udp.port=={engine_port} || udp.port=={engine_port + 1}", "-V"]
+    verbose, stderr = harness.run_tshark(path, args)
+    fields, _ = harness.run_tshark(path, list(WIRESHARK_DECRYPTED) + ["-d", f"udp.port=={engine_port},rtp",
+                                                                       "-Y", f"udp.port=={engine_port}", "-T", "fields",
+                                                                       "-e", "rtp.p_type", "-e", "rtpevent.event_id",
+                                                                       "-e", "rtp.payload"])
+    rows = [line.split("\t") + ["", "", ""] for line in fields.splitlines()]
+    audio = [r for r in rows if r[0] == "0"]
+    digits = {r[1] for r in rows if r[0] == "101" and r[1]}
+    ctx.check(f"{tag}: tshark (SDP conversation setup off) reads the secure leg as plain RTP: no SRTP fields, none malformed, "
+              f"RFC 4733 digit 5, every audio payload 160 bytes, RTCP decoded",
+              verbose and "SRTP" not in verbose and "Malformed" not in verbose and digits == {"5"} and audio and
+              all(len(r[2].replace(":", "")) == 320 for r in audio) and "Real-time Transport Control Protocol" in verbose,
+              f"{len(audio)} audio, digits {sorted(digits)}, SRTP in decode: {'SRTP' in verbose}, "
+              f"malformed: {'Malformed' in verbose}; stderr {stderr.strip()[-150:]}")
+
+
+@mcase("media_b2bua_srtp_sdes_plaintext_both_hops")
+def _(ctx):
+    """B2BUA, caller SDES-SRTP, callee RTP: the caller's file holds decrypted RTP/RTCP matching the decrypted wire, both directions."""
+    srtp_case(ctx, "b2bua")
+
+
+@mcase("media_proxy_srtp_sdes_plaintext_both_hops")
+def _(ctx):
+    """Proxy, caller SDES-SRTP, callee RTP: the call's file holds decrypted media for both hops."""
+    srtp_case(ctx, "proxy")

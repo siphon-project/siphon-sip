@@ -98,6 +98,10 @@ class Ctx:
         return self.sip_base + 2
 
     @property
+    def siphon_wss_port(self):
+        return self.sip_base + 5
+
+    @property
     def uas_port(self):
         return self.sip_base + 3
 

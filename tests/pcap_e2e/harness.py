@@ -22,6 +22,8 @@ def siphon_config(ctx, mode="b2bua", default="off", transports=("udp",), media=N
         listen["tls"] = [f"{SIPHON_IP}:{ctx.siphon_tls_port}"]
     if "ws" in transports:
         listen["ws"] = [f"{SIPHON_IP}:{ctx.siphon_ws_port}"]
+    if "wss" in transports:
+        listen["wss"] = [f"{SIPHON_IP}:{ctx.siphon_wss_port}"]
     config = {
         "listen": listen,
         "domain": {"local": ["siphon.test"]},
@@ -31,7 +33,7 @@ def siphon_config(ctx, mode="b2bua", default="off", transports=("udp",), media=N
         "log": {"level": "info", "format": "pretty"},
         "server": {"drain_secs": 1},
     }
-    if "tls" in transports:
+    if "tls" in transports or "wss" in transports:
         cert, key = rig.ensure_tls_material(ctx.dir)
         config["tls"] = {"certificate": cert, "private_key": key}
     if capture:
@@ -117,32 +119,37 @@ def folder_ok(ctx, relative, when):
     return "/".join(parts[:2]) in allowed, f"folder {'/'.join(parts[:2])} vs UTC {sorted(allowed)}"
 
 
-def tshark_sip_check(ctx, path, expected_messages):
-    """Third-party decode: tshark must read every message as SIP, none malformed, Call-IDs as expected."""
+def run_tshark(path, args):
+    """tshark over a copy of path (tshark is confined and cannot read the run directory): (stdout, stderr)."""
     import shutil
     import subprocess
     import tempfile
     work = tempfile.mkdtemp(prefix="pcap-e2e-tshark-")
     try:
-        copy = os.path.join(work, "x.pcap")  # tshark is confined and cannot read the run directory
+        copy = os.path.join(work, "x.pcap")
         shutil.copy(path, copy)
-        decode = []
-        for port in (ctx.siphon_port, ctx.siphon_tls_port, ctx.siphon_ws_port, ctx.uas_port, ctx.uac_port, ctx.uac_port + 10):
-            decode += ["-d", f"udp.port=={port},sip", "-d", f"tcp.port=={port},sip"]
-        result = subprocess.run(["tshark", "-r", copy, "-T", "fields", "-e", "sip.Call-ID", "-e", "_ws.malformed",
-                                 "-e", "sip.CSeq"] + decode,
-                                capture_output=True, text=True, env={"HOME": work, "PATH": os.environ["PATH"]}, timeout=60)
-        rows = [line.split("\t") for line in result.stdout.splitlines()]
-        rows = [r + [""] * (3 - len(r)) for r in rows]
-        decoded = [r for r in rows if r[0]]
-        malformed = [r for r in rows if r[1]]
-        ids = sorted({r[0] for r in decoded})
-        expected_ids = sorted({m.call_id for m in expected_messages})
-        ok = len(decoded) == len(expected_messages) and not malformed and ids == expected_ids
-        return ok, (f"tshark decoded {len(decoded)} SIP packets (we parsed {len(expected_messages)}), "
-                    f"{len(malformed)} malformed, Call-IDs {ids} vs {expected_ids}; stderr: {result.stderr.strip()[-200:]}")
+        result = subprocess.run(["tshark", "-r", copy] + list(args), capture_output=True, text=True,
+                                env={"HOME": work, "PATH": os.environ["PATH"]}, timeout=60)
+        return result.stdout, result.stderr
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def tshark_sip_check(ctx, path, expected_messages, extra=()):
+    """Third-party decode: tshark must read every message as SIP, none malformed, Call-IDs as expected."""
+    decode = list(extra)
+    for port in (ctx.siphon_port, ctx.siphon_tls_port, ctx.siphon_ws_port, ctx.siphon_wss_port, ctx.uas_port, ctx.uac_port, ctx.uac_port + 10):
+        decode += ["-d", f"udp.port=={port},sip", "-d", f"tcp.port=={port},sip"]
+    stdout, stderr = run_tshark(path, ["-T", "fields", "-e", "sip.Call-ID", "-e", "_ws.malformed", "-e", "sip.CSeq"] + decode)
+    rows = [line.split("\t") for line in stdout.splitlines()]
+    rows = [r + [""] * (3 - len(r)) for r in rows]
+    decoded = [r for r in rows if r[0]]
+    malformed = [r for r in rows if r[1]]
+    ids = sorted({r[0] for r in decoded})
+    expected_ids = sorted({m.call_id for m in expected_messages})
+    ok = len(decoded) == len(expected_messages) and not malformed and ids == expected_ids
+    return ok, (f"tshark decoded {len(decoded)} SIP packets (we parsed {len(expected_messages)}), "
+                f"{len(malformed)} malformed, Call-IDs {ids} vs {expected_ids}; stderr: {stderr.strip()[-200:]}")
 
 
 def parse_rfc3339(text):
@@ -240,7 +247,7 @@ def check_sidecars(ctx, label, per_file, known=(), expect_media=None, media_rang
 
 def verify_sip(ctx, label="spool", expect_files=None, tls_ports=(), ws_ports=(), encrypted_ports=(),
                exclude=None, window=None, enforce_all_wire=True, known=(), allow_missing=None, window_tolerance=None,
-               media_range=None, expect_media=None, expect_legs=None, sidecars=True, allow_empty=False):
+               media_range=None, expect_media=None, expect_legs=None, sidecars=True, allow_empty=False, tshark_extra=()):
     """Compare every final spool file with the wire. Records checks on ctx; returns spool messages per file."""
     files = spool_files(ctx)
     finals_list = [p for p in finals(files) if p not in known]
@@ -260,7 +267,7 @@ def verify_sip(ctx, label="spool", expect_files=None, tls_ports=(), ws_ports=(),
         frames, messages, problems = oracle_sip.read_spool_messages(os.path.join(ctx.spool_dir, relative), media_range)
         ctx.check(f"{label}: {os.path.basename(relative)} frame integrity", not problems, "; ".join(problems[:5]))
         per_file[relative] = messages
-        ok, detail = tshark_sip_check(ctx, os.path.join(ctx.spool_dir, relative), messages)
+        ok, detail = tshark_sip_check(ctx, os.path.join(ctx.spool_dir, relative), messages, extra=tshark_extra)
         ctx.check(f"{label}: {os.path.basename(relative)} independent decode by tshark agrees", ok, detail)
         all_spool.extend(messages)
     ctx.check(f"{label}: spool holds SIP messages", len(all_spool) > 0, f"{len(all_spool)}")
