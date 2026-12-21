@@ -13,6 +13,11 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Fixed
+
+- Proxy: a retransmission egress refuses ends the branch at once. A request relayed to a UE's protected port whose security association pair was deleted before the request was answered (a reg-event NOTIFY after a network-initiated de-registration, its pair kept only for the NOTIFY's grace) had every retransmission refused at egress (TS 33.203 clause 7.1), each one logged as `failed to enqueue outbound message: sending on a closed channel` at ERROR, until Timer F answered the branch `408`. The refusal is now a transport error: the client transaction ends (RFC 3261 §17.1.4) and the branch is answered as a `503` (§16.9), forwarded upstream as `500`. A refusal is no longer reported as a closed channel, on the first send either. The dispatcher's sends go through its own IPsec manager's egress guard.
+- HEP: an outbound message is captured once egress has taken it. A request refused at egress was captured as sent.
+
 ## [1.25.1] — 2026-12-20
 
 ### Added

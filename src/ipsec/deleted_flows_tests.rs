@@ -114,10 +114,17 @@ async fn an_in_dialog_request_to_a_deleted_pairs_port_is_refused() {
             tracing::callsite::rebuild_interest_cache();
             router
                 .send_guarded(to(destination, BYE), Some(&manager))
-                .is_err()
+                .is_err_and(|error| {
+                    error.is_refused()
+                        && error.to_string().contains("TS 33.203 clause 7.1")
+                        && !error.to_string().contains("closed channel")
+                })
         });
         let log = log.rendered();
-        assert!(refused, "refused to {destination}");
+        assert!(
+            refused,
+            "refused to {destination}, as a refusal, not a closed channel"
+        );
         assert!(
             log.contains("WARN")
                 && log.contains(&destination.to_string())

@@ -51,7 +51,21 @@ pub(super) fn p_cscf(script: &str) -> (Proxy, Arc<IpsecManager>) {
 
 /// [`p_cscf`] with `ipsec.pcscf_port_c` set to `client_ports` (YAML).
 fn p_cscf_with_client_ports(script: &str, client_ports: &str) -> (Proxy, Arc<IpsecManager>) {
+    p_cscf_built(script, client_ports, None)
+}
+
+/// [`p_cscf`] whose HEP capture goes to `hep`.
+pub(super) fn p_cscf_capturing(script: &str, hep: HepSender) -> (Proxy, Arc<IpsecManager>) {
+    p_cscf_built(script, "5064", Some(hep))
+}
+
+fn p_cscf_built(
+    script: &str,
+    client_ports: &str,
+    hep: Option<HepSender>,
+) -> (Proxy, Arc<IpsecManager>) {
     let mut dispatcher = test_dispatcher_with_script(script);
+    dispatcher.state.hep_sender = hep.map(Arc::new);
     let timers = TimerConfig::new(T1, Duration::from_millis(8), Duration::from_millis(10));
     dispatcher.state.transaction_manager = Arc::new(TransactionManager::new(timers));
     let manager = Arc::new(IpsecManager::with_test_kernel());

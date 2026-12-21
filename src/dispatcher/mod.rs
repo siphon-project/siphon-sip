@@ -56,6 +56,8 @@ mod cdr;
 mod charging;
 mod completed_invite;
 mod conference_events;
+#[cfg(test)]
+mod egress_refusal_tests;
 mod engine_channel_events;
 mod failure;
 #[cfg(test)]
