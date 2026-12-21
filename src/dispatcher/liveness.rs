@@ -253,7 +253,7 @@ async fn liveness_flow_failure_network_dereg(
                 &context,
                 &aor,
                 &contact.uri.to_string(),
-                contact.auth_user.as_deref(),
+                contact.auth_user(),
             )
             .await;
         }
@@ -688,7 +688,7 @@ pub(super) async fn liveness_dereg_contact(
     //    Service-Route is still available).  Only for a proxy-cached binding
     //    (one carrying a flow_token) under network-dereg mode.
     if network_dereg {
-        send_liveness_network_dereg(context, aor, &contact_uri, contact.auth_user.as_deref()).await;
+        send_liveness_network_dereg(context, aor, &contact_uri, contact.auth_user()).await;
     }
 
     // 2. Drop the local binding — emits Deregistered → on_change cascade.

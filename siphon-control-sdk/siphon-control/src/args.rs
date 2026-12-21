@@ -14,6 +14,7 @@ use siphon_control_client::sip::{
     SessionRefresher, SessionTimer, SourceInput, SourceOptions, StreamChannels, StreamDirection,
     StreamMode, TargetIdentity, TransferTarget,
 };
+use siphon_control_client::StreamMetadata;
 
 /// Extract one `route` target: a bare URI `str`, or a dict
 /// `{uri, next_hop?, headers?, timeout?, reroute_after_progress?, route?,
@@ -142,6 +143,8 @@ pub(crate) fn extract_dial_targets(items: &[Bound<'_, PyAny>]) -> PyResult<Vec<D
 /// `reroute_after_progress` (a `bool`, server default `True`) set `False` ends a
 /// sequential dial on this target once it has rung. `verify_server` (a bool)
 /// verifies the server certificate on the branch's outbound TLS.
+/// `gateway_group` (a `{uri}` target only, never beside `next_hop`) sends the
+/// branch through a member of that configured gateway group, as its account.
 ///
 /// A bare string is refused although the server accepts one as a URI. The two
 /// forms do entirely different things — an AoR forks to every contact over that
@@ -159,6 +162,9 @@ fn extract_dial_target(item: &Bound<'_, PyAny>) -> PyResult<DialTarget> {
     let uri = optional_string(dict, "uri")?;
     let aor = optional_string(dict, "aor")?;
     let next_hop = optional_string(dict, "next_hop")?;
+    let gateway_group = optional_string(dict, "gateway_group")?;
+    let credentials =
+        crate::credentials::extract_credentials(dict.get_item("credentials")?.as_ref())?;
     let to = optional_string(dict, "to")?;
     let contact_host = optional_string(dict, "contact_host")?;
     let contact_user = optional_string(dict, "contact_user")?;
@@ -192,9 +198,18 @@ fn extract_dial_target(item: &Bound<'_, PyAny>) -> PyResult<DialTarget> {
                 "a dial target requires a string \"uri\" or \"aor\"",
             ))
         }
+        (Some(_), None) if gateway_group.is_some() && next_hop.is_some() => {
+            // Two answers to where the branch goes; the server refuses the pair.
+            return Err(PyValueError::new_err(
+                "a dial target names \"gateway_group\" or \"next_hop\", never both: \
+                 each says where the branch goes",
+            ));
+        }
         (Some(uri), None) => DialTarget::Uri {
             uri,
             next_hop,
+            gateway_group,
+            credentials,
             headers: Vec::new(),
             identity: TargetIdentity::default(),
             to: None,
@@ -215,6 +230,15 @@ fn extract_dial_target(item: &Bound<'_, PyAny>) -> PyResult<DialTarget> {
                 return Err(PyValueError::new_err(
                     "an aor target takes no \"next_hop\": each of its branches routes \
                      over its own contact's captured flow",
+                ));
+            }
+            if gateway_group.is_some() || credentials.is_some() {
+                // A registered phone is reached over the flow it registered on,
+                // never through a trunk's group nor as an account; the server
+                // refuses either.
+                return Err(PyValueError::new_err(
+                    "an aor target takes no \"gateway_group\" or \"credentials\": each of \
+                     its branches routes over its own contact's captured flow",
                 ));
             }
             if !route.is_empty() {
@@ -498,6 +522,26 @@ pub(crate) fn extract_stream_channels(channels: Option<u8>) -> PyResult<Option<S
 
 /// Build a [`PlaySource`] from the mutually-exclusive `file` / `db_id` / `blob`
 /// kwargs (exactly one must be set — mirrors the in-process `play_media`).
+/// A bridge's `metadata`: a `dict`, checked against the same 4096-byte bound
+/// the server and the engine hold it to, so a bad one never leaves the process.
+/// The error names the size, never the content.
+pub(crate) fn extract_stream_metadata(
+    object: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Option<StreamMetadata>> {
+    let Some(object) = object.filter(|object| !object.is_none()) else {
+        return Ok(None);
+    };
+    if !object.is_instance_of::<pyo3::types::PyDict>() {
+        return Err(PyValueError::new_err(
+            "stream_start metadata must be a dict (a JSON object)",
+        ));
+    }
+    let value = crate::py_to_json(object)?;
+    StreamMetadata::try_from(value)
+        .map(Some)
+        .map_err(|error| PyValueError::new_err(format!("stream_start metadata: {error}")))
+}
+
 pub(crate) fn build_play_source(
     file: Option<String>,
     db_id: Option<u64>,
@@ -554,6 +598,13 @@ pub(crate) fn parse_peer_hangup(policy: Option<String>) -> PyResult<Option<PeerH
 /// Extract a `{name: value}` header dict into ordered string pairs.
 pub(crate) fn extract_headers(object: &Bound<'_, PyAny>) -> PyResult<Vec<(String, String)>> {
     extract_string_pairs(object, "headers")
+}
+
+/// A verb's optional `headers=`: none is no headers.
+pub(crate) fn optional_headers(
+    headers: Option<Bound<'_, PyAny>>,
+) -> PyResult<Vec<(String, String)>> {
+    headers.map_or_else(|| Ok(Vec::new()), |headers| extract_headers(&headers))
 }
 
 /// Extract a `{str: str}` dict named `what` into ordered string pairs.

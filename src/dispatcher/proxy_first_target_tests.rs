@@ -48,6 +48,7 @@ fn dial(
         send_socket: None,
         timeout: 30,
         session_modification: None,
+        gateway_group: None,
     };
     run(sequence, action);
 }

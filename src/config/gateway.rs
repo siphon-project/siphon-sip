@@ -463,7 +463,7 @@ pub struct GatewayDestConfig {
 /// password-equivalent *for that realm*, and it is bound to one hash
 /// (RFC 7616 §3.4.3), so a gateway that challenges with SHA-256 cannot be
 /// answered from an MD5 one.
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Deserialize, Clone)]
 pub struct GatewayAuthConfig {
     /// Digest username.
     pub username: String,
@@ -478,6 +478,22 @@ pub struct GatewayAuthConfig {
     /// `sha-512-256`.
     #[serde(default = "default_gateway_ha1_algorithm")]
     pub ha1_algorithm: String,
+}
+
+/// Deliberately hand-written: this sits on config that gets `Debug`-logged,
+/// and a derive would print the password and the ha1, which is
+/// password-equivalent for its realm.
+impl std::fmt::Debug for GatewayAuthConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted = |secret: &Option<String>| secret.as_ref().map(|_| "***");
+        formatter
+            .debug_struct("GatewayAuthConfig")
+            .field("username", &self.username)
+            .field("password", &redacted(&self.password))
+            .field("ha1", &redacted(&self.ha1))
+            .field("ha1_algorithm", &self.ha1_algorithm)
+            .finish()
+    }
 }
 
 fn default_gateway_ha1_algorithm() -> String {
@@ -656,4 +672,37 @@ pub fn check_probe_listener<'a>(
         }
     }
     Ok(address)
+}
+
+#[cfg(test)]
+mod auth_debug_tests {
+    use super::GatewayAuthConfig;
+
+    /// A gateway's credentials sit on config that gets `Debug`-logged: neither
+    /// its password nor its ha1 may show.
+    #[test]
+    fn a_logged_gateway_credential_never_shows_its_secret() {
+        for config in [
+            GatewayAuthConfig {
+                username: "trunk-user".to_string(),
+                password: Some("gateway-password".to_string()),
+                ha1: None,
+                ha1_algorithm: "md5".to_string(),
+            },
+            GatewayAuthConfig {
+                username: "trunk-user".to_string(),
+                password: None,
+                ha1: Some("0123456789abcdef0123456789abcdef".to_string()),
+                ha1_algorithm: "md5".to_string(),
+            },
+        ] {
+            let rendered = format!("{config:?}");
+            assert!(rendered.contains("trunk-user"), "{rendered}");
+            assert!(!rendered.contains("gateway-password"), "{rendered}");
+            assert!(
+                !rendered.contains("0123456789abcdef0123456789abcdef"),
+                "{rendered}"
+            );
+        }
+    }
 }

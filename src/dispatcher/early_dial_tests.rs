@@ -87,6 +87,7 @@ async fn answered_locally(engine: &NativeTestEngine, script: &str) -> Sequence {
         profile: "rtp_passthrough".to_string(),
         ws_uri: None,
         ws_tee: None,
+        ws_tee_streams: Default::default(),
         ws_bridge_attached: false,
         ws_split_attached: false,
         bridge_sides: None,
@@ -149,6 +150,7 @@ impl Sequence {
             send_socket: None,
             timeout: 30,
             session_modification: None,
+            gateway_group: None,
         };
         tokio::task::block_in_place(|| {
             apply_routing_action(

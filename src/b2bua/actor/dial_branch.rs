@@ -16,6 +16,9 @@ pub enum DialBranchCause {
     Answered,
     /// The far end sent a final non-2xx.
     Rejected,
+    /// It ended on a final 401 or 407: the leg had no credentials to answer
+    /// the challenge with, or the ones it had were refused.
+    Unauthorized,
     /// Nothing final arrived before the dial's (or the attempt's) ring timeout.
     Timeout,
     /// siphon CANCELled it: another branch answered or declined for all, or the
@@ -35,10 +38,21 @@ impl DialBranchCause {
         match self {
             Self::Answered => "answered",
             Self::Rejected => "rejected",
+            Self::Unauthorized => "unauthorized",
             Self::Timeout => "timeout",
             Self::Cancelled => "cancelled",
             Self::Unsent => "unsent",
             Self::BridgeFailed => "bridge_failed",
+        }
+    }
+
+    /// The cause of a branch the far end ended with a final non-2xx `status`:
+    /// a challenge nobody answered is [`Self::Unauthorized`], anything else
+    /// [`Self::Rejected`].
+    pub fn of_final_status(status: u16) -> Self {
+        match status {
+            401 | 407 => Self::Unauthorized,
+            _ => Self::Rejected,
         }
     }
 }
@@ -402,9 +416,28 @@ mod tests {
     }
 
     #[test]
+    fn an_unanswered_challenge_ends_a_branch_unauthorized() {
+        assert_eq!(
+            DialBranchCause::of_final_status(401),
+            DialBranchCause::Unauthorized
+        );
+        assert_eq!(
+            DialBranchCause::of_final_status(407),
+            DialBranchCause::Unauthorized
+        );
+        for status in [403, 404, 486, 503, 603] {
+            assert_eq!(
+                DialBranchCause::of_final_status(status),
+                DialBranchCause::Rejected
+            );
+        }
+    }
+
+    #[test]
     fn causes_have_their_wire_names() {
         assert_eq!(DialBranchCause::Answered.as_str(), "answered");
         assert_eq!(DialBranchCause::Rejected.as_str(), "rejected");
+        assert_eq!(DialBranchCause::Unauthorized.as_str(), "unauthorized");
         assert_eq!(DialBranchCause::Timeout.as_str(), "timeout");
         assert_eq!(DialBranchCause::Cancelled.as_str(), "cancelled");
         assert_eq!(DialBranchCause::Unsent.as_str(), "unsent");

@@ -36,7 +36,7 @@ fn binding(user: &str) -> Contact {
         inbound_connection_id: None,
         params: Vec::new(),
         kind: ContactKind::Ue,
-        auth_user: None,
+        auth: None,
     }
 }
 
@@ -98,6 +98,26 @@ fn a_contact_without_a_source_or_a_differing_front_omits_them() {
     let mut same = binding("carol");
     same.client_transport = same.source_transport;
     assert!(contact_payload(&same).get("client_transport").is_none());
+}
+
+/// A binding names the identity it authenticated as and the credential it
+/// verified with, so a controller can tell which device it is.
+#[test]
+fn a_contact_carries_the_credential_it_registered_with() {
+    let mut contact = binding("alice");
+    contact.auth = crate::registrar::BindingAuth::new(
+        Some("alice".to_string()),
+        Some(("alice-desk".to_string(), Some("example.com".to_string()))),
+    );
+    let payload = contact_payload(&contact);
+    assert_eq!(payload["auth_user"], "alice");
+    assert_eq!(payload["auth_username"], "alice-desk");
+    assert_eq!(payload["auth_realm"], "example.com");
+
+    let anonymous = contact_payload(&binding("bob"));
+    for key in ["auth_user", "auth_username", "auth_realm"] {
+        assert!(anonymous.get(key).is_none(), "{key} is absent when unknown");
+    }
 }
 
 fn save(registrar: &Registrar, aor: &str, user: &str) {

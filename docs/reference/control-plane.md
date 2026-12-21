@@ -290,7 +290,7 @@ what lets a refused verb be lined up against a capture, a CDR and HEP.
 
 | verb | module | args | notes |
 |---|---|---|---|
-| `originate` | sip | `{channel, to \| aor, from?, from_display?, to_display?, next_hop?, p_asserted_identity?, privacy?, headers?, sdp \| body + content_type? \| media, profile?, ws_uri?, media_flags?, timeout?, on_lost?, vars?, session_timer?, strategy?, total_timeout?, contact_host?, contact_user?, session_modification?}` | place an outbound call under a **caller-supplied** channel id; returns as soon as the INVITE is on the wire. `aor` rings every phone registered at it, each over its own flow and Path, and the first to answer becomes the channel's call (`strategy` and `total_timeout` go with `aor` only). With `media: true`, `media_flags` are merged over the profile's answer half when siphon answers the callee's 2xx offer; beside an offer of your own (`sdp` / `body`) they are `bad_request` with `reason: not_anchored`, see [per-call media flags](#per-call-media-flags). See [ringing a registered AoR](#ringing-a-registered-aor-originate-aor) |
+| `originate` | sip | `{channel, to \| aor, from?, from_display?, to_display?, next_hop?, p_asserted_identity?, privacy?, headers?, sdp \| body + content_type? \| media, profile?, ws_uri?, media_flags?, timeout?, on_lost?, vars?, session_timer?, strategy?, total_timeout?, contact_host?, contact_user?, session_modification?, gateway_group?, credentials?}` | place an outbound call under a **caller-supplied** channel id; returns as soon as the INVITE is on the wire. `aor` rings every phone registered at it, each over its own flow and Path, and the first to answer becomes the channel's call (`strategy` and `total_timeout` go with `aor` only). With `media: true`, `media_flags` are merged over the profile's answer half when siphon answers the callee's 2xx offer; beside an offer of your own (`sdp` / `body`) they are `bad_request` with `reason: not_anchored`, see [per-call media flags](#per-call-media-flags). See [ringing a registered AoR](#ringing-a-registered-aor-originate-aor). `gateway_group` names a configured gateway group the leg goes through: a member of it (lowest priority tier first, as an LCR route) is the next hop while the URI stays the Request-URI, and the leg answers 401/407 with that group's credentials alone. It is `bad_request` beside `next_hop` or on an `aor`; a group that is not configured is `not_found` and one with no member up `unavailable`, each naming the group. The leg never falls back to the URI's host; it goes with `to` only. `credentials` are the leg's own digest credentials, as on a [`dial` target](#dial--ring-while-the-caller-waits); with `to` only |
 | `answer` | sip | `{code, reason?, body?, content_type?, headers?, anchor?, profile?, ws_uri?, media_flags?, contact_host?, contact_user?}` | UAS 2xx to the parked A-leg. `headers` (here and on `ring`, `progress` and `reject`) is an object of header name to string value added to the response; a header siphon owns on it (Via, From, To, Call-ID, CSeq, Contact, Record-Route, Route, Max-Forwards, Content-Length, Content-Type, RSeq, RAck, Require, Supported, Session-Expires, Min-SE) is refused `bad_request` and nothing is sent. With `anchor` (or a `profile` / `ws_uri` / `media_flags`, which imply it) siphon synthesizes the RFC 3264 answer against the media engine and anchors the leg's audio to it in the same act — the verb form of `call.handover(answer=True, …)`, and the only way an app that took the call **un-answered** can connect it. Without a `ws_uri` the leg is anchored on the engine with **no bridge** — which is what `play`, DTMF and recording need, and what an IVR menu, a queue announcement, music on hold and a voicemail greeting all are. `siphon-rtp` only: on rtpengine / rtpproxy it answers `unavailable` rather than a 200 with nothing behind it, and on any media failure the 2xx is never sent, so the call stays parked and answerable. An INVITE that carries **no SDP** (a delayed offer, RFC 3261 §13.2.1) is answered anchored too: the media engine makes the offer (`offer_local`), siphon puts it in the 2xx, and the caller's answer in its ACK completes the engine call (`answer`), after which the call is an ordinary anchored one. The reply is sent once the 2xx is out, and a verb that needs the engine call (`play`, `record_start`, `dtmf`, `stream_start`, `hold`, a bridging `dial`, and the rest of the media verbs) waits for the ACK, up to 64*T1, before it runs; if the ACK never brings an answer the verb fails `invalid_state`, or `not_found` once the call is gone. A `ws_uri` rides in the offer: the engine dials the bot when the answer arrives, so the takeover is never attached a second time. An ACK with no SDP, an answer the engine refuses, or no ACK within 64*T1 ends the call with a BYE and deletes the engine call. It needs a siphon-rtp that lists `offer_local` (0.30 or later); on an engine that does not the answer is `unavailable`, with nothing sent and the call still parked. Anchored early media (`progress` with `anchor`) is still refused on such an INVITE, since the offer would have to ride an 18x answered by a PRACK. `media_flags` are merged over the profile's answer half for this call only (see [per-call media flags](#per-call-media-flags)); a `profile` that is not a string is `bad_request` |
 | `ring` | sip | `{reason?, headers?, contact_host?, contact_user?}` | `180 Ringing` — alerting only (RFC 3261 §13.2.1); a body is refused. `contact_host` and `contact_user` here and on `answer` / `progress` are the host and user part of siphon's Contact toward the caller (see [the caller's side](#the-callers-side)) |
 | `progress` | sip | `{code, reason?, body?, content_type?, headers?, anchor?, profile?, ws_uri?, media_flags?, contact_host?, contact_user?}` | a UAS 1xx, optionally opening an early-media path with SDP (RFC 3960 §3.1); defaults to `183 Session Progress`. `headers: {"P-Early-Media": "sendrecv"}` tells the caller's network to pass the early media it carries (RFC 5009). With `anchor` (or a `profile` / `ws_uri` / `media_flags`, which imply it) siphon synthesizes the early-media SDP against the media engine instead of taking a `body` (pass one or the other), and the later 2xx repeats that answer. An anchored progress needs a 101-199 code, since a 100 carries no body. On a media failure nothing is sent and it answers `unavailable`, with the call still parked. `media_flags` set here shape the one anchor the call gets; on an `answer` or `progress` after it they are `bad_request` with `reason: already_anchored` |
@@ -298,14 +298,14 @@ what lets a refused verb be lined up against a capture, a CDR and HEP.
 | `hangup` | sip | `{reason?}` | BYE an answered call, or reject an unanswered one |
 | `drop` | sip | `{reason?, ban?}` | abandon an **unanswered** call with no final response and no CANCEL on the wire (the `100 Trying` siphon sent when the INVITE arrived has already gone) and release it; `ban: true` also scores the caller's source toward an auto-ban; refused (`invalid_state`) on an answered call, whose dialog is owed a BYE, and on an `originate {aor}` whose phones are still ringing, whose INVITEs are owed a CANCEL (`hangup`). See [dropping unsolicited traffic](#drop--abandon-a-call-without-answering-it) |
 | `refer` | sip | `{to, replaces?}` | in-dialog REFER on the A-leg |
-| `accept_refer` | sip | `{target?, next_hop?, mode?, timeout?, profile?, number_policy?, format?, from?, from_display?, p_asserted_identity?, privacy?, headers?, contact_host?, contact_user?, session_modification?}` | accept a pending inbound REFER (from a `TransferRequested` event) and run the transfer. `mode` is `terminate`, `transparent` or `controller`; with `controller` siphon answers `202` and dials nothing, the app carries the transfer out and reports with `complete_refer` within `timeout` seconds. `timeout` belongs to `controller` alone: with `terminate`, `transparent` or no `mode` it is `bad_request`. `target` is a URI, `{uri, route?}` or `{aor}` — see [inbound REFER](#an-inbound-refer-on-a-controlled-call) |
+| `accept_refer` | sip | `{target?, next_hop?, mode?, timeout?, profile?, number_policy?, format?, from?, from_display?, p_asserted_identity?, privacy?, headers?, contact_host?, contact_user?, session_modification?, gateway_group?, credentials?}` | accept a pending inbound REFER (from a `TransferRequested` event) and run the transfer. `mode` is `terminate`, `transparent` or `controller`; with `controller` siphon answers `202` and dials nothing, the app carries the transfer out and reports with `complete_refer` within `timeout` seconds. `timeout` belongs to `controller` alone: with `terminate`, `transparent` or no `mode` it is `bad_request`. `target` is a URI, `{uri, route?}` or `{aor}` — see [inbound REFER](#an-inbound-refer-on-a-controlled-call). `gateway_group`, on the verb or a `{uri}` target (the target's wins), sends the new leg through that gateway group as on a `dial` target; `terminate` only. `credentials` go the same way, as on a `dial` target |
 | `reject_refer` | sip | `{code?, reason?}` | reject a pending inbound REFER with a final non-2xx (default `603 Decline`) |
 | `complete_refer` | sip | `{code, reason?}` | report how a transfer accepted with `accept_refer {mode: "controller"}` went: siphon sends the referrer the sipfrag NOTIFY that ends its subscription, with this status (200-699, a 2xx for success). Report before releasing the referrer's leg — see [inbound REFER](#a-transfer-the-application-carries-out) |
 | `bridge` | sip | `{with, on_peer_hangup?, profile?}` | join this channel to another the app owns; the reply says the media was negotiated, `ChannelBridged` says the audio meets. `profile` names one media profile for the pair — see [`bridge`](#joining-two-legs-bridge) |
 | `unbridge` | sip | `{reason?}` | break a bridge — both legs stay answered, owned and held |
-| `replace_peer` | sip | `{target, next_hop?, replace_a_leg?, profile?, number_policy?, format?, timeout?, from?, from_display?, p_asserted_identity?, privacy?, headers?, contact_host?, contact_user?, session_modification?}` | swap one party of this answered call for a freshly dialed target, no REFER involved; the replaced leg stays up while the target rings, `PeerReplaced` says the swap landed. `target` is a URI, `{uri, route?}` or `{aor}` as for `accept_refer`: `route` is the route set the new leg's INVITE carries, topmost first |
+| `replace_peer` | sip | `{target, next_hop?, replace_a_leg?, profile?, number_policy?, format?, timeout?, from?, from_display?, p_asserted_identity?, privacy?, headers?, contact_host?, contact_user?, session_modification?, gateway_group?, credentials?}` | swap one party of this answered call for a freshly dialed target, no REFER involved; the replaced leg stays up while the target rings, `PeerReplaced` says the swap landed. `target` is a URI, `{uri, route?}` or `{aor}` as for `accept_refer`: `route` is the route set the new leg's INVITE carries, topmost first. `gateway_group` sends the new leg through that gateway group and `credentials` answer its challenges, as for `accept_refer` |
 | `adopt_peer` | sip | `{from: {call_actor_id, leg}}` | finish an attended transfer a handset made with a consultation call: take the other party of the call `from` names (as `replaces.local` reported it), re-INVITE it onto this channel's anchored media and, once it answers, put it where the referrer was. For a REFER accepted with `accept_refer {mode: "controller"}`; the reply is `{channel, adoption: "offering", peer_sip_call_id}` and `PeerReplaced` / `ReplaceFailed` carry the outcome, see [adopting the consultation call's party](#a-transfer-the-application-carries-out) |
-| `dial` | sip | `{targets, strategy?, timeout?, headers?, profile?, from?, from_display?, p_asserted_identity?, privacy?, on_answer?, ringback?, offer?}` (identity fields, `profile?` and `offer?` also per target, as are the called party `to?` and `session_modification?`) | ring B-legs while the caller stays **unanswered** and the app keeps the channel; refused (`invalid_state`) on an answered call with `error.details: {verb: "dial", reason: "already_answered", call_state}` — see [`dial`](#dial--ring-while-the-caller-waits). With `on_answer: "bridge"`, ring phones for a caller the app already **answered** and anchored, play `ringback` while they alert, and bridge the one that picks up — see [`on_answer`](#dial-on_answer-bridge--ring-phones-for-an-answered-caller) |
+| `dial` | sip | `{targets, strategy?, timeout?, headers?, profile?, from?, from_display?, p_asserted_identity?, privacy?, on_answer?, ringback?, offer?, gateway_group?, credentials?}` (identity fields, `profile?` and `offer?` also per target, as are the called party `to?` and `session_modification?`) | ring B-legs while the caller stays **unanswered** and the app keeps the channel; refused (`invalid_state`) on an answered call with `error.details: {verb: "dial", reason: "already_answered", call_state}` — see [`dial`](#dial--ring-while-the-caller-waits). With `on_answer: "bridge"`, ring phones for a caller the app already **answered** and anchored, play `ringback` while they alert, and bridge the one that picks up — see [`on_answer`](#dial-on_answer-bridge--ring-phones-for-an-answered-caller) |
 | `cancel_dial` | sip | `{reason?}` | give up on the dial ringing for this channel's caller and leave the caller alone: the phones are CANCELled and the dial ends in `DialFailed` with code 487 — see [`cancel_dial`](#cancel_dial--stop-a-dial-and-keep-the-caller) |
 | `route` | sip | `{targets, strategy?, headers?}` | return control to siphon: un-park the call and dial the B-leg via LCR sequential failover. Refused (`invalid_state`, `error.details: {verb: "route", reason: "dial_in_progress"}`) while a `dial` still rings for the call, since `route` releases the channel the dial reports on: `cancel_dial` first |
 | `set_header` / `remove_header` / `get_header` | sip | `{name, value?}` | on the stored A-leg INVITE |
@@ -313,8 +313,8 @@ what lets a refused verb be lined up against a capture, a CDR and HEP.
 | `stop` | sip | — | stop the announcement currently playing |
 | `dtmf` | sip | `{digits, duration_ms?, volume_dbm0?, pause_ms?, to_tag?}` | inject DTMF digits toward the A-leg |
 | `hold` / `unhold` | sip | — | silence the call's media on the engine, in both directions, and restore it; a media gate, not a SIP hold |
-| `stream_start` | sip | `{ws_uri, mode?, direction?, channels?, sample_rate?, profile?, media_flags?, offerer_profile?, answerer_profile?}` | attach a WebSocket audio tee (`mode: tee`, the default), takeover bridge (`mode: bridge`) or split (`mode: split`) (siphon-rtp backend only). `media_flags` go with a bridge and its `profile` (see [per-call media flags](#per-call-media-flags)); a split takes `sample_rate`, `offerer_profile` and `answerer_profile` (see [the split bridge](#the-split-bridge)) |
-| `stream_stop` | sip | `{mode?}` | detach the WebSocket audio tee (`mode: tee`, the default), bridge or split |
+| `stream_start` | sip | `{ws_uri, mode?, direction?, channels?, sample_rate?, profile?, media_flags?, offerer_profile?, answerer_profile?, metadata?, stream_id?}` | attach a WebSocket audio tee (`mode: tee`, the default), takeover bridge (`mode: bridge`) or split (`mode: split`) (siphon-rtp backend only). A tee's `stream_id` names it, so a call can carry several (see [several tees on one call](#several-tees-on-one-call)). `media_flags` go with a bridge and its `profile` (see [per-call media flags](#per-call-media-flags)); a split takes `sample_rate`, `offerer_profile` and `answerer_profile` (see [the split bridge](#the-split-bridge)); a bridge takes `metadata` (see [bridge metadata](#bridge-metadata)) |
+| `stream_stop` | sip | `{mode?, stream_id?}` | detach the WebSocket audio tee (`mode: tee`, the default), bridge or split. With `stream_id`, only the tee of that name; without, the call's default tee |
 | `set_var` / `get_var` | — | `{key, value?}` | per-call variables (drain with the call) |
 | `resync` | — | — | re-attach + enumerate this app's owned calls |
 | `registrations` | — | `{after?, limit?}` | the registered AoRs with their contacts, a page at a time in AoR order, and the `seq` the set is current to; for an app subscribed to `registration` (otherwise `forbidden`). See [registration state](#registration-state-registrationchanged-and-registrations) |
@@ -445,6 +445,39 @@ same way every other verb does — never a hang:
   `bad_request` with `reason: tee`. An absent `mode` means `tee`,
   but the SDKs always send it, so a controller that asked for a tee never gets
   a takeover from a server whose default differs.
+- <a id="several-tees-on-one-call"></a>**Several tees on one call.** A tee
+  started with a `stream_id` runs beside the call's default tee and any other
+  named one, so one call can be transcribed and streamed to a second listener
+  at once; at most 4 tees per call. A `stream_id` is 1 to 64 bytes of
+  `[A-Za-z0-9._:-]`; anything else is `bad_request` naming `args.stream_id`
+  before the call is touched, and so is a `stream_id` with `mode: bridge` or
+  `mode: split` (a call has one of each) or on a recording session. Without a
+  `stream_id` the tee is the call's default tee, exactly as before. A
+  `stream_start` with a name already running re-points only that tee, and
+  `stream_stop {mode: "tee", stream_id}` detaches only that tee and leaves the
+  rest running; the `ok` reply echoes the `stream_id`. A name needs an engine
+  that lists `ws_tee_streams` in `node_info` (siphon-rtp-proto 1.8.0); on one
+  that does not, and on rtpengine / rtpproxy, it is `unsupported_verb` and
+  nothing is sent: a name is never folded into the default tee. The engine's
+  refusals come back with their token in `details.token`:
+  `ws-tee-limit` (the call already carries 4 tees) as `invalid_state`,
+  `ws-tee-stream-id` as `bad_request`. Each tee's `WsTeeStarted` /
+  `WsTeeEnded` carries its `stream_id` (`tee-<call_id>` for the default tee).
+  A `bridge` that re-points a leg's media detaches every tee on it first, the
+  default and each named one, and does not re-attach them: the app starts the
+  tees it wants on the bridged call, as it would after any bridge.
+- <a id="bridge-metadata"></a>`stream_start {mode: "bridge", metadata: {...}}`
+  hands the bot the takeover connects a JSON object, unchanged, in its start
+  frame (`AttachWsBridge.metadata`): why it was connected, a queue, a ticket.
+  A re-pointed bridge sends the new value, and one without `metadata` sends
+  none. It must be a JSON object of at most 4096 bytes as compact JSON; anything
+  else is `bad_request` with `details.argument: "metadata"` and the reason's
+  token in `details.token` (`ws-metadata-not-an-object`,
+  `ws-metadata-too-large`), and the engine's own refusal comes back the same
+  way. On a tee or a split it is `bad_request` with `details.reason: "mode"`.
+  It needs an engine whose `node_info` lists `ws_bridge_metadata`; one that does
+  not, and the rtpengine and rtpproxy backends, answer `unsupported_verb` and
+  nothing is sent. siphon never logs its content.
 - <a id="the-split-bridge"></a>`stream_start {mode: "split"}` is the **split bridge**: both legs of an
   answered two-party call stream to one duplex stereo WebSocket (channel 0 the
   offerer, channel 1 the answerer) and the parties are isolated from each other
@@ -902,6 +935,8 @@ A contact:
 | `reg_id` | the `reg-id` (RFC 5626), `null` when absent |
 | `path` | the binding's Path (RFC 3327), topmost first |
 | `call_id` / `cseq` | the Call-ID and CSeq number of the REGISTER that last wrote the binding |
+| `auth_user` | the identity that REGISTER authenticated as (its `request.auth_user`, what `registrar.enforce_auth_aor_match` compared); absent when it did not authenticate |
+| `auth_username` / `auth_realm` | the digest username the device answered with, verbatim, and the realm; absent when no digest verified. With several credentials registering one AoR, this is what tells the devices apart |
 
 **Staying whole.** Events can be lost: a connection's queue drops its oldest
 event when it overflows (`slow_consumer: drop_oldest`), siphon's own event task
@@ -1532,7 +1567,7 @@ events on your id:
 |---|---|---|
 | `ChannelStateChange` | `{state:"ringing"\|"progress", code, early_media, sdp?}` | a 1xx from the callee (`progress` when it carried SDP) |
 | `ChannelStateChange` | `{state:"answered", code, sdp?}` | the callee answered; siphon has ACKed |
-| `StasisEnd` | `{reason:"rejected", code, response}` | the callee rejected it — the SIP cause, since there is no A-leg it was relayed to |
+| `StasisEnd` | `{reason:"rejected", code, response}` | the callee rejected it — the SIP cause, since there is no A-leg it was relayed to. `reason` is `unauthorized` when it ended on a `401`/`407` nobody answered: the leg had no credentials for it, or they were refused |
 | `StasisEnd` | `{reason:"cancelled", code:487, response}` | the leg was abandoned before answer (RFC 3261 §9.1) |
 | `StasisEnd` | `{reason:"bye", initiator:"callee"}` / `{reason:"ring timeout"}` / `{reason:<hangup reason>}` | the call ended |
 
@@ -1670,10 +1705,10 @@ The events arrive on your channel id:
 |---|---|---|
 | `DialBranch` | `{leg_id, leg_sip_call_id, target, aor}` | a phone's INVITE was built (the later phones of a sequential group included) |
 | `ChannelStateChange` | `{state:"ringing"\|"progress", code, early_media, sdp?, leg_id, leg_sip_call_id, target, aor}` | a phone sent a 1xx, as a plain originate reports its callee's, naming the phone |
-| `DialBranchFailed` | `{leg_id, leg_sip_call_id, target, aor, code, reason, cause}` | a phone ended without answering: `rejected`, `timeout`, `cancelled` (another answered, or the group ended) or `unsent` |
+| `DialBranchFailed` | `{leg_id, leg_sip_call_id, target, aor, code, reason, cause}` | a phone ended without answering: `rejected`, `unauthorized` (a `401`/`407` its leg had no credentials for, or whose credentials were refused), `timeout`, `cancelled` (another answered, or the group ended), `unsent` or `bridge_failed` |
 | `DialAnswered` | `{leg_id, leg_sip_call_id, target, aor, code}` | a phone answered and won |
 | `ChannelStateChange` | `{state:"answered", code, sdp?}` | right after `DialAnswered`, as for a plain originate |
-| `StasisEnd` | `{reason, code, response}` | nobody answered: `rejected` with the best of the phones' statuses (RFC 3261 §16.7 step 6), `ring timeout` (408), `cancelled` (487), `unsent`, or `media_failed` when the winner's media could not be anchored |
+| `StasisEnd` | `{reason, code, response}` | nobody answered: `rejected` with the best of the phones' statuses (RFC 3261 §16.7 step 6), `unauthorized` when that status is an unanswered `401`/`407`, `ring timeout` (408), `cancelled` (487), `unsent`, `bridge_failed`, or `media_failed` when the winner's media could not be anchored |
 
 While the phones ring, the channel is bound to the group: an event's `call_id`
 and `sip_call_id` carry the `group_id`, since no single dialog is the call yet,
@@ -1943,7 +1978,7 @@ the caller's own.
 | event | payload | when |
 |---|---|---|
 | `DialBranch` | `{leg_id, leg_sip_call_id, target, aor?}` | a branch was created; its INVITE goes out next |
-| `DialBranchFailed` | `{leg_id, leg_sip_call_id, target, aor?, code, reason, cause}` | a branch ended without answering. `cause` is `rejected` (the far end's final non-2xx, `code`/`reason` its own), `timeout` (`408`, it rang out), `cancelled` (`487`, siphon CANCELled it: another branch answered, a `6xx` ended the fork, or the caller hung up) or `unsent` (`503`, the INVITE never reached the transport) |
+| `DialBranchFailed` | `{leg_id, leg_sip_call_id, target, aor?, code, reason, cause}` | a branch ended without answering. `cause` is `rejected` (the far end's final non-2xx, `code`/`reason` its own), `unauthorized` (a final `401`/`407` the leg had no credentials for, or whose credentials were refused), `timeout` (`408`, it rang out), `cancelled` (`487`, siphon CANCELled it: another branch answered, a `6xx` ended the fork, or the caller hung up), `unsent` (`503`, the INVITE never reached the transport) or `bridge_failed` (a bridge dial's phone answered and its bridge to the caller failed) |
 | `DialAnswered` | `{leg_id, leg_sip_call_id, target, aor?, code}` | this branch answered; sent before the branches it beat are reported `cancelled` |
 | `DialFailed` | `{code, reason, timed_out, branches, unsupported?}` | nobody answered. `branches` lists every branch the dial rang as `{leg_id, leg_sip_call_id, target, aor?, code, reason, cause}`. `unsupported` is present only when the dial was refused before any branch was rung (see below) |
 
@@ -1998,6 +2033,44 @@ dial's `privacy`. This is what a hunt across two carriers needs: the number a
 carrier will accept is a property of that carrier, not of the call, and
 presenting another carrier's number leaves it challenging the INVITE however
 correct the digest is. A target naming nothing presents the dial's identity.
+
+A `{uri}` target may name the `gateway_group?` it goes through instead of a
+`next_hop`. A member of that configured group, chosen as an LCR route's member
+is (lowest priority tier first, a member that is down never), is the branch's
+next hop, the target's `uri` stays its Request-URI, and a 401/407 on the branch
+is answered with that group's credentials alone. This is how a dial says which
+trunk a call is for when several gateway groups share one carrier host, each
+with its own account on it. A `gateway_group` on the dial is the group of every
+`{uri}` target that names neither a group nor a `next_hop` of its own; an
+`{aor}` target takes none and naming one on it is `bad_request`, as is a target
+naming both `gateway_group` and `next_hop`. A group that is not configured is
+`not_found`, naming it. A target whose group has no member up is skipped when it
+is tried, the way an LCR carrier with no member is, and the next target is
+tried; only a dial none of whose targets could ring now is refused
+`unavailable`. The branch never falls back to the URI's host.
+
+A `{uri}` target may carry `credentials?`, digest credentials of its own, for a
+carrier that puts every account behind one host and tells them apart by the
+username alone:
+
+```json
+{"uri": "sip:+15550100077@carrier.example", "next_hop": "sip:198.51.100.9",
+ "credentials": {"username": "+15550100", "password": "...", "realm": "carrier.example"}}
+```
+
+The branch answers its 401/407 with them, and so do the later challenges of
+its dialog (a re-INVITE, a REFER), ahead of its gateway group's credentials
+and any a script set with `set_credentials`. They sit beside a `next_hop` or a
+`gateway_group`. With a `realm`, a challenge naming another realm is not
+answered and the branch ends with cause `unauthorized`, keeping the code the
+peer sent; without one they answer any realm. `credentials` on the dial are
+those of every `{uri}` target with none of its own. An `{aor}` target takes
+none (`bad_request`). `username` and `password` are non-empty strings and a
+field other than the three is `bad_request`; a refusal names the field, never
+its value. The password is never logged, and no reply, event, `describe` or
+CDR carries it. `originate`, `accept_refer` and `replace_peer` take the same
+object (on `accept_refer` and `replace_peer` on the verb or a `{uri}` target,
+the target's winning).
 
 A `{uri}` target may carry `route?`, an array of Route entries in name-addr
 form (`"<sip:...;lr>"`, RFC 3261 §25.1), topmost first. The branch's INVITE carries exactly that route
@@ -2260,8 +2333,8 @@ being bridged is seen through. `DialFailed` comes only once nothing is left.
 | `ChannelBridged` | as for `bridge`, on both channels | the bridge formed |
 | `DialFailed` | `{code, reason, cause, timed_out, branches}` | nobody answered; the ringback is already stopped, and nothing was sent to the caller. `branches` entries are `{leg_id, leg_sip_call_id, target, aor?, code, reason, cause}` |
 
-`cause` on `DialFailed` says how the dial ended: `rejected`, `ring timeout`,
-`unsent`, `bridge_failed`, the `reason` a [`cancel_dial`](#cancel_dial--stop-a-dial-and-keep-the-caller)
+`cause` on `DialFailed` says how the dial ended: `rejected`, `unauthorized`,
+`ring timeout`, `unsent`, `bridge_failed`, the `reason` a [`cancel_dial`](#cancel_dial--stop-a-dial-and-keep-the-caller)
 named (`cancelled` when it named none), or `caller_hangup` when the caller went
 away while the phones rang.
 In that last case every phone is CANCELled (RFC 3261 §9.1) and `DialFailed`

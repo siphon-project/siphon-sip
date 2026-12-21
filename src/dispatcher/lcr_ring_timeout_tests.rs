@@ -15,6 +15,8 @@ use super::test_dispatcher::{test_dispatcher_with_script, TestDispatcher};
 use super::*;
 use std::time::{Duration, Instant};
 
+/// The Call-ID of the caller in every sequence that does not pick its own.
+const A_LEG_CALL_ID: &str = "lcr-policy@192.0.2.10";
 pub(super) const FIRST_CARRIER: &str = "198.51.100.7:5060";
 pub(super) const SECOND_CARRIER: &str = "198.51.100.8:5060";
 pub(super) const THIRD_CARRIER: &str = "198.51.100.9:5060";
@@ -191,7 +193,14 @@ impl Sequence {
 
     /// [`Sequence::start_fork`] through a dispatcher running `script`.
     pub(super) fn start_fork_with_script(addresses: &[&str], script: &str) -> Sequence {
-        let mut sequence = Sequence::new_call(script);
+        Sequence::start_fork_as(addresses, script, A_LEG_CALL_ID)
+    }
+
+    /// [`Sequence::start_fork_with_script`] for a caller whose Call-ID is
+    /// `a_leg_call_id`, for a test that must not share it with the others
+    /// running in the process.
+    pub(super) fn start_fork_as(addresses: &[&str], script: &str, a_leg_call_id: &str) -> Sequence {
+        let mut sequence = Sequence::new_call_as(script, a_leg_call_id);
         {
             let guard = sequence.invite.lock().expect("the A-leg INVITE lock");
             for address in addresses {
@@ -218,6 +227,7 @@ impl Sequence {
                     None,
                     &[],
                     false,
+                    &crate::b2bua::leg_auth::LegAuth::default(),
                     &sequence.dispatcher.state,
                 );
                 assert!(dialled, "the branch to {address} was not dialled");
@@ -230,9 +240,14 @@ impl Sequence {
     /// A caller's call through a dispatcher running `script`, with nothing
     /// dialled yet.
     pub(super) fn new_call(script: &str) -> Sequence {
+        Sequence::new_call_as(script, A_LEG_CALL_ID)
+    }
+
+    /// [`Sequence::new_call`] with the caller's Call-ID `a_leg_call_id`.
+    pub(super) fn new_call_as(script: &str, a_leg_call_id: &str) -> Sequence {
         let dispatcher = test_dispatcher_with_script(script);
         let call_id = dispatcher.state.call_actors.create_call(Leg::new_a_leg(
-            "lcr-policy@192.0.2.10".to_string(),
+            a_leg_call_id.to_string(),
             "caller-tag".to_string(),
             "z9hG4bK-lcr-policy".to_string(),
             LegTransport {

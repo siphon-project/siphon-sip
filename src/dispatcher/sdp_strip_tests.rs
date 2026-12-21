@@ -485,6 +485,7 @@ pub(super) fn dial_callee(dispatcher: &TestDispatcher, call_id: &str, invite: &S
             None,
             &[],
             false,
+            &crate::b2bua::leg_auth::LegAuth::default(),
             &dispatcher.state
         ),
         "the callee was not dialled"
@@ -1149,6 +1150,7 @@ async fn the_strip_runs_on_the_sdp_the_media_engine_returns() {
         profile: "rtp_passthrough".to_string(),
         ws_uri: None,
         ws_tee: None,
+        ws_tee_streams: Default::default(),
         ws_bridge_attached: false,
         ws_split_attached: false,
         bridge_sides: None,

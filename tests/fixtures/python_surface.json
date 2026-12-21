@@ -119,7 +119,7 @@
       "originate": {
         "doc": "Imperatively send an outbound REFER on a live B2BUA call by SIP Call-ID.",
         "kind": "method_descriptor",
-        "sig": "($self, to, from_uri=None, from_display=None, to_display=None, next_hop=None, p_asserted_identity=None, privacy=None, headers=None, sdp=None, media=False, profile=None, ws_uri=None, timeout=30, body=None, content_type=None, session_timer=None, route=..., session_modification=None)"
+        "sig": "($self, to, from_uri=None, from_display=None, to_display=None, next_hop=None, p_asserted_identity=None, privacy=None, headers=None, sdp=None, media=False, profile=None, ws_uri=None, timeout=30, body=None, content_type=None, session_timer=None, route=..., session_modification=None, gateway_group=None)"
       },
       "refer": {
         "kind": "method_descriptor",
@@ -133,7 +133,7 @@
       "replace_peer": {
         "doc": "Replace one leg of an answered call with a freshly dialed target,",
         "kind": "method_descriptor",
-        "sig": "($self, call_id, target, next_hop=None, replace_a_leg=False, profile=None, timeout=30, number_policy=None, format=None)"
+        "sig": "($self, call_id, target, next_hop=None, replace_a_leg=False, profile=None, timeout=30, number_policy=None, format=None, gateway_group=None)"
       },
       "send_info": {
         "doc": "Send an INFO (RFC 6086) in the caller's dialog of a call (on a call",
@@ -218,7 +218,7 @@
       "accept_refer": {
         "doc": "Accept the REFER and proceed with the transfer.",
         "kind": "method_descriptor",
-        "sig": "($self, target=None, next_hop=None, mode=None, profile=None, number_policy=None, format=None, timeout=None)"
+        "sig": "($self, target=None, next_hop=None, mode=None, profile=None, number_policy=None, format=None, timeout=None, gateway_group=None)"
       },
       "active_route": {
         "doc": "The carrier route that won an LCR sequence (`call.route(...)`), or `None`",
@@ -241,6 +241,21 @@
         "doc": "Call-ID header value.",
         "kind": "getset_descriptor"
       },
+      "capture": {
+        "doc": "Decide whether this call's SIP signalling is captured to the pcap spool",
+        "kind": "method_descriptor",
+        "sig": "($self, enabled=True, media=None, payload=None)"
+      },
+      "capture_start": {
+        "doc": "Start capturing a call that is already up, from now on: the messages",
+        "kind": "method_descriptor",
+        "sig": "($self, media=None, payload=None)"
+      },
+      "capture_stop": {
+        "doc": "Stop capturing this call: its file is finished (renamed to `.pcap`) a",
+        "kind": "method_descriptor",
+        "sig": "($self)"
+      },
       "conference": {
         "doc": "The room this call is seated in, as `(conference_id, owner_call_id)`, or",
         "kind": "getset_descriptor"
@@ -248,7 +263,7 @@
       "dial": {
         "doc": "Dial a single target (simple B-leg).",
         "kind": "method_descriptor",
-        "sig": "($self, uri, timeout=30, max_duration=None, next_hop=None, flow=None, header_policy=None, copy=..., strip=..., translate=..., route=..., send_socket=None, auth_passthrough=False, number_policy=None, format=None, session_modification=None)"
+        "sig": "($self, uri, timeout=30, max_duration=None, next_hop=None, flow=None, header_policy=None, copy=..., strip=..., translate=..., route=..., send_socket=None, auth_passthrough=False, number_policy=None, format=None, session_modification=None, gateway_group=None)"
       },
       "failure_response": {
         "doc": "In ``@b2bua.on_failure``: the dialled leg's own final response that",
@@ -509,6 +524,10 @@
       },
       "auth_user": {
         "doc": "Identity the REGISTER that stored this binding authenticated as: its",
+        "kind": "getset_descriptor"
+      },
+      "auth_username": {
+        "doc": "The digest username that REGISTER verified with, exactly as the device",
         "kind": "getset_descriptor"
       },
       "client_transport": {
@@ -2137,6 +2156,10 @@
         "doc": "Authenticated username (set after digest auth succeeds).",
         "kind": "getset_descriptor"
       },
+      "auth_username": {
+        "doc": "The digest username the request verified with, exactly as the device",
+        "kind": "getset_descriptor"
+      },
       "body": {
         "doc": "Message body as bytes, or None if empty.",
         "kind": "getset_descriptor"
@@ -2144,6 +2167,11 @@
       "call_id": {
         "doc": "Call-ID header value.",
         "kind": "getset_descriptor"
+      },
+      "capture": {
+        "doc": "Decide whether this call's SIP signalling is captured to the pcap spool",
+        "kind": "method_descriptor",
+        "sig": "($self, enabled=True, media=None, payload=None)"
       },
       "client_is_secure": {
         "doc": "Whether the client reached siphon over a secure transport.",

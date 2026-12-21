@@ -386,6 +386,39 @@ pub fn decide_reoffer_here(
     decision: &ReofferDecision,
     state: &DispatcherState,
 ) -> SipMessage {
+    decide_reoffer_here_then(
+        inbound,
+        message,
+        call_id,
+        offerer,
+        early,
+        previous,
+        decision,
+        state,
+        |_| {},
+    )
+}
+
+/// [`decide_reoffer_here`], with `before_send` run on the response once it is
+/// registered for its ACK and before it goes out: a marker the ACK completes
+/// (the held answer of an offerless re-INVITE) is set there, so whatever acts
+/// on it finds the entry that ACK has to remove.
+///
+/// A `2xx` to a re-INVITE is retransmitted until its ACK, and a party that never
+/// ACKs has its call ended at 64*T1 (RFC 3261 §13.3.1.4), as every `2xx` siphon
+/// sends to an INVITE as UAS is.
+#[allow(clippy::too_many_arguments)]
+pub fn decide_reoffer_here_then(
+    inbound: &InboundMessage,
+    message: &SipMessage,
+    call_id: &str,
+    offerer: Offerer<'_>,
+    early: bool,
+    previous: Option<&[u8]>,
+    decision: &ReofferDecision,
+    state: &DispatcherState,
+    before_send: impl FnOnce(&SipMessage),
+) -> SipMessage {
     let response = match decision {
         ReofferDecision::Refuse {
             code,
@@ -431,6 +464,12 @@ pub fn decide_reoffer_here(
             )
         }
     };
+    let unacked = (message.method() == Some(&Method::Invite)
+        && response
+            .status_code()
+            .is_some_and(|code| (200..300).contains(&code)))
+    .then(|| register_unacked_answer(call_id, &response, state));
+    before_send(&response);
     send_message_from(
         response.clone(),
         inbound.transport,
@@ -439,6 +478,17 @@ pub fn decide_reoffer_here(
         Some(inbound.local_addr),
         state,
     );
+    if let Some(unacked) = unacked {
+        start_2xx_retransmits(
+            unacked,
+            response.clone(),
+            inbound.transport,
+            inbound.remote_addr,
+            inbound.connection_id,
+            Some(inbound.local_addr),
+            state,
+        );
+    }
     response
 }
 

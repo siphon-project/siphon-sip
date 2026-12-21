@@ -148,6 +148,8 @@ mod b_leg_asserted_identity_tests;
 #[cfg(test)]
 mod b_leg_capability_tests;
 #[cfg(test)]
+mod b_leg_challenge_race_tests;
+#[cfg(test)]
 mod b_leg_non_sip_target_tests;
 #[cfg(test)]
 mod b_leg_position_tests;
@@ -157,6 +159,8 @@ mod b_leg_request_uri_tests;
 mod b_leg_route_entry_tests;
 #[cfg(test)]
 mod bad_extension_tests;
+#[cfg(test)]
+mod bridge_glare_tests;
 #[cfg(test)]
 mod bridged_pair_media_events_tests;
 #[cfg(test)]
@@ -262,6 +266,8 @@ mod early_update_bridge_tests;
 #[cfg(test)]
 mod early_update_tests;
 #[cfg(test)]
+mod failed_leg_capture_tests;
+#[cfg(test)]
 mod failure_response_tests;
 #[cfg(test)]
 mod fork_cancel_reason_tests;
@@ -270,7 +276,13 @@ mod gateway_allow_methods_tests;
 #[cfg(test)]
 mod gateway_call_listener_tests;
 #[cfg(test)]
+mod gateway_credentials_by_route_tests;
+#[cfg(test)]
+mod gateway_group_dial_tests;
+#[cfg(test)]
 mod gateway_proxy_listener_tests;
+#[cfg(test)]
+mod gateway_shared_host_tests;
 #[cfg(test)]
 mod handover_no_controller_tests;
 #[cfg(test)]
@@ -295,6 +307,8 @@ mod lcr_number_policy_tests;
 mod lcr_ring_timeout_tests;
 #[cfg(test)]
 mod lcr_route_bookkeeping_tests;
+#[cfg(test)]
+mod leg_credentials_tests;
 #[cfg(test)]
 mod li_conference_tests;
 #[cfg(test)]
@@ -354,6 +368,8 @@ mod originated_terminate_tests;
 #[cfg(test)]
 mod own_process_test;
 #[cfg(test)]
+mod pcap_spool_paths_tests;
+#[cfg(test)]
 mod prack_offer_answer_tests;
 #[cfg(test)]
 mod provisional_presentation_tests;
@@ -401,6 +417,8 @@ mod proxy_stateless_2xx_tests;
 mod proxy_timer_c_tests;
 #[cfg(test)]
 mod public_api_surface;
+#[cfg(test)]
+mod reanchor_answer_tests;
 #[cfg(test)]
 mod receiver_formats_bridge_tests;
 #[cfg(test)]
@@ -469,6 +487,8 @@ mod seat_reoffer_tests;
 mod sec_agree_tests;
 #[cfg(test)]
 mod send_order_hook;
+#[cfg(test)]
+mod session_modification_refresh_tests;
 #[cfg(test)]
 mod session_modification_tests;
 #[cfg(test)]
@@ -556,6 +576,8 @@ mod undialled_replacement_tests;
 #[cfg(test)]
 mod ws_split_events_tests;
 #[cfg(test)]
+mod ws_tee_streams_tests;
+#[cfg(test)]
 mod ws_uri_expansion_tests;
 
 // The imperative call-control surface the scripting, admin and control-plane
@@ -598,6 +620,7 @@ pub(crate) use b2bua::{
     OriginateLegProgress, PeerAdoptionRefusal, ReplacementDial, RunningDispatcher,
     DIAL_BRIDGE_CALLER_GONE, DIAL_CANCELLED, DIAL_RINGBACK_ORIGIN,
 };
+pub(crate) use b2bua::{b2bua_capture_media_start, b2bua_capture_media_stop};
 pub(crate) use b2bua::{
     b2bua_dial_refusal, b2bua_progress_call_anchored_from, b2bua_progress_call_anchored_with_flags,
 };

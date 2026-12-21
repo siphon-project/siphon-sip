@@ -42,6 +42,13 @@ pub struct ReplacementDial {
     /// ([`DialTarget::session_modification`]); `None` takes its gateway
     /// group's default.
     pub session_modification: Option<crate::b2bua::session_modification::SessionModification>,
+    /// The gateway group the leg is sent through ([`DialTarget::gateway_group`]):
+    /// a member of it is the next hop, chosen when the transfer is accepted,
+    /// and the leg answers its challenges as that group's account alone.
+    pub gateway_group: Option<String>,
+    /// Digest credentials the leg answers its challenges with
+    /// ([`DialTarget::credentials`]).
+    pub credentials: Option<Arc<crate::b2bua::leg_auth::LegCredentials>>,
     /// The further contacts of the same AoR, each rung alongside the target on
     /// an INVITE of its own. The first to answer is kept and the rest are
     /// CANCELled (RFC 3261 §16.7), and they share the identity and headers
@@ -105,6 +112,8 @@ impl ReplacementDial {
                 contact_host: None,
                 contact_user: None,
                 session_modification: None,
+                gateway_group: None,
+                credentials: None,
                 also: Vec::new(),
             },
         )
@@ -147,6 +156,8 @@ impl ReplacementDial {
                     contact_host: self.contact_host.clone(),
                     contact_user: self.contact_user.clone(),
                     session_modification: self.session_modification,
+                    gateway_group: self.gateway_group.clone(),
+                    credentials: self.credentials.clone(),
                     also: Vec::new(),
                 },
             )
@@ -169,6 +180,8 @@ impl ReplacementDial {
             || self.contact_host.is_some()
             || self.contact_user.is_some()
             || self.session_modification.is_some()
+            || self.gateway_group.is_some()
+            || self.credentials.is_some()
     }
 
     /// Whether the target is a registered contact, dialled exactly as it

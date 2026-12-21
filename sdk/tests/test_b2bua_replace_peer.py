@@ -42,6 +42,7 @@ class TestRecording:
                 "timeout": 45,
                 "number_policy": None,
                 "format": None,
+                "gateway_group": None,
             }
         ]
 
@@ -145,6 +146,7 @@ def on_digit(call_id, from_tag, digit, duration_ms, volume):
                 "timeout": 45,
                 "number_policy": None,
                 "format": None,
+                "gateway_group": None,
             }
         ]
 

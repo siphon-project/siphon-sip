@@ -188,6 +188,7 @@ fn b_leg_invite(dispatcher: &TestDispatcher, callee: &str) -> SipMessage {
         None,
         &[],
         false,
+        &crate::b2bua::leg_auth::LegAuth::default(),
         &dispatcher.state
     ));
     let mut sent = Vec::new();

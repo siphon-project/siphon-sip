@@ -26,6 +26,7 @@
 //! One connection per peer is kept (RFC 5923 connection reuse); opening more
 //! connections to spread a burst is not something this queue does.
 
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -94,6 +95,7 @@ pub fn channel_with_limit(
         transport,
         connection_id,
         last_progress: AtomicU64::new(now_nanos()),
+        endpoints: OnceLock::new(),
     });
     (
         SendQueue {
@@ -117,6 +119,9 @@ struct Shared {
     /// When the writer last took a frame, which it only does once the previous
     /// write has completed: nanoseconds since [`epoch`].
     last_progress: AtomicU64,
+    /// The connection's own `(local, peer)` addresses, once known: the 4-tuple
+    /// a capture records every frame under, whichever side opened it.
+    endpoints: OnceLock<(SocketAddr, SocketAddr)>,
 }
 
 impl Shared {
@@ -173,13 +178,43 @@ impl SendQueue {
             return Err(TrySendError::Full(frame));
         }
         metrics::add_queued_bytes(self.shared.transport, length as i64);
+        // Every stream frame siphon sends, whoever sends it (the outbound
+        // distributor, the pool, a flow relay), is queued here: the one place
+        // that knows the connection's real local address.
+        let tapped = (crate::pcap_spool::is_live() && self.shared.endpoints.get().is_some())
+            .then(|| frame.clone());
         match self.sender.send(frame) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                if let (Some(frame), Some((local, peer))) =
+                    (tapped.as_ref(), self.shared.endpoints.get())
+                {
+                    crate::pcap_spool::tap_outbound(
+                        frame,
+                        crate::pcap_spool::Wire {
+                            peer: *peer,
+                            local: Some(*local),
+                            transport: self.shared.transport,
+                        },
+                    );
+                }
+                Ok(())
+            }
             Err(mpsc::error::SendError(frame)) => {
                 self.shared.release(length);
                 Err(TrySendError::Closed(frame))
             }
         }
+    }
+
+    /// Record the connection's own addresses, for the capture of what it
+    /// carries. Set once; a second call keeps the first.
+    pub fn set_endpoints(&self, local: SocketAddr, peer: SocketAddr) {
+        let _ = self.shared.endpoints.set((local, peer));
+    }
+
+    /// The local address of the connection, when known.
+    pub fn local_addr(&self) -> Option<SocketAddr> {
+        self.shared.endpoints.get().map(|(local, _)| *local)
     }
 
     /// Whether the writer has gone, so nothing sent here can leave.
@@ -393,5 +428,50 @@ mod tests {
             Err(TrySendError::Full(frame)) => assert_eq!(frame, Bytes::from_static(b"cd")),
             other => panic!("expected Full, got {other:?}"),
         }
+    }
+
+    /// A frame queued on a connection is recorded under the connection's own
+    /// 4-tuple, not under a listener's address: inbound and outbound frames of
+    /// one connection must be one TCP stream for a reader to reassemble.
+    #[tokio::test]
+    async fn a_queued_frame_is_captured_under_the_connections_own_four_tuple() {
+        use crate::pcap_spool::test_support::{files_for, install_global};
+        let spool = install_global();
+        let call_id = "queue-tap-4tuple@example.test";
+        spool
+            .begin(crate::pcap_spool::CaptureMode::B2bua, call_id, None)
+            .expect("begins");
+        let (sender, _receiver) = queue(10_000);
+        sender.set_endpoints(
+            "192.0.2.77:43210".parse().unwrap(),
+            "198.51.100.5:5060".parse().unwrap(),
+        );
+        let frame = format!(
+            "INVITE sip:bob@example.test SIP/2.0\r\nCall-ID: {call_id}\r\nCSeq: 1 INVITE\r\n\r\n"
+        );
+        sender.try_send(Bytes::from(frame)).unwrap();
+        spool.flush();
+        spool.end(call_id);
+        spool.flush();
+        let files = files_for(call_id);
+        assert_eq!(files.len(), 1, "{files:?}");
+        let bytes = std::fs::read(&files[0]).unwrap();
+        // pcap header 24 + record header 16, then Ethernet 14 + IPv4 20.
+        let tcp = &bytes[24 + 16 + 34..];
+        assert_eq!(u16::from_be_bytes([tcp[0], tcp[1]]), 43210, "source port");
+        assert_eq!(
+            u16::from_be_bytes([tcp[2], tcp[3]]),
+            5060,
+            "destination port"
+        );
+        assert_eq!(&bytes[24 + 16 + 26..24 + 16 + 30], &[192, 0, 2, 77]);
+    }
+
+    #[tokio::test]
+    async fn a_connection_with_no_known_endpoints_is_not_tapped_and_still_sends() {
+        let (sender, mut receiver) = queue(1000);
+        sender.try_send(Bytes::from_static(b"frame")).unwrap();
+        assert_eq!(receiver.recv().await, Some(Bytes::from_static(b"frame")));
+        assert_eq!(sender.local_addr(), None);
     }
 }

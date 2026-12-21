@@ -456,3 +456,83 @@ fn a_registrant_stand_down_is_reported_as_stood_down_and_absent() {
     assert_eq!(change.status_code, None);
     assert_eq!(source.presence(&change), Presence::Absent);
 }
+
+/// Revoking one credential of an AoR registered by several reaches the control
+/// plane and the script as that AoR's deregistration, carrying the binding
+/// that stays and the credential it was registered with.
+#[tokio::test]
+async fn removing_a_credential_reaches_the_control_plane_as_a_deregistration() {
+    use crate::control::app_event_capture;
+    use crate::registrar::update::ContactUpdate;
+    let dispatcher = super::super::test_dispatcher::test_dispatcher_with_script(concat!(
+        "from siphon import registrar\n",
+        "SEEN = []\n",
+        "@registrar.on_change\n",
+        "def changed(aor, event, contacts, sequence=None):\n",
+        "    SEEN.append(f\"{aor} {event} {len(contacts)}\")\n",
+    ));
+    let state = Arc::new(dispatcher.state);
+    let registrar = Arc::clone(crate::script::api::test_registrar());
+    let aor = "sip:credential-revoke@example.com";
+    app_event_capture::watch(aor);
+    for (host, username) in [("192.0.2.31", "revoke-desk"), ("192.0.2.32", "revoke-app")] {
+        registrar
+            .apply_register(
+                aor,
+                vec![ContactUpdate {
+                    uri: SipUri::new(host.to_string()).with_user("credential-revoke".to_string()),
+                    expires_secs: 3600,
+                    q: 1.0,
+                    call_id: format!("call-{username}"),
+                    cseq: 1,
+                    source_addr: Some(format!("{host}:5060").parse().expect("an address")),
+                    source_transport: Some(Transport::Udp),
+                    sip_instance: None,
+                    reg_id: None,
+                    path: Vec::new(),
+                    flow: crate::registrar::FlowCapture::default(),
+                    params: Vec::new(),
+                    auth_user: Some("credential-revoke".to_string()),
+                    auth_credential: Some((username.to_string(), Some("example.com".to_string()))),
+                }],
+                false,
+            )
+            .expect("saved");
+    }
+    let mut events = registrar.subscribe_events();
+
+    assert_eq!(
+        registrar
+            .remove_by_credential("revoke-desk", Some("example.com"))
+            .len(),
+        1
+    );
+    let event = loop {
+        match events.try_recv().expect("the removal announced itself") {
+            event @ RegistrationEvent::Deregistered { .. } => break event,
+            _ => continue,
+        }
+    };
+    super::super::tasks::deliver_registrar_change(
+        Arc::clone(&state),
+        Arc::clone(&registrar),
+        RegistrarChange::from_event(event),
+    )
+    .await;
+
+    let published = app_event_capture::take(aor);
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0].0, "RegistrationChanged");
+    assert_eq!(published[0].1["event"], "deregistered");
+    let contacts = published[0].1["contacts"].as_array().expect("contacts");
+    assert_eq!(contacts.len(), 1, "the other device stays registered");
+    assert_eq!(contacts[0]["auth_username"], "revoke-app");
+    assert_eq!(
+        script_seen(
+            &state,
+            crate::script::engine::HandlerKind::RegistrarOnChange
+        ),
+        vec![format!("{aor} deregistered 1")]
+    );
+    registrar.remove_all(aor);
+}

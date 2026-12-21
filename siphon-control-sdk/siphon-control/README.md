@@ -179,6 +179,19 @@ reported as a failure. That is damage control, not a substitute for closing.
   identifies the tenant or account by that host. Only the host changes. Any target
   may also carry `"contact_user"`, the user part of that Contact
   (`<sip:trunk-7@sbc.example.net:5061;transport=tls>`), alone or beside `"contact_host"`.
+  A `dial` `{"uri"}` target may carry `"gateway_group"`, a configured gateway group
+  it goes through instead of a `"next_hop"`: a member of it is the next hop, the URI
+  stays the Request-URI, and the leg answers challenges with that group's
+  credentials alone. `gateway_group=` on `dial`, `originate`, `accept_refer` and
+  `replace_peer` does the same (on `dial` it is the default for every `{"uri"}`
+  target naming neither). Beside `next_hop` or on an `aor` it raises `ValueError`;
+  an unknown group is `not_found`, one with no member up `unavailable`.
+  A `{"uri"}` target's `"credentials"`, or `credentials=` on the same verbs, gives
+  the leg digest credentials of its own, a `siphon_control.Credentials(username,
+  password, realm=None)` or a dict of those keys: it answers its challenges, and
+  its dialog's, with them ahead of its group's. With a realm a challenge naming
+  another goes unanswered and the leg ends `unauthorized`. On an `aor` they raise
+  `ValueError`. `repr()` shows the password as `***`.
   Any target may also carry `"verify_server"` (a bool): verify the server
   certificate when that leg opens a new outbound TLS connection, over the gateway it
   routes to and the server's `tls.verify_server`.
@@ -256,7 +269,8 @@ reported as a failure. That is damage control, not a substitute for closing.
   `hold()` and `unhold()` are the other media verbs. `hold` is a media gate, not a
   SIP hold, and is refused (`invalid_state`) on a call the engine only relays.
 - `await call.stream_start(ws_uri, direction=None, channels=None, *, mode="tee",
-  sample_rate=None, profile=None, offerer_profile=None, answerer_profile=None)`
+  sample_rate=None, profile=None, offerer_profile=None, answerer_profile=None,
+  metadata=None, stream_id=None)`
   streams the call's audio to a WebSocket server, as a copy (`"tee"`), a takeover
   (`"bridge"`) or a split (`"split"`: both legs of an answered two-party call to one
   duplex stereo socket, the parties isolated from each other, for live translation),
@@ -264,7 +278,16 @@ reported as a failure. That is damage control, not a substitute for closing.
   and a split needs an engine that lists `ws_split`. A split's `WsSplitStarted`
   event names the SIP party on each channel (`channels`), and after a
   `WsSplitEnded` whose `isolated` is true the call stays isolated and silent
-  until `stream_stop(mode="split")`.
+  until `stream_stop(mode="split")`. A bridge takes `metadata`, a `dict` of at
+  most 4096 bytes as compact JSON that the bot the takeover connects gets
+  unchanged in its start frame; anything else raises `ValueError` before a frame
+  goes out, and the server refuses it on a tee, on a split and on an engine that
+  cannot carry it (`unsupported_verb`). A tee's `stream_id` names it so one call
+  can carry several (up to 4): `stream_start(uri, stream_id="transcript")` runs
+  beside the default tee and `stream_stop(stream_id="transcript")` detaches only
+  that one. It needs an engine that lists `ws_tee_streams` (`unsupported_verb`
+  otherwise, nothing sent), and each tee's `WsTeeStarted` / `WsTeeEnded` carry its
+  `stream_id`.
 - `await client.originate(channel, aor=..., strategy=None, total_timeout=None, …)`
   rings every phone registered at the AoR, each over its own flow and Path; the first
   to answer becomes the channel's call. Exactly one of `to` and `aor`, and

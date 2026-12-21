@@ -207,6 +207,23 @@ pub(super) fn handle_inbound_after_queue(
         );
     }
 
+    // Per-call pcap spool, at the same chokepoint: one relaxed load while no
+    // call is being captured, and a Call-ID lookup plus a queue push when one
+    // is. The file work is on the spool's own thread.
+    if crate::pcap_spool::is_live() {
+        if let Some(call_id) = message.headers.call_id() {
+            crate::pcap_spool::tap_inbound(
+                call_id,
+                crate::pcap_spool::Wire {
+                    peer: inbound.remote_addr,
+                    local: Some(inbound.local_addr),
+                    transport: inbound.transport,
+                },
+                &inbound.data,
+            );
+        }
+    }
+
     match &message.start_line {
         StartLine::Request(request_line) => {
             if let Some(metrics) = recorded_metrics {

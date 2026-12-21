@@ -62,11 +62,11 @@ impl SiphonRtpClientSet {
         from_tag: &str,
         flags: &NgFlags,
     ) -> Result<String, RtpEngineError> {
-        let offer = self
-            .select(call_id)
+        let index = self.pick(call_id);
+        let offer = self.clients[index]
             .offer_local(call_id, from_tag, flags)
             .await?;
-        self.bind_affinity(call_id);
+        self.bind_affinity(call_id, index);
         Ok(offer)
     }
 

@@ -29,10 +29,12 @@ pub(super) fn retry_originate_with_credentials(
         return false;
     }
 
-    let Some(credentials) = state
-        .call_actors
-        .get_call(internal_call_id)
-        .and_then(|call| call.outbound_credentials.clone())
+    // The placed leg's own credentials: the gateway it was routed to, decided
+    // when the leg was built. Never another leg's, never the call's.
+    let Some(credentials) = leg
+        .credentials
+        .as_ref()
+        .map(|own| Arc::clone(&own.credentials))
     else {
         // No credentials: the challenge is the call's final answer, as before.
         return false;
@@ -41,7 +43,7 @@ pub(super) fn retry_originate_with_credentials(
     // A trunk that rejects every fresh credentialed attempt (wrong password, or
     // a new nonce each time) would otherwise be re-authed for ever, since each
     // retry lands on a new branch and so never self-terminates.
-    if state.call_actors.auth_retry_count(internal_call_id) >= MAX_B2BUA_AUTH_RETRIES {
+    if leg.auth_retries >= MAX_B2BUA_AUTH_RETRIES {
         warn!(
             call_id = %internal_call_id,
             status = status_code,
@@ -60,6 +62,17 @@ pub(super) fn retry_originate_with_credentials(
     else {
         return false;
     };
+    // Credentials the leg was given for one realm answer that realm alone: a
+    // challenge naming another is the call's final answer.
+    if !super::reinvite_auth::leg_answers_realm(leg, &challenge.realm) {
+        warn!(
+            call_id = %internal_call_id,
+            status = status_code,
+            realm = %challenge.realm,
+            "originate: the leg's credentials are for another realm, not answering the challenge"
+        );
+        return false;
+    }
 
     let Some(target_uri) = leg.dialog.target_uri.clone() else {
         return false;
@@ -150,8 +163,8 @@ pub(super) fn retry_originate_with_credentials(
         call.a_leg.branch = branch.clone();
         call.a_leg.dialog.local_cseq = cseq;
         call.a_leg_invite = Some(Arc::new(Mutex::new(retry.clone())));
+        call.a_leg.auth_retries = call.a_leg.auth_retries.saturating_add(1);
     }
-    state.call_actors.incr_auth_retry_count(internal_call_id);
 
     info!(
         call_id = %internal_call_id,

@@ -650,7 +650,8 @@ export interface DialBranchPayload {
 
 /**
  * How a `dial` branch ended without answering: `rejected` (the far end's final
- * non-2xx), `timeout` (`408`, it rang out), `cancelled` (`487`, the server
+ * non-2xx), `unauthorized` (a final `401`/`407` its leg had no credentials
+ * for, or whose credentials were refused), `timeout` (`408`, it rang out), `cancelled` (`487`, the server
  * CANCELled it: another branch answered, a 6xx ended the fork, or the caller
  * hung up; on a bridge dial also a phone released once another was bridged),
  * `unsent` (`503`, the INVITE never reached the transport) or `bridge_failed`
@@ -659,6 +660,7 @@ export interface DialBranchPayload {
  */
 export type DialBranchCause =
   | "rejected"
+  | "unauthorized"
   | "timeout"
   | "cancelled"
   | "unsent"
@@ -703,8 +705,8 @@ export interface DialFailedPayload {
   /** Whether it ended at the ring timeout. */
   timed_out: boolean;
   /**
-   * How a `dial {on_answer: "bridge"}` ended: `rejected`, `ring timeout`,
-   * `unsent`, `bridge_failed`, or `caller_hangup` when the caller went away
+   * How a `dial {on_answer: "bridge"}` ended: `rejected`, `unauthorized`,
+   * `ring timeout`, `unsent`, `bridge_failed`, or `caller_hangup` when the caller went away
    * while the phones rang. Absent on a connecting dial.
    */
   cause?: string;
@@ -815,6 +817,7 @@ export interface RecordingSourceRemovedPayload {
  */
 export interface WsTeeStartedPayload {
   from_tag: string;
+  /** The tee's name: the `streamId` it was started with, or `tee-<call_id>` for the default tee. */
   stream_id: string;
   ws_uri: string;
   /** `both`, `caller` or `callee`. */
@@ -835,6 +838,7 @@ export interface WsTeeStartedPayload {
  */
 export interface WsTeeEndedPayload {
   from_tag: string;
+  /** The tee's name, as in its `WsTeeStarted`. */
   stream_id: string;
   /** `detached`, `server_closed`, `server_stopped`, `call_ended` or `transport_error`. */
   reason: string;
@@ -1099,6 +1103,15 @@ export interface RegistrationContact {
   call_id?: string;
   /** The CSeq number of the REGISTER that last wrote the binding. */
   cseq?: number;
+  /** The identity the REGISTER authenticated as, when it authenticated. */
+  auth_user?: string;
+  /**
+   * The digest username the device answered with, verbatim. With several
+   * credentials registering one AoR, this is what tells the devices apart.
+   */
+  auth_username?: string;
+  /** The realm of that digest. */
+  auth_realm?: string;
 }
 
 /**

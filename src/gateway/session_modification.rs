@@ -76,9 +76,26 @@ impl DispatcherManager {
     /// Whether the leg siphon is about to dial toward `routing_uri` at
     /// `destination` faces a group that bars session modification: the group
     /// of the destination the URI names by host, else any barring group that
-    /// admits the address.
+    /// admits the address. Considers every group (see
+    /// [`Self::bars_session_modification_via_group`]).
     pub fn bars_session_modification_toward(
         &self,
+        routing_uri: &str,
+        destination: std::net::SocketAddr,
+    ) -> bool {
+        self.bars_session_modification_via_group(None, routing_uri, destination)
+    }
+
+    /// [`Self::bars_session_modification_toward`] for a leg routed through
+    /// `group`, when it is known: that group's setting decides.
+    ///
+    /// Several groups naming the URI's host, and a leg that names none: barred
+    /// when any of them bars it, as the address fallback is barred when any
+    /// barring group admits the address. A re-INVITE a peer refuses fails the
+    /// session; one never sent costs nothing.
+    pub fn bars_session_modification_via_group(
+        &self,
+        group: Option<&str>,
         routing_uri: &str,
         destination: std::net::SocketAddr,
     ) -> bool {
@@ -87,13 +104,24 @@ impl DispatcherManager {
         if self.barring.is_empty() {
             return false;
         }
+        if let Some(group) = group.and_then(|name| self.get_group(name)) {
+            return group.session_modification.is_barred();
+        }
         let host_port = super::extract_address_from_uri(routing_uri);
-        let named = self
-            .hostname_destination_for(&host_port)
-            .and_then(|(group, _)| self.get_group(&group));
-        match named {
-            Some(group) => group.session_modification.is_barred(),
-            None => self.bars_session_modification(destination.ip()),
+        let (mut named, mut barred) = (false, false);
+        self.visit_next_hop(None, Some(&host_port), None, |group, _| {
+            named = true;
+            barred |= group.session_modification.is_barred();
+            if barred {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        });
+        if named {
+            barred
+        } else {
+            self.bars_session_modification(destination.ip())
         }
     }
 }

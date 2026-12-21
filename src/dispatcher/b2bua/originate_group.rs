@@ -359,6 +359,7 @@ fn failure_of(
         Some(outcome) => (
             match outcome.cause {
                 DialBranchCause::Rejected | DialBranchCause::Answered => "rejected",
+                DialBranchCause::Unauthorized => "unauthorized",
                 DialBranchCause::Timeout => "ring timeout",
                 DialBranchCause::Cancelled => "cancelled",
                 DialBranchCause::Unsent => "unsent",
@@ -949,6 +950,16 @@ pub fn create_originate_group(
             )));
         }
     }
+    // So is a gateway group a target names that could take no leg now; the
+    // member each leg goes to is chosen as it is placed.
+    for group in spec
+        .targets
+        .iter()
+        .filter_map(|target| target.gateway_group.as_deref())
+    {
+        crate::gateway::group_member::check_member_available(state.gateway.as_deref(), group)
+            .map_err(super::dial_gateway_group::originate_refusal)?;
+    }
     let group_id = format!("originate-group-{}", uuid::Uuid::new_v4().simple());
     state.originate_groups.insert(
         group_id.clone(),
@@ -1259,6 +1270,13 @@ fn place_leg(
         verify_server: target.verify_server,
         media_flags: legs.media_flags.clone(),
         session_modification: target.session_modification,
+        // Through the gateway group the target names, a member of which is its
+        // next hop; with none, its credentials are whatever the gateway its URI
+        // routes to holds, if only one does.
+        auth: super::dial_gateway_group::leg_auth(
+            target.gateway_group.as_deref(),
+            target.credentials.as_ref(),
+        ),
     };
     let prepared = match prepare_originate_routed(state, params, &route) {
         Ok(prepared) => prepared,

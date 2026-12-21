@@ -25,6 +25,7 @@ mod app_clients;
 mod auth_cache;
 mod config_reload;
 mod refresh;
+mod registrations;
 mod script_reload;
 mod serve;
 use auth_cache::auth_cache_invalidate_handler;
@@ -150,15 +151,6 @@ pub(super) fn router(mut state: AdminState, cors: Option<&CorsConfig>, ui_enable
         .route("/admin/health", get(health_handler))
         .route("/admin/ready", get(ready_handler))
         .route("/admin/stats", get(stats_handler))
-        .route("/admin/registrations", get(registrations_handler))
-        .route(
-            "/admin/registrations/{aor}",
-            get(registration_detail_handler),
-        )
-        .route(
-            "/admin/registrations/{aor}",
-            delete(registration_delete_handler),
-        )
         .route("/admin/bans", get(bans_handler))
         .route("/admin/bans/{ip}", delete(ban_delete_handler))
         .route(
@@ -186,6 +178,7 @@ pub(super) fn router(mut state: AdminState, cors: Option<&CorsConfig>, ui_enable
             post(auth_cache_invalidate_handler),
         )
         .merge(app_clients::routes())
+        .merge(registrations::routes())
         .route("/admin/capture/{call_id}", get(capture_handler))
         .route("/admin/search", get(search_handler))
         .route("/admin/logs", get(logs_handler))
@@ -896,6 +889,7 @@ async fn metrics_json_handler(State(state): State<AdminState>) -> impl IntoRespo
             "uac_pending": metrics.uac_pending_requests.get(),
             "subscribe_dialogs": metrics.subscribe_dialogs.get(),
             "cdr_sessions": metrics.cdr_sessions.get(),
+            "pcap_spool_open_calls": metrics.pcap_spool_open_calls.get(),
             // Per sink: which one is losing records is the whole question when
             // several are configured, so the roll-up would not answer it.
             "cdr_dropped": crate::metrics::int_counter_vec_by_label(&metrics.cdr_dropped_total, "sink"),
@@ -927,6 +921,12 @@ async fn metrics_json_handler(State(state): State<AdminState>) -> impl IntoRespo
             "outbound_unserved": crate::metrics::int_counter_vec_by_label(&metrics.outbound_unserved_total, "transport"),
             "script_errors_total": metrics.script_errors_total.get(),
             "registrar_refusals": crate::metrics::int_counter_vec_by_label(&metrics.registrar_refusals_total, "reason"),
+            "pcap_spool_frames_total": metrics.pcap_spool_frames_total.get(),
+            "pcap_spool_dropped_total": metrics.pcap_spool_dropped_total.get(),
+            "pcap_spool_uncaptured_calls_total": metrics.pcap_spool_uncaptured_calls_total.get(),
+            "pcap_spool_files_total": metrics.pcap_spool_files_total.get(),
+            "pcap_spool_write_errors_total": metrics.pcap_spool_write_errors_total.get(),
+            "pcap_spool_media": crate::metrics::int_counter_vec_by_label(&metrics.pcap_spool_media_total, "outcome"),
         },
         // The registrar's L2 write-through path. `dropped` is the one to watch:
         // any of it means a binding is live in memory and absent from the
@@ -1091,121 +1091,6 @@ async fn metrics_json_handler(State(state): State<AdminState>) -> impl IntoRespo
             "firewall_redeclared": metrics.firewall_redeclared_total.get(),
         },
     }))
-}
-
-/// `GET /admin/registrations` — list all active AoRs with their contacts.
-async fn registrations_handler(State(state): State<AdminState>) -> impl IntoResponse {
-    let all = state.registrar.all_contacts();
-    let entries: Vec<serde_json::Value> = all
-        .iter()
-        .map(|(aor, contact)| contact_json(aor, contact, &state.registrar))
-        .collect();
-    Json(entries)
-}
-
-/// Serialize one registration binding.
-///
-/// Beyond the AoR and contact URI this carries what an operator actually needs
-/// to answer "why can't I reach this subscriber": which transport and source the
-/// REGISTER arrived on (a NAT'd contact whose URI host differs from its source
-/// is the usual answer), which node accepted it in a multi-instance deployment,
-/// and whether it is a fully-active binding or an IMS one still awaiting its SAR.
-fn contact_json(
-    aor: &str,
-    contact: &crate::registrar::Contact,
-    registrar: &Registrar,
-) -> serde_json::Value {
-    let source_addr = contact.source_addr.map(|addr| addr.to_string());
-    // A contact URI whose host is not the address the REGISTER came from is
-    // behind NAT — the single most useful derived flag on this table, and the
-    // client should not have to re-derive it from two string fields.
-    let nated = contact.source_addr.is_some_and(|source| {
-        contact.uri.host != source.ip().to_string()
-            || contact.uri.port.is_some_and(|port| port != source.port())
-    });
-
-    serde_json::json!({
-        "aor": aor,
-        "uri": contact.uri.to_string(),
-        "q": contact.q,
-        "expires_remaining": contact.remaining_seconds(),
-        "expires_secs": contact.expires_secs,
-        "transport": contact.source_transport.map(|transport| transport.label()),
-        "source_addr": source_addr,
-        "nated": nated,
-        // RFC 5626 outbound / RFC 5627 GRUU — a UE with several bindings for one
-        // AoR is distinguished by these, not by the contact URI.
-        "instance_id": contact.sip_instance.as_deref(),
-        "reg_id": contact.reg_id,
-        // RFC 3327: a binding reached through a Path set is routed via those
-        // proxies, so its presence changes how an MT request gets there.
-        "path_depth": contact.path.len(),
-        // IMS: saved but not yet confirmed by a Cx SAR.
-        "pending": contact.pending,
-        // Which siphon accepted the REGISTER, and whether that was this process.
-        "node": contact.instance_id(),
-        "is_local": registrar.is_local_contact(contact),
-        "call_id": contact.call_id,
-        "cseq": contact.cseq,
-    })
-}
-
-/// `GET /admin/registrations/:aor` — detail for a single AoR.
-async fn registration_detail_handler(
-    State(state): State<AdminState>,
-    Path(aor): Path<String>,
-) -> impl IntoResponse {
-    let contacts = state.registrar.lookup(&aor);
-    if contacts.is_empty() {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({
-                "error": "not found",
-                "aor": aor,
-            })),
-        )
-            .into_response();
-    }
-
-    let contact_list: Vec<serde_json::Value> = contacts
-        .iter()
-        .map(|contact| contact_json(&aor, contact, &state.registrar))
-        .collect();
-
-    (
-        StatusCode::OK,
-        Json(serde_json::json!({
-            "aor": aor,
-            "contacts": contact_list,
-        })),
-    )
-        .into_response()
-}
-
-/// `DELETE /admin/registrations/:aor` — force-unregister all contacts for an AoR.
-async fn registration_delete_handler(
-    State(state): State<AdminState>,
-    Path(aor): Path<String>,
-) -> impl IntoResponse {
-    if !state.registrar.is_registered(&aor) {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({
-                "error": "not found",
-                "aor": aor,
-            })),
-        );
-    }
-
-    state.registrar.remove_all(&aor);
-
-    (
-        StatusCode::OK,
-        Json(serde_json::json!({
-            "status": "removed",
-            "aor": aor,
-        })),
-    )
 }
 
 /// `GET /admin/bans` — list the sources currently auto-banned by
@@ -2110,6 +1995,274 @@ mod tests {
             .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert!(json.as_array().unwrap().is_empty());
+    }
+
+    /// Save one binding of `aor` at `contact`, registered by the digest
+    /// credential `username` (realm `example.com`) mapped to identity `alice`.
+    pub(super) fn save_with_credential(
+        registrar: &Registrar,
+        aor: &str,
+        contact: &str,
+        username: Option<&str>,
+    ) {
+        registrar
+            .apply_register(
+                aor,
+                vec![crate::registrar::update::ContactUpdate {
+                    uri: crate::sip::parser::parse_uri_standalone(contact).unwrap(),
+                    expires_secs: 3600,
+                    q: 1.0,
+                    call_id: format!("reg-{contact}"),
+                    cseq: 1,
+                    source_addr: Some("192.0.2.10:5060".parse().unwrap()),
+                    source_transport: Some(crate::transport::Transport::Udp),
+                    sip_instance: None,
+                    reg_id: None,
+                    path: Vec::new(),
+                    flow: crate::registrar::FlowCapture::default(),
+                    params: Vec::new(),
+                    auth_user: username.map(|_| "alice".to_string()),
+                    auth_credential: username
+                        .map(|username| (username.to_string(), Some("example.com".to_string()))),
+                }],
+                false,
+            )
+            .unwrap();
+    }
+
+    /// Each binding reports the identity and the credential it registered
+    /// with, in the list and in the AoR detail; null when there was none.
+    #[tokio::test]
+    async fn registrations_report_the_credential_of_each_binding() {
+        crate::metrics::init().unwrap();
+        let state = test_state();
+        save_with_credential(
+            &state.registrar,
+            "sip:alice@example.com",
+            "sip:alice@192.0.2.10:5060",
+            Some("alice-desk"),
+        );
+        save_with_credential(
+            &state.registrar,
+            "sip:bob@example.com",
+            "sip:bob@192.0.2.11:5060",
+            None,
+        );
+        let app = router(state, None, false);
+
+        let list = json_of(
+            app.clone()
+                .oneshot(
+                    Request::get("/admin/registrations")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        let alice = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["aor"] == "sip:alice@example.com")
+            .expect("alice listed");
+        assert_eq!(alice["auth_user"], "alice");
+        assert_eq!(alice["auth_username"], "alice-desk");
+        assert_eq!(alice["auth_realm"], "example.com");
+        let bob = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["aor"] == "sip:bob@example.com")
+            .expect("bob listed");
+        assert!(bob["auth_username"].is_null());
+        assert!(bob["auth_realm"].is_null());
+
+        let detail = json_of(
+            app.oneshot(
+                Request::get("/admin/registrations/sip:alice@example.com")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(detail["contacts"][0]["auth_username"], "alice-desk");
+    }
+
+    async fn delete(app: Router, path: &str) -> (StatusCode, serde_json::Value) {
+        let response = app
+            .oneshot(Request::delete(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&body).unwrap_or_default())
+    }
+
+    fn deregistered_aors(
+        events: &mut tokio::sync::broadcast::Receiver<crate::registrar::RegistrationEvent>,
+    ) -> Vec<String> {
+        let mut aors = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let crate::registrar::RegistrationEvent::Deregistered { aor, .. } = event {
+                aors.push(aor);
+            }
+        }
+        aors
+    }
+
+    /// Revoking one credential takes its binding off, under whatever AoR it
+    /// registered, announces the change, and leaves the AoR's other devices.
+    #[tokio::test]
+    async fn delete_by_credential_removes_only_that_credentials_bindings() {
+        crate::metrics::init().unwrap();
+        let state = test_state();
+        let registrar = Arc::clone(&state.registrar);
+        save_with_credential(
+            &registrar,
+            "sip:alice@example.com",
+            "sip:alice@192.0.2.10:5060",
+            Some("alice-desk"),
+        );
+        save_with_credential(
+            &registrar,
+            "sip:alice@example.com",
+            "sip:alice@192.0.2.11:5060",
+            Some("alice-app"),
+        );
+        let mut events = registrar.subscribe_events();
+        let app = router(state, None, false);
+
+        let (status, body) = delete(
+            app.clone(),
+            "/admin/registrations?auth_username=alice-desk&realm=example.com",
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "removed");
+        assert_eq!(body["auth_username"], "alice-desk");
+        assert_eq!(
+            body["removed"],
+            serde_json::json!([{"aor": "sip:alice@example.com", "uri": "sip:alice@192.0.2.10:5060"}])
+        );
+        let left: Vec<String> = registrar
+            .lookup("sip:alice@example.com")
+            .iter()
+            .filter_map(|contact| contact.auth_username().map(str::to_string))
+            .collect();
+        assert_eq!(left, vec!["alice-app".to_string()]);
+        assert_eq!(
+            deregistered_aors(&mut events),
+            vec!["sip:alice@example.com".to_string()]
+        );
+
+        // Nothing left registered with it: a 404 naming it, and no event.
+        let (status, body) = delete(app, "/admin/registrations?auth_username=alice-desk").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["auth_username"], "alice-desk");
+        assert!(deregistered_aors(&mut events).is_empty());
+    }
+
+    /// A malformed removal is refused before anything is touched, and the
+    /// answer names the parameter at fault.
+    #[tokio::test]
+    async fn delete_by_credential_refuses_a_bad_query_naming_the_parameter() {
+        crate::metrics::init().unwrap();
+        let state = test_state();
+        let registrar = Arc::clone(&state.registrar);
+        save_with_credential(
+            &registrar,
+            "sip:alice@example.com",
+            "sip:alice@192.0.2.10:5060",
+            Some("alice-desk"),
+        );
+        let app = router(state, None, false);
+
+        for (path, parameter) in [
+            ("/admin/registrations", "auth_username"),
+            ("/admin/registrations?realm=example.com", "auth_username"),
+            ("/admin/registrations?auth_username=", "auth_username"),
+            (
+                "/admin/registrations?auth_username=alice-desk&realm=",
+                "realm",
+            ),
+            (
+                "/admin/registrations?auth_username=alice-desk&user=alice",
+                "user",
+            ),
+            (
+                "/admin/registrations/sip:alice@example.com?contacts=x",
+                "contacts",
+            ),
+        ] {
+            let (status, body) = delete(app.clone(), path).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+            assert_eq!(body["parameter"], parameter, "{path}");
+        }
+        assert_eq!(registrar.lookup("sip:alice@example.com").len(), 1);
+    }
+
+    /// `?contact=` removes the one binding at that Contact and announces it;
+    /// an unknown Contact is a 404 that changes nothing.
+    #[tokio::test]
+    async fn delete_one_contact_of_an_aor() {
+        crate::metrics::init().unwrap();
+        let state = test_state();
+        let registrar = Arc::clone(&state.registrar);
+        save_with_credential(
+            &registrar,
+            "sip:alice@example.com",
+            "sip:alice@192.0.2.10:5060",
+            Some("alice-desk"),
+        );
+        save_with_credential(
+            &registrar,
+            "sip:alice@example.com",
+            "sip:alice@192.0.2.11:5060",
+            Some("alice-app"),
+        );
+        let mut events = registrar.subscribe_events();
+        let app = router(state, None, false);
+
+        let (status, _) = delete(
+            app.clone(),
+            "/admin/registrations/sip:alice@example.com?contact=sip:alice@192.0.2.12:5060",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(registrar.lookup("sip:alice@example.com").len(), 2);
+
+        let (status, body) = delete(
+            app,
+            "/admin/registrations/sip:alice@example.com?contact=%3Csip:alice@192.0.2.10:5060%3E",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let left: Vec<String> = registrar
+            .lookup("sip:alice@example.com")
+            .iter()
+            .map(|contact| contact.uri.to_string())
+            .collect();
+        assert_eq!(left, vec!["sip:alice@192.0.2.11:5060".to_string()]);
+        assert_eq!(
+            deregistered_aors(&mut events),
+            vec!["sip:alice@example.com".to_string()]
+        );
+    }
+
+    /// The collection-wide removal is a mutating route: behind the bearer gate.
+    #[tokio::test]
+    async fn delete_by_credential_needs_the_bearer() {
+        crate::metrics::init().unwrap();
+        let app = router(authed_state("s3cret", false), None, false);
+        let (status, _) = delete(app, "/admin/registrations?auth_username=alice-desk").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

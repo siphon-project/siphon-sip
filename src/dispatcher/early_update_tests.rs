@@ -55,6 +55,7 @@ async fn ringing_and_anchored(engine: &NativeTestEngine) -> Sequence {
         profile: "rtp_passthrough".to_string(),
         ws_uri: None,
         ws_tee: None,
+        ws_tee_streams: Default::default(),
         ws_bridge_attached: false,
         ws_split_attached: false,
         bridge_sides: None,
@@ -87,6 +88,7 @@ async fn ringing_and_anchored(engine: &NativeTestEngine) -> Sequence {
             None,
             &[],
             false,
+            &crate::b2bua::leg_auth::LegAuth::default(),
             &sequence.dispatcher.state,
         )
     };

@@ -549,6 +549,12 @@ impl ReplacementPlan<'_> {
                 shaped.headers.as_slice(),
                 // A registered contact's route set is its binding's Path.
                 dial.is_registered_contact(),
+                // Through the gateway group the transfer named, as its account,
+                // or with the credentials it gave the leg.
+                &super::dial_gateway_group::leg_auth(
+                    dial.gateway_group.as_deref(),
+                    dial.credentials.as_ref(),
+                ),
                 self.state,
             )
         });

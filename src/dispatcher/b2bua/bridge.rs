@@ -138,6 +138,9 @@ pub fn bridge_leg_snapshot(
             // a takeover — which answers ok, because it is idempotent — while
             // the real tee on a leg that had one was never detached at all.
             has_tee: session.ws_tee.is_some(),
+            // Each named tee needs a detach of its own: the default detach
+            // only reaches the default tee.
+            tee_streams: session.ws_tee_streams.keys().cloned().collect(),
             has_ws_bridge: session.ws_bridge_attached,
             has_ws_split: session.ws_split_attached,
             has_playback: crate::rtpengine::MediaBackend::playback_started(
@@ -256,8 +259,9 @@ pub async fn bridge_run_media_step(
         MediaStep::DetachTee {
             media_call_id,
             from_tag,
+            stream_id,
         } => backend
-            .detach_ws_tee(media_call_id, from_tag)
+            .detach_ws_tee_stream(media_call_id, from_tag, stream_id.as_deref())
             .await
             .map(|()| None),
         MediaStep::DetachBridge {
@@ -1003,17 +1007,25 @@ pub fn handle_bridge_reinvite_response(
         // its answer is in — that is what `ChannelUnbridged` reports, and it is
         // what makes an immediate re-bridge safe.
         "release" => b2bua_bridge_finish_release(call_id, "unbridged", state),
+        // A `491` is retried after the RFC 3261 §14.1 wait before it fails the
+        // bridge ([`schedule_bridge_glare_retry`]).
         "offer" => {
             if success {
+                forget_bridge_glare_retry(call_id, state);
                 bridge_advance_to_anchor(call_id, message, state);
-            } else {
+            } else if !(status_code == 491
+                && schedule_bridge_glare_retry(call_id, BRIDGE_TRACKING_OFFER, state))
+            {
                 bridge_fail(call_id, "offering_peer", status_code, state);
             }
         }
         "answer" => {
             if success {
+                forget_bridge_glare_retry(call_id, state);
                 bridge_complete(call_id, message, state);
-            } else {
+            } else if !(status_code == 491
+                && schedule_bridge_glare_retry(call_id, BRIDGE_TRACKING_ANSWER, state))
+            {
                 bridge_fail(call_id, "offering_anchor", status_code, state);
             }
         }
@@ -1350,6 +1362,7 @@ pub fn bridge_adopt_media(
                 .unwrap_or_default(),
             ws_uri: None,
             ws_tee: None,
+            ws_tee_streams: Default::default(),
             ws_bridge_attached: false,
             ws_split_attached: false,
             bridge_sides,
@@ -1408,6 +1421,8 @@ pub fn bridge_fail(call_id: &str, stage: &str, status_code: u16, state: &Dispatc
     };
     let peer_call_id = context.peer_call_id.clone();
     state.call_actors.take_bridge(&peer_call_id);
+    forget_bridge_glare_retry(call_id, state);
+    forget_bridge_glare_retry(&peer_call_id, state);
     state
         .call_actors
         .set_pending_reinvite(&peer_call_id, true, false);

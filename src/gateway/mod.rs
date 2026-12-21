@@ -24,14 +24,17 @@ use ipnet::IpNet;
 use tracing::{debug, error, info, warn};
 
 mod allow_methods;
+pub mod group_member;
 mod inbound_limit;
 #[cfg(test)]
 mod inbound_limit_tests;
 mod lookup;
 #[cfg(test)]
 mod lookup_tests;
+mod next_hop;
 pub mod outbound_proxy;
 mod session_modification;
+mod shared_hosts;
 pub mod source;
 pub mod view;
 
@@ -785,6 +788,9 @@ pub struct DispatcherManager {
     /// Every group's `listener`, once each: read on every relay and B2BUA
     /// dial, so a node where no group sets one answers from one atomic load.
     call_listeners: lookup::CallListeners,
+    /// The hosts several groups share with different settings, warned about
+    /// once each when the configuration that creates them is loaded.
+    shared_hosts: shared_hosts::SharedHostWarnings,
 }
 
 /// What [`spawn_health_probers`] installs so later groups can start probing.
@@ -804,6 +810,7 @@ impl DispatcherManager {
             allow: allow_methods::AllowMethodsRegistry::new(),
             barring: session_modification::BarringGroups::new(),
             call_listeners: lookup::CallListeners::default(),
+            shared_hosts: shared_hosts::SharedHostWarnings::default(),
         }
     }
 
@@ -821,6 +828,7 @@ impl DispatcherManager {
         self.allow.rebuild(&self.groups);
         self.barring.rebuild(&self.groups);
         self.call_listeners.rebuild(&self.groups);
+        self.shared_hosts.check(&self.groups);
         self.republish_view();
         self.start_prober(name, &group);
     }

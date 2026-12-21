@@ -15,6 +15,7 @@ from typing import Any, Optional, Union
 from siphon_sdk.types import (
     Action, Contact, FailureResponse, Flow, MediaHandle, SipUri, route_name_addrs,
 )
+from siphon_sdk._capture import checked_payload
 from siphon_sdk.request import _parse_uri, _validate_send_socket
 from siphon_sdk.lcr import Route
 
@@ -31,6 +32,42 @@ def _check_session_modification(session_modification: Optional[str]) -> None:
         raise ValueError(
             'session_modification must be "allowed" or "barred", '
             f"not {session_modification!r}"
+        )
+
+
+def _check_gateway_group_shape(
+    method: str, gateway_group: Optional[str], next_hop: Optional[str]
+) -> None:
+    """Refuse a ``gateway_group`` that cannot go on a leg as named, as siphon
+    does: an empty name, or one beside ``next_hop`` (two answers to where the
+    leg goes)."""
+    if gateway_group is None:
+        return
+    if not isinstance(gateway_group, str) or not gateway_group.strip():
+        raise ValueError(f"{method}(gateway_group=…) must name a configured gateway group")
+    if next_hop is not None:
+        raise ValueError(
+            f"{method}(): gateway_group and next_hop both say where the leg goes: name one"
+        )
+
+
+def _check_gateway_group(
+    method: str, gateway_group: Optional[str], next_hop: Optional[str]
+) -> None:
+    """:func:`_check_gateway_group_shape`, then refuse a group the mock gateway
+    namespace could send no leg through now, as siphon does: a group that is
+    not configured raises ``ValueError``, one with no healthy member
+    ``RuntimeError``.  Configure groups with ``gateway.add_group()``."""
+    _check_gateway_group_shape(method, gateway_group, next_hop)
+    if gateway_group is None:
+        return
+    from siphon_sdk import mock_module
+    members = mock_module.get_gateway()._groups.get(gateway_group)
+    if members is None:
+        raise ValueError(f"{method}(): no gateway group named '{gateway_group}'")
+    if not any(member.healthy for member in members):
+        raise RuntimeError(
+            f"{method}(): gateway group '{gateway_group}' has no member available"
         )
 
 
@@ -220,6 +257,12 @@ class Call:
         # ``b2bua.max_call_duration_secs``; ``0`` opts out of it.  Tests read it
         # through the ``max_duration`` property.
         self._max_duration_secs: Optional[int] = None
+        # What ``capture()`` decided for the pcap spool (``None``: leave the
+        # configured default) and whether ``capture_start()`` is in effect.
+        self._capture_decision: Optional[bool] = None
+        self._capture_media: Optional[bool] = None
+        self._capture_payload: dict = {}
+        self._capturing: bool = False
         # LCR: the carrier that won the sequential failover. In the engine the
         # dispatcher sets this on the on_answer/on_bye Call; in tests pass
         # ``active_route=`` (or set ``call._active_route``) to simulate the winner.
@@ -1046,6 +1089,7 @@ class Call:
         number_policy: Optional[str] = None,
         format: Optional[str] = None,
         session_modification: Optional[str] = None,
+        gateway_group: Optional[str] = None,
     ) -> None:
         """Dial a single B-leg target.
 
@@ -1181,6 +1225,16 @@ class Call:
                 ``None`` (the default) leaves it to
                 ``gateway.groups[].session_modification``.  Another word raises
                 ``ValueError``.
+            gateway_group: Name of a configured ``gateway.groups[]`` entry the
+                leg goes through.  siphon selects a healthy member of it (lowest
+                priority tier first) and sends the INVITE there, while ``uri``
+                stays the Request-URI; the leg answers its ``401``/``407``
+                challenges with that group's credentials alone.  Name it when
+                several trunks share one host and differ only by account.  A
+                group that is not configured raises ``ValueError``, one with no
+                member up ``RuntimeError``, each naming the group; siphon never
+                falls back to the URI's host.  Not with ``next_hop`` or
+                ``flow`` (``ValueError``).
 
         Example::
 
@@ -1215,6 +1269,12 @@ class Call:
         """
         _validate_send_socket(send_socket)
         _check_session_modification(session_modification)
+        if gateway_group is not None and flow is not None:
+            raise ValueError(
+                "call.dial(): gateway_group sends the leg to a member of the group, flow over a "
+                "registered phone's connection: name one"
+            )
+        _check_gateway_group("call.dial", gateway_group, next_hop)
         if max_duration is not None:
             self._max_duration_secs = max_duration
         uri = self._normalize_dial_targets([uri], number_policy, format)[0]
@@ -1235,6 +1295,7 @@ class Call:
                 "send_socket": send_socket,
                 "auth_passthrough": auth_passthrough,
                 "session_modification": session_modification,
+                "gateway_group": gateway_group,
             },
         ))
 
@@ -1501,6 +1562,132 @@ class Call:
         ))
 
     @property
+    def capture_decision(self) -> Optional[bool]:
+        """What :meth:`capture` decided for the pcap spool: ``True`` or
+        ``False`` overrides ``capture.pcap.default``, ``None`` leaves it.
+
+        Read-only view, for test assertions.
+        """
+        return self._capture_decision
+
+    @property
+    def capture_media(self) -> Optional[bool]:
+        """What :meth:`capture` / :meth:`capture_start` asked of the media:
+        ``True`` or ``False``, or ``None`` when left out (the node's
+        ``capture.pcap.default`` decides). Read-only view, for test
+        assertions."""
+        return self._capture_media
+
+    @property
+    def capture_payload(self) -> dict:
+        """The ``payload`` the script named (kind to ``"full"`` or
+        ``"header_only"``); a kind it left out keeps the configured value.
+        Read-only view, for test assertions."""
+        return dict(self._capture_payload)
+
+    @property
+    def capturing(self) -> bool:
+        """Whether :meth:`capture_start` is in effect (cleared by
+        :meth:`capture_stop`). Read-only view, for test assertions."""
+        return self._capturing
+
+    def capture(self, enabled: bool = True, media: Optional[bool] = None,
+                payload: Optional[dict] = None) -> None:
+        """Decide whether this call's SIP signalling is captured to the pcap
+        spool (``capture.pcap``), over the configured default and in either
+        direction.
+
+        Decide in ``@b2bua.on_invite``: the INVITE is already held and is
+        written first, then every message of the call follows, one file per leg
+        (the A-leg's named after the A-leg Call-ID, each B-leg's after its own),
+        with a JSON sidecar beside each that lists the call's legs. The last call to ``capture()``
+        before the handler returns wins.
+
+        ``media`` left out follows ``capture.pcap.default``: on
+        ``sip_and_media`` the call is captured with its media, on ``sip``
+        without. ``media=False`` forces SIP only, ``media=True`` forces media.
+        With media the media engine writes
+        the RTP and RTCP of the call into a file of its own, and the two are
+        merged into each leg's file when the call ends (``capture.pcap.merge``). It
+        needs ``media.backend: siphon-rtp``; on another engine the real call
+        raises ``RuntimeError``. ``payload`` overrides what the configured
+        ``capture.pcap.media_payload`` keeps, per kind of media; a kind left
+        out keeps the configured value. (The mock cannot know whether
+        ``capture.pcap`` is configured or which media backend the node runs,
+        so it does not raise for those; the engine does.)
+
+        Args:
+            enabled: ``True`` to capture this call, ``False`` to leave it out
+                even when ``capture.pcap.default`` is ``sip``.
+            media: ``None`` (default) follows ``capture.pcap.default``;
+                ``True`` captures the media too, ``False`` does not.
+            payload: ``{"audio": "full" | "header_only", "dtmf": ..., "text": ...}``.
+                Needs media (``media=True``, or the default). ``video`` is not
+                captured.
+
+        Raises:
+            ValueError: ``payload`` with ``media=False``, ``media=True`` with
+                ``enabled=False``, an unknown kind or a bad mode.
+
+        Example::
+
+            @b2bua.on_invite
+            def route(call):
+                call.capture()          # capture this call, whatever the default
+                call.capture(media=True, payload={"audio": "full"})
+                call.dial("sip:bob@example.com")
+        """
+        named = checked_payload("call.capture", enabled, media, payload)
+        self._capture_decision = enabled
+        self._capture_media = media
+        self._capture_payload = named
+
+    def capture_start(self, media: Optional[bool] = None,
+                      payload: Optional[dict] = None) -> None:
+        """Start capturing a call that is already up, from now on: the messages
+        before this call are not in the file. Takes effect at once, and may be
+        called from any handler of the call.
+
+        ``media`` left out follows ``capture.pcap.default``, as for
+        :meth:`capture` (``capture_start()`` on a ``sip_and_media`` node
+        captures the media too). With media the media engine starts writing the call's RTP and
+        RTCP from now on (what came before is not in the file), and the two
+        files are merged when the call ends. ``payload`` is as for
+        :meth:`capture`. Needs ``media.backend: siphon-rtp`` and an engine that
+        lists ``pcap_capture``; the real call raises ``RuntimeError`` without
+        the first, and an engine that refuses the start is logged and counted
+        (``siphon_pcap_spool_media_total{outcome="engine_refused"}``) with the
+        call captured SIP only.
+
+        Example::
+
+            @b2bua.on_answer
+            def answered(call, reply):
+                call.capture_start(media=True)
+        """
+        named = checked_payload("call.capture_start", True, media, payload)
+        self._capture_media = media
+        self._capture_payload = named
+        self._capturing = True
+
+    def capture_stop(self) -> None:
+        """Stop capturing this call: its file is finished (renamed to
+        ``.pcap``) a moment later, and the media engine, if it was capturing
+        the call's media, closes its file and reports it, so the two are merged
+        right away rather than at the call's end. A no-op for a call that is
+        not being captured.
+
+        Example::
+
+            @b2bua.on_answer
+            def answered(call, reply):
+                call.capture_stop()
+        """
+        self._capture_decision = False
+        self._capture_media = False
+        self._capturing = False
+
+    @property
     def max_duration(self) -> Optional[int]:
         """The cap this call carries on how long it may stay answered, in
         seconds, or ``None`` when it inherits ``b2bua.max_call_duration_secs``.
@@ -1538,7 +1725,8 @@ class Call:
                      profile: Optional[str] = None,
                      number_policy: Optional[str] = None,
                      format: Optional[str] = None,
-                     timeout: Optional[int] = None) -> None:
+                     timeout: Optional[int] = None,
+                     gateway_group: Optional[str] = None) -> None:
         """Accept an incoming REFER and honour the transfer.
 
         Call this from a ``@b2bua.on_refer`` handler to proceed with the
@@ -1611,6 +1799,12 @@ class Call:
                 identity header set on the configured home locale.  Use this
                 when you shape numbers inline and have no ``number_policies:``
                 block to name.  Pass this or ``number_policy``, never both.
+            gateway_group: Send the transferred leg through a member of this
+                configured gateway group, exactly as ``dial(gateway_group=...)``
+                does: ``target`` stays the R-URI and the leg answers challenges
+                with that group's credentials alone.  Terminate mode only; not
+                with ``next_hop``.  A group that is not configured raises
+                ``ValueError``, one with no member up ``RuntimeError``.
 
         Raises:
             ValueError: if ``mode`` is not one of ``None``, ``"terminate"``,
@@ -1676,10 +1870,10 @@ class Call:
         """
         if mode == "script":
             if any(value is not None for value in
-                   (target, next_hop, profile, number_policy, format)):
+                   (target, next_hop, profile, number_policy, format, gateway_group)):
                 raise ValueError(
                     'accept_refer(mode="script") dials nothing: target, next_hop, '
-                    "profile, number_policy and format do not apply"
+                    "gateway_group, profile, number_policy and format do not apply"
                 )
             from siphon_sdk import mock_module
             mock_module.get_b2bua().open_script_refers.add(self.call_id)
@@ -1695,6 +1889,12 @@ class Call:
                 f"accept_refer(mode=...) must be None, 'terminate', 'transparent' "
                 f"or 'script' (got {mode!r})"
             )
+        if gateway_group is not None and mode == "transparent":
+            raise ValueError(
+                'accept_refer(mode="transparent") relays the REFER and dials no leg: '
+                'gateway_group applies to mode="terminate"'
+            )
+        _check_gateway_group("call.accept_refer", gateway_group, next_hop)
         from siphon_sdk import mock_module
         mock_module.get_numbers()._resolve_dial(number_policy, format)
         self._actions.append(Action(
@@ -1702,7 +1902,8 @@ class Call:
             targets=[target] if target else None,
             next_hop=next_hop,
             extras={"mode": mode, "profile": profile,
-                    "number_policy": number_policy, "format": format},
+                    "number_policy": number_policy, "format": format,
+                    "gateway_group": gateway_group},
         ))
 
     def reject_refer(self, code: int, reason: str) -> None:

@@ -14,6 +14,7 @@ mod admin;
 pub mod app_client;
 mod auth;
 mod b2bua;
+mod capture;
 mod cdr;
 mod charging;
 mod control;
@@ -44,6 +45,7 @@ pub use admin::{
 };
 pub use auth::{AkaCredential, AuthBackendType, AuthConfig, DatabaseAuthConfig, HttpAuthConfig};
 pub use b2bua::{B2buaConfig, InboundLimitConfig, SessionRefresher, SessionTimerConfig};
+pub use capture::{CaptureConfig, PcapCaptureConfig, PcapDefaultMode, PcapRetentionConfig};
 pub use cdr::{CdrFileConfig, CdrHttpConfig, CdrSinkConfig, CdrSyslogConfig, CdrYamlConfig};
 pub use charging::{RfConfig, RoConfig};
 pub use control::{
@@ -343,6 +345,10 @@ pub struct Config {
     /// other replicas.
     pub subscribe_state: Option<SubscribeStateConfig>,
 
+    /// Per-call packet-capture spool (`capture.pcap`). Off unless configured.
+    #[serde(default)]
+    pub capture: CaptureConfig,
+
     /// Rf offline-charging configuration (3GPP TS 32.299).  Drives
     /// automatic ACR-START / ACR-INTERIM / ACR-STOP on B2BUA and proxy
     /// call lifecycle events, plus ACR-EVENT for REGISTER.  When
@@ -571,6 +577,7 @@ impl Config {
         config.validate_timer_intervals()?;
         config.validate_advertised_address()?;
         config.validate_inbound_limits()?;
+        config.validate_capture()?;
         if let Some(ipsec) = &config.ipsec {
             ipsec.load_into(&mut config.listen)?;
         }
@@ -1032,15 +1039,7 @@ impl Config {
                     .to_string(),
             ));
         }
-        if !database.query.contains("$1") {
-            return Err(SiphonError::Config(format!(
-                "auth.database.query does not reference $1, so the digest username is never \
-                 bound and the same credential would be returned for every subscriber. \
-                 Query: {:?}",
-                database.query
-            )));
-        }
-        Ok(())
+        database.check().map_err(SiphonError::Config)
     }
 
     /// Reject a `registrant.entries[].transport` siphon cannot register over.

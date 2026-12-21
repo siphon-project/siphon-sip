@@ -48,7 +48,14 @@ pub struct BLegResponseSnapshot {
     pub b_leg_stored_from: Option<String>,
     pub b_leg_stored_to: Option<String>,
     pub call_state: CallState,
-    pub outbound_credentials: Option<Arc<crate::auth::StoredCredentials>>,
+    /// The matched B-leg's own credentials, decided when it was built: what
+    /// answers a 401 / 407 on this leg, and nothing else's.
+    pub b_leg_credentials: Option<Arc<crate::b2bua::leg_auth::LegCredentials>>,
+    /// The gateway group the matched B-leg routes through, carried onto its
+    /// credentialed retry.
+    pub b_leg_gateway_group: Option<Arc<str>>,
+    /// How many credentialed retries the matched B-leg's INVITE already took.
+    pub b_leg_auth_retries: u32,
     pub b_leg_handle_tx: Option<tokio::sync::mpsc::Sender<crate::b2bua::actor::LegMessage>>,
     pub b_leg_stored_invite: Option<Arc<Mutex<SipMessage>>>,
     pub b_leg_local_cseq: u32,
@@ -126,7 +133,9 @@ pub fn b_leg_response_snapshot(
         b_leg_stored_from: stored_from,
         b_leg_stored_to: stored_to,
         call_state: call.state.clone(),
-        outbound_credentials: call.outbound_credentials.clone(),
+        b_leg_credentials: matching_b.and_then(|b| b.credentials.clone()),
+        b_leg_gateway_group: matching_b.and_then(|b| b.gateway_group.clone()),
+        b_leg_auth_retries: matching_b.map_or(0, |b| b.auth_retries),
         b_leg_handle_tx: handle_tx,
         b_leg_stored_invite: stored_invite,
         b_leg_local_cseq: local_cseq,
@@ -404,6 +413,15 @@ pub fn handle_b2bua_response(
     if replacement_branch == crate::b2bua::actor::ReplacementBranch::Target {
         if (200..300).contains(&status_code) {
             b2bua_complete_terminated_transfer(call_id, branch, message, response_source, state);
+        } else if (status_code == 401 || status_code == 407)
+            && snapshot.b_leg_credentials.is_some()
+            && snapshot.b_leg_auth_retries < MAX_B2BUA_AUTH_RETRIES
+            && retry_with_credentials(call_id, branch, message, status_code, state, &snapshot)
+        {
+            // A target that challenges is answered with its leg's credentials,
+            // as any B-leg is (RFC 3261 §22.2): the challenge is ACKed and the
+            // INVITE re-sent on a new branch, which stays the replacement's
+            // target. Without credentials, or past the cap, it fails below.
         } else if status_code >= 300 {
             // RFC 3261 §17.1.1.3 — the INVITE client transaction MUST ACK a
             // non-2xx final, on the SAME branch. Nothing else on this path

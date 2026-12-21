@@ -46,6 +46,7 @@
  */
 
 export { ControlError } from "./errors";
+export { Credentials } from "./credentials";
 export type { ControlErrorCode, ControlErrorKind } from "./errors";
 
 export {
@@ -143,6 +144,7 @@ export {
   recordStartArgs,
   recordStopArgs,
   recordAddSourceArgs,
+  MAX_STREAM_METADATA_BYTES,
 } from "./sip";
 export type {
   AppEvent,

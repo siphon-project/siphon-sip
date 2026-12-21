@@ -139,6 +139,9 @@ pub struct OriginateRoute {
     /// `session_modification`); `None` takes the default of the gateway group
     /// the leg routes to (see `session_modification_bar`).
     pub session_modification: Option<crate::b2bua::session_modification::SessionModification>,
+    /// The gateway group the leg routes through and any credentials of its
+    /// own: what answers the callee's 401/407 on this leg alone.
+    pub auth: crate::b2bua::leg_auth::LegAuth,
 }
 
 /// Why an originate was refused. Each variant maps to its own control-plane
@@ -247,17 +250,21 @@ pub fn prepare_originate(
 /// a request it originates to its S-CSCF with the session case in the Route
 /// entry (TS 24.229 §5.7.3), which steering the INVITE there cannot say. Its
 /// `session_modification` bars or allows re-INVITEs and UPDATEs toward the
-/// callee (`b2bua.originate(session_modification=…)`).
+/// callee (`b2bua.originate(session_modification=…)`), and its `gateway_group`
+/// sends it through a member of that group, as its account
+/// (`b2bua.originate(gateway_group=…)`).
 pub fn b2bua_originate_with_route(
     params: OriginateParams,
     (route, session_modification): (
         Vec<String>,
         Option<crate::b2bua::session_modification::SessionModification>,
     ),
+    gateway_group: Option<&str>,
 ) -> Result<PreparedOriginate, OriginateError> {
     let route = OriginateRoute {
         route,
         session_modification,
+        auth: super::dial_gateway_group::leg_auth(gateway_group, None),
         ..OriginateRoute::default()
     };
     let Some(control) = B2BUA_CONTROL.get() else {
@@ -312,6 +319,8 @@ pub fn prepare_originate_routed(
     mut params: OriginateParams,
     route: &OriginateRoute,
 ) -> Result<PreparedOriginate, OriginateError> {
+    // Through a gateway group: to a member of it, never its URI's host.
+    super::dial_gateway_group::originate_through_group(&mut params, route, state)?;
     let (request_uri, request_uri_field) = match route.request_uri.as_deref() {
         Some(contact) => (contact, "contact"),
         None => (params.to.as_str(), "to"),
@@ -384,11 +393,12 @@ pub fn prepare_originate_routed(
         transport,
         server_name: tls_server_name,
         verify_server,
-    } = resolve_leg_destination(
+    } = resolve_leg_destination_through(
         request_uri,
         params.next_hop.as_deref(),
         route.flow.as_ref(),
         &route.route,
+        route.auth.gateway_group.as_deref(),
         &state.dns_resolver,
     )
     .map_err(|error| OriginateError::Unroutable(error.to_string()))?;
@@ -400,6 +410,7 @@ pub fn prepare_originate_routed(
             &routing_uri,
             destination,
             transport,
+            route.auth.gateway_group.as_deref(),
             state,
         )?;
         super::gateway_listener::dialog_socket(&pin, destination, transport, state)
@@ -437,6 +448,7 @@ pub fn prepare_originate_routed(
     let (session_modification, timer_off) = super::originated_session_modification(
         state,
         route.session_modification,
+        route.auth.gateway_group.as_deref(),
         (&routing_uri, destination),
         params.session_timer.as_ref(),
     );
@@ -529,6 +541,19 @@ pub fn prepare_originate_routed(
     );
     leg.dialog.local_contact = Some(contact);
     leg.session_modification = Some(session_modification);
+    // An originate aimed at a configured gateway answers that gateway's
+    // challenges with its credentials. The `originate` verb carries none of
+    // its own: a controller should not be shipping trunk passwords over the
+    // control rail when the gateway already holds them. They belong to this
+    // leg alone, never to the call.
+    leg.credentials = super::b_leg::decide_leg_credentials(
+        &sip_call_id,
+        &route.auth,
+        &routing_uri,
+        destination,
+        state,
+    );
+    leg.gateway_group = route.auth.gateway_group.clone();
     leg.dialog.local_from_uri = invite.headers.from().cloned();
     leg.dialog.remote_to_uri = invite.headers.to().cloned();
     if !invite.body.is_empty() {
@@ -542,6 +567,9 @@ pub fn prepare_originate_routed(
     }
 
     let internal_call_id = state.call_actors.create_call(leg);
+    // No script decides an originated call: the configured default does. It
+    // opens before the INVITE below goes out, which the outbound tap writes.
+    crate::pcap_spool::begin_originated(&sip_call_id);
     state
         .call_actors
         .set_a_leg_invite(&internal_call_id, Arc::new(Mutex::new(invite.clone())));
@@ -583,12 +611,6 @@ pub fn prepare_originate_routed(
         // What a refresh, a bridge re-INVITE and the 2xx read the call's session
         // timer policy from.
         call.session_timer_override = params.session_timer.clone();
-        // An originate aimed at a configured gateway answers that gateway's
-        // challenges with its credentials. The `originate` verb carries none of
-        // its own — a controller should not be shipping trunk passwords over
-        // the control rail when the gateway already holds them.
-        call.outbound_credentials =
-            super::b_leg::originate_gateway_credentials(&routing_uri, destination);
     }
     state
         .call_event_receivers
@@ -1308,7 +1330,7 @@ pub fn handle_originated_call_response(
     );
     control_notify_terminated_with_cause(
         &sip_call_id,
-        "rejected",
+        crate::b2bua::actor::DialBranchCause::of_final_status(status_code).as_str(),
         Some(status_code),
         Some(&reason_phrase),
     );

@@ -16,6 +16,8 @@ mod adopt_peer;
 mod adopt_replaced;
 mod adopt_resume;
 mod b_leg;
+#[cfg(test)]
+pub(crate) use b_leg::before_send_hook;
 mod barred_offer;
 mod barred_transfer;
 mod bridge;
@@ -25,6 +27,10 @@ mod builders;
 mod bye;
 mod bye_answered;
 mod cancel;
+mod capture;
+mod capture_media;
+pub(in crate::dispatcher) use capture::open_on_receipt;
+pub(crate) use capture_media::{b2bua_capture_media_start, b2bua_capture_media_stop};
 mod contact_host;
 mod contact_user;
 mod control;
@@ -33,6 +39,7 @@ mod control_split;
 mod dial_branches;
 mod dial_bridge;
 mod dial_cancel;
+mod dial_gateway_group;
 mod dial_media;
 mod dial_target;
 mod dialog_state;
@@ -69,6 +76,9 @@ mod refresh_answer;
 mod released_referrer;
 #[cfg(test)]
 pub(crate) use refresh_answer::on_marker_published;
+/// RFC 3261 §14.1 on a bridge: a bridge re-INVITE answered 491 is sent again,
+/// and a re-INVITE waiting only for siphon's ACK is held for it.
+mod glare_wait;
 mod refresh_offer_relay;
 mod reinvite_auth;
 mod reinvite_in;
@@ -122,6 +132,7 @@ pub use early_dial::*;
 pub use early_update::*;
 pub use early_update_answer::*;
 pub use forward::*;
+pub use glare_wait::*;
 pub use handover::*;
 pub use held_bye::*;
 pub(in crate::dispatcher) use inbound_admission::forget_refused_invite;

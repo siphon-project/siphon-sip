@@ -362,8 +362,8 @@ impl SiphonRtpClientSet {
         let association = self.follow_association(scope, &key, call_id, from_tag);
         // An `offer` on an id the engine already holds replaces that call.
         let ending = self.calls.ending(scope, call_id, from_tag);
-        let result = self
-            .select_key(&key)
+        let index = self.pick_key(&key);
+        let result = self.clients[index]
             .offer_associated(scope, call_id, from_tag, sdp, flags, association)
             .await;
         // An offer the engine refused replaced nothing.
@@ -372,7 +372,7 @@ impl SiphonRtpClientSet {
             Err(_) => EngineCallChange::EndFailed,
         });
         let result = result?;
-        self.bind_affinity_key(&key);
+        self.bind_affinity_key(&key, index);
         // The one place every offer leaves from. The dialog it is stamped
         // with is what an engine call under an id siphon minted belongs to.
         let dialog = flags.sip_call_id.as_deref();

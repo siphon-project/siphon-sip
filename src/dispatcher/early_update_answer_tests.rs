@@ -497,6 +497,7 @@ async fn place_anchored(engine: &TestEngine, answerer: &str) -> Call {
         profile: "rtp_passthrough".to_string(),
         ws_uri: None,
         ws_tee: None,
+        ws_tee_streams: Default::default(),
         ws_bridge_attached: false,
         ws_split_attached: false,
         bridge_sides: None,

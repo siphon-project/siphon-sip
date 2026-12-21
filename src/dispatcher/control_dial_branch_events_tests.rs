@@ -45,13 +45,22 @@ fn caller_invite(sip_call_id: &str) -> SipMessage {
 /// A caller parked under external control with nothing dialed yet, its channel
 /// events captured.
 pub(super) struct Parked {
-    dispatcher: TestDispatcher,
-    call_id: String,
+    pub(super) dispatcher: TestDispatcher,
+    pub(super) call_id: String,
     sip_call_id: String,
 }
 
 pub(super) fn park(sip_call_id: &str) -> Parked {
-    let dispatcher = test_dispatcher();
+    park_with_gateway(sip_call_id, None)
+}
+
+/// [`park`] on a dispatcher whose configured gateways are `gateway`.
+pub(super) fn park_with_gateway(
+    sip_call_id: &str,
+    gateway: Option<Arc<crate::gateway::DispatcherManager>>,
+) -> Parked {
+    let mut dispatcher = test_dispatcher();
+    dispatcher.state.gateway = gateway;
     let call_id = dispatcher.state.call_actors.create_call(Leg::new_a_leg(
         sip_call_id.to_string(),
         "caller-tag".to_string(),
@@ -95,6 +104,23 @@ impl Parked {
         )
         .expect("the dial runs");
         assert!(dialled, "the dial found its call");
+    }
+
+    /// Dial `targets` as a controller's `dial` would, returning its refusal.
+    pub(super) fn dial_targets(
+        &self,
+        targets: Vec<DialTarget>,
+        parallel: bool,
+    ) -> Result<bool, DialError> {
+        b2bua_dial_call_with_state(
+            &self.sip_call_id,
+            targets,
+            parallel,
+            30,
+            &[],
+            &DialShaping::default(),
+            &self.dispatcher.state,
+        )
     }
 
     pub(super) fn wire(&self) -> Vec<Sent> {
@@ -146,8 +172,22 @@ impl Parked {
         assert!(handled, "the call was gone when the {status_code} arrived");
     }
 
+    /// The target at `address` sends `response` for its `invite`.
+    pub(super) fn sends(&self, address: &str, invite: &SipMessage, mut response: SipMessage) {
+        let status_code = response.status_code().expect("a response");
+        let handled = handle_b2bua_response(
+            &self.call_id,
+            &top_via_branch(invite),
+            &mut response,
+            status_code,
+            address.parse().expect("a literal address"),
+            &self.dispatcher.state,
+        );
+        assert!(handled, "the call was gone when the {status_code} arrived");
+    }
+
     /// The channel events published since the last look.
-    fn events(&self) -> Vec<(String, serde_json::Value)> {
+    pub(super) fn events(&self) -> Vec<(String, serde_json::Value)> {
         channel_event_capture::take(&self.sip_call_id)
     }
 }
@@ -165,7 +205,10 @@ fn call_id_of(message: &SipMessage) -> String {
 }
 
 /// The events named `name`, in order.
-fn named<'a>(events: &'a [(String, serde_json::Value)], name: &str) -> Vec<&'a serde_json::Value> {
+pub(super) fn named<'a>(
+    events: &'a [(String, serde_json::Value)],
+    name: &str,
+) -> Vec<&'a serde_json::Value> {
     events
         .iter()
         .filter(|(event, _)| event == name)
@@ -173,7 +216,7 @@ fn named<'a>(events: &'a [(String, serde_json::Value)], name: &str) -> Vec<&'a s
         .collect()
 }
 
-fn text<'a>(payload: &'a serde_json::Value, field: &str) -> &'a str {
+pub(super) fn text<'a>(payload: &'a serde_json::Value, field: &str) -> &'a str {
     payload[field]
         .as_str()
         .unwrap_or_else(|| panic!("no string `{field}` in {payload}"))

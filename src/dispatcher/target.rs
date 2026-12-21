@@ -49,11 +49,24 @@ pub(super) struct RelayTarget {
 /// ([`resolve_in_dialog_flow_uri`]) needs the *whole* set to test whether the
 /// dialog's established peer is still among the next hop's members.
 pub(super) fn resolve_candidates(uri_string: &str, resolver: &SipResolver) -> Vec<RelayTarget> {
+    resolve_candidates_through(uri_string, None, resolver)
+}
+
+/// [`resolve_candidates`] for a leg routed through the gateway group `group`,
+/// when it is known: what the gateway configuration contributes (an outbound
+/// proxy, the prober's cached address, `verify_server`) comes from that group
+/// alone, never from another group naming the same host.
+pub(super) fn resolve_candidates_through(
+    uri_string: &str,
+    group: Option<&str>,
+    resolver: &SipResolver,
+) -> Vec<RelayTarget> {
     // Inject the process-wide gateway manager (the same one `from_gateway`
     // reads) so a next hop that is a configured gateway FQDN can reuse the
     // prober's already-resolved address instead of a per-call DNS lookup.
-    resolve_candidates_inner(
+    resolve_candidates_via_group(
         uri_string,
+        group,
         resolver,
         crate::script::api::gateway_manager().map(|manager| &**manager),
     )
@@ -72,8 +85,20 @@ pub(super) fn transport_from_token(token: &str) -> Option<Transport> {
     }
 }
 
-/// Core of [`resolve_candidates`] with the gateway address cache injected, so it
-/// is unit-testable without the process-wide gateway singleton.
+/// [`resolve_candidates_via_group`] for a leg that names no gateway group.
+#[cfg(test)]
+pub(super) fn resolve_candidates_inner(
+    uri_string: &str,
+    resolver: &SipResolver,
+    gateway: Option<&crate::gateway::DispatcherManager>,
+) -> Vec<RelayTarget> {
+    resolve_candidates_via_group(uri_string, None, resolver, gateway)
+}
+
+/// Core of [`resolve_candidates_through`] with the gateway address cache
+/// injected, so it is unit-testable without the process-wide gateway
+/// singleton. What the gateway configuration contributes comes from `group`
+/// alone when the leg's group is known.
 ///
 /// Before falling back to a blocking DNS resolve, this checks whether the next
 /// hop is a configured gateway hostname destination whose address the health
@@ -84,8 +109,9 @@ pub(super) fn transport_from_token(token: &str) -> Option<Transport> {
 /// gone cold between calls. The hostname is preserved as `server_name` so TLS
 /// SNI is unchanged, and the R-URI (built elsewhere from the same URI) is
 /// untouched.
-pub(super) fn resolve_candidates_inner(
+pub(super) fn resolve_candidates_via_group(
     uri_string: &str,
+    group: Option<&str>,
     resolver: &SipResolver,
     gateway: Option<&crate::gateway::DispatcherManager>,
 ) -> Vec<RelayTarget> {
@@ -95,7 +121,8 @@ pub(super) fn resolve_candidates_inner(
             address: addr,
             transport: None,
             server_name: None,
-            verify_server: gateway.and_then(|gateway| gateway.verify_server_for(uri_string, addr)),
+            verify_server: gateway
+                .and_then(|gateway| gateway.verify_server_via_group(group, uri_string, addr)),
         }];
     }
 
@@ -111,7 +138,7 @@ pub(super) fn resolve_candidates_inner(
         // gateway resolver, and the hop is the proxy's.
         if let Some(gateway) = gateway {
             let host_port = crate::gateway::extract_address_from_uri(uri_string);
-            let routes = gateway.proxy_routes_for(&host_port);
+            let routes = gateway.proxy_routes_via_group(group, &host_port);
             if !routes.is_empty() {
                 // One per edge host, healthy first: the caller's candidate
                 // failover walks them.
@@ -133,7 +160,9 @@ pub(super) fn resolve_candidates_inner(
         // normalized `host:port` the gateway stored (extract_address_from_uri).
         if let Some(gateway) = gateway {
             let host_port = crate::gateway::extract_address_from_uri(uri_string);
-            if let Some((address, gateway_transport)) = gateway.cached_address_for(&host_port) {
+            if let Some((address, gateway_transport)) =
+                gateway.cached_address_via_group(group, &host_port)
+            {
                 // A script-supplied ;transport= wins; else the destination's
                 // configured transport.
                 let transport = transport_hint
@@ -144,7 +173,7 @@ pub(super) fn resolve_candidates_inner(
                     address,
                     transport,
                     server_name: Some(uri.host.clone()),
-                    verify_server: gateway.verify_server_for(&host_port, address),
+                    verify_server: gateway.verify_server_via_group(group, &host_port, address),
                 }];
             }
         }
@@ -171,8 +200,9 @@ pub(super) fn resolve_candidates_inner(
                     address: r.address,
                     transport,
                     server_name: Some(uri.host.clone()),
-                    verify_server: gateway
-                        .and_then(|gateway| gateway.verify_server_for(&host_port, r.address)),
+                    verify_server: gateway.and_then(|gateway| {
+                        gateway.verify_server_via_group(group, &host_port, r.address)
+                    }),
                 }
             })
             .collect();
@@ -188,6 +218,18 @@ pub(super) fn resolve_candidates_inner(
 /// weighted-random / shuffled pick on every call.
 pub(super) fn resolve_target(uri_string: &str, resolver: &SipResolver) -> Option<RelayTarget> {
     resolve_candidates(uri_string, resolver).into_iter().next()
+}
+
+/// [`resolve_target`] for a leg routed through `group`, when it is known
+/// (see [`resolve_candidates_through`]).
+pub(super) fn resolve_target_through(
+    uri_string: &str,
+    group: Option<&str>,
+    resolver: &SipResolver,
+) -> Option<RelayTarget> {
+    resolve_candidates_through(uri_string, group, resolver)
+        .into_iter()
+        .next()
 }
 
 /// RFC 3261 §18.1.1: a UDP request whose serialised length exceeds `mtu - 200`
@@ -396,11 +438,26 @@ impl std::fmt::Display for LegDestinationError {
 ///
 /// The Request-URI is not decided here: it stays `target_uri` in every case, so
 /// the called party's shape survives on the wire.
+#[cfg(test)]
 pub(super) fn resolve_leg_destination<'a>(
     target_uri: &str,
     next_hop: Option<&str>,
     flow: Option<&'a crate::script::api::registrar::PyFlow>,
     route: &[String],
+    resolver: &SipResolver,
+) -> Result<LegDestination<'a>, LegDestinationError> {
+    resolve_leg_destination_through(target_uri, next_hop, flow, route, None, resolver)
+}
+
+/// [`resolve_leg_destination`] for a leg routed through the gateway group
+/// `group`, when its placer knows it: the routing URI resolves with that
+/// group's settings alone ([`resolve_candidates_through`]).
+pub(super) fn resolve_leg_destination_through<'a>(
+    target_uri: &str,
+    next_hop: Option<&str>,
+    flow: Option<&'a crate::script::api::registrar::PyFlow>,
+    route: &[String],
+    group: Option<&str>,
     resolver: &SipResolver,
 ) -> Result<LegDestination<'a>, LegDestinationError> {
     let flow = b_leg_flow(flow, route);
@@ -434,7 +491,7 @@ pub(super) fn resolve_leg_destination<'a>(
             verify_server: None,
         });
     }
-    match resolve_target(&routing_uri, resolver) {
+    match resolve_target_through(&routing_uri, group, resolver) {
         Some(resolved) => Ok(LegDestination {
             flow: None,
             destination: resolved.address,

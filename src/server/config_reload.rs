@@ -38,6 +38,11 @@ use crate::security::BanPolicy;
 /// Sections compared key by key rather than as a whole.
 const SPLIT_SECTIONS: &[&str] = &["server", "security"];
 
+/// Sections compared down to their leaves, so a change is named by the key that
+/// changed (`capture.pcap.directory`), not by the section. None of their keys
+/// applies at runtime: the spool is installed once at start-up.
+const LEAF_SECTIONS: &[&str] = &["capture"];
+
 /// Installs a value an applier built. Infallible by construction.
 type Install = Box<dyn FnOnce() + Send>;
 
@@ -373,6 +378,10 @@ fn diff_documents(old: &Value, new: &Value) -> BTreeMap<String, Vec<String>> {
         let after = present(new.get(key));
         let changed = if SPLIT_SECTIONS.contains(&name.as_str()) {
             diff_section(&name, before, after)
+        } else if LEAF_SECTIONS.contains(&name.as_str()) {
+            let mut leaves = BTreeSet::new();
+            diff_leaves(&name, before, after, &mut leaves);
+            leaves.into_iter().collect()
         } else if before == after {
             Vec::new()
         } else {
@@ -404,6 +413,30 @@ fn diff_section(name: &str, before: Option<&Value>, after: Option<&Value>) -> Ve
         }
     }
     changed.into_iter().collect()
+}
+
+/// The dotted path of every leaf that differs between `before` and `after`. A
+/// side that is not a mapping is compared whole, under the path so far.
+fn diff_leaves(
+    path: &str,
+    before: Option<&Value>,
+    after: Option<&Value>,
+    found: &mut BTreeSet<String>,
+) {
+    let (Some(Value::Mapping(old)), Some(Value::Mapping(new))) = (before, after) else {
+        if before != after {
+            found.insert(path.to_owned());
+        }
+        return;
+    };
+    for key in old.iter().chain(new.iter()).map(|(key, _)| key) {
+        diff_leaves(
+            &format!("{path}.{}", key_name(key)),
+            present(old.get(key)),
+            present(new.get(key)),
+            found,
+        );
+    }
 }
 
 /// A key set to null reads as the key not being there.

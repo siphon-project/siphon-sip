@@ -41,7 +41,7 @@ pub fn b_leg_failed(
         branch,
         status_code,
         response_reason_phrase(message),
-        crate::b2bua::actor::DialBranchCause::Rejected,
+        crate::b2bua::actor::DialBranchCause::of_final_status(status_code),
         state,
     );
     // And a registered callee's dialog is over.
@@ -86,6 +86,7 @@ pub fn b_leg_failed(
         // The call, or the leg, went away underneath this response; it is
         // still owed its ACK.
         ack_b_leg_non2xx(branch, message, state, snapshot);
+        finish_leg_capture(call_id, message, state);
         return;
     };
     cancel_settled_branches(call_id, &settlement.cancelled, state);
@@ -94,6 +95,7 @@ pub fn b_leg_failed(
             // Its branch already had its final response: a retransmission, owed
             // the ACK and nothing else (RFC 3261 §17.1.1.2).
             ack_b_leg_non2xx(branch, message, state, snapshot);
+            finish_leg_capture(call_id, message, state);
             debug!(
                 call_id = %call_id,
                 status = status_code,
@@ -102,6 +104,8 @@ pub fn b_leg_failed(
         }
         None => {
             ack_b_leg_non2xx(branch, message, state, snapshot);
+            // A fork loser's dialog is over with its final response and ACK.
+            finish_leg_capture(call_id, message, state);
             debug!(
                 call_id = %call_id,
                 status = status_code,
@@ -121,8 +125,20 @@ pub fn b_leg_failed(
         }
         Some(best) => {
             ack_b_leg_non2xx(branch, message, state, snapshot);
+            finish_leg_capture(call_id, message, state);
             fail_forked_call(call_id, best, state);
         }
+    }
+}
+
+/// The B-leg that sent `message`, a final non-2xx response, has been ACKed: its
+/// dialog is over though the call goes on, so its pcap file is finished now
+/// rather than with the call.
+pub(super) fn finish_leg_capture(call_id: &str, message: &SipMessage, state: &DispatcherState) {
+    if let Some(leg_sip_call_id) = message.headers.call_id() {
+        state
+            .call_actors
+            .finish_leg_capture(call_id, leg_sip_call_id);
     }
 }
 
@@ -199,7 +215,7 @@ fn fail_call_on_b_leg_failure(
     // The caller's ACK for the forwarded challenge matches no live call and is
     // dropped by the unmatched-ACK guard (never answered with a 502).
     let relay_challenge = (status_code == 401 || status_code == 407)
-        && snapshot.outbound_credentials.is_none()
+        && snapshot.b_leg_credentials.is_none()
         && state
             .call_actors
             .get_call(call_id)
@@ -472,6 +488,7 @@ pub fn retry_after_422(
                             new_branch,
                             (destination, transport, reuse_connection_id),
                             &relay_target,
+                            snapshot.b_leg_auth_retries,
                             snapshot,
                             state,
                         );
@@ -496,7 +513,7 @@ pub fn retry_with_credentials(
     snapshot: &BLegResponseSnapshot,
 ) -> bool {
     if status_code == 401 || status_code == 407 {
-        // Cap credentialed retries per call. The per-leg dedup below stops a
+        // Cap credentialed retries per leg. The per-leg dedup below stops a
         // *retransmitted* challenge from spawning a duplicate INVITE, but a
         // trunk that rejects every *fresh* credentialed attempt (wrong
         // password, or a new nonce each time) would otherwise re-auth
@@ -507,8 +524,10 @@ pub fn retry_with_credentials(
         // surface the response upstream (fall through to @b2bua.on_failure +
         // forward to the A-leg) instead of looping. The per-leg dedup makes
         // this one-shot — retransmits of the surfaced challenge are absorbed.
-        if snapshot.outbound_credentials.is_some()
-            && state.call_actors.auth_retry_count(call_id) >= MAX_B2BUA_AUTH_RETRIES
+        // Counted on the leg, and carried onto each retry that continues it,
+        // so one carrier's rejections never spend another branch's budget.
+        if snapshot.b_leg_credentials.is_some()
+            && snapshot.b_leg_auth_retries >= MAX_B2BUA_AUTH_RETRIES
         {
             if let Some((b_dest, b_transport)) = snapshot.b_leg_dest {
                 // RFC 3261 §17.1.1.3 — this ACK belongs to the INVITE's own
@@ -541,7 +560,11 @@ pub fn retry_with_credentials(
                 "B2BUA: outbound auth retry limit reached — surfacing {status_code} upstream instead of re-authing"
             );
             // fall through to the failure path (on_failure + forward to A-leg)
-        } else if let Some(credentials) = &snapshot.outbound_credentials {
+        } else if let Some(credentials) = snapshot
+            .b_leg_credentials
+            .as_ref()
+            .map(|own| &own.credentials)
+        {
             let challenge_header = if status_code == 401 {
                 message.headers.get("WWW-Authenticate")
             } else {
@@ -558,6 +581,22 @@ pub fn retry_with_credentials(
                         "B2BUA: unparseable digest challenge from the B-leg"
                     );
                 }
+                // Credentials bound to one realm answer that realm alone.
+                let parsed = parsed.filter(|challenge| {
+                    let answers = snapshot
+                        .b_leg_credentials
+                        .as_ref()
+                        .is_none_or(|own| own.answers_realm(&challenge.realm));
+                    if !answers {
+                        warn!(
+                            call_id = %call_id,
+                            status = status_code,
+                            realm = %challenge.realm,
+                            "B2BUA: the leg's credentials are for another realm, not answering the challenge"
+                        );
+                    }
+                    answers
+                });
                 if let Some(challenge) = parsed {
                     if let (Some(target_uri), Some(stored_invite_arc)) =
                         (&snapshot.b_leg_target, &snapshot.b_leg_stored_invite)
@@ -626,12 +665,6 @@ pub fn retry_with_credentials(
                             );
                             return true;
                         }
-
-                        // Count this committed credentialed retry against the
-                        // per-call cap checked at the top of the 401/407
-                        // block. Placed after the per-leg dedup so retransmits
-                        // (which returned above) never inflate the count.
-                        state.call_actors.incr_auth_retry_count(call_id);
 
                         // RFC 7616 §3.3: nc starts at 1 for a fresh server
                         // nonce and increments on every reuse. The
@@ -751,11 +784,29 @@ pub fn retry_with_credentials(
                                 new_branch,
                                 (destination, transport, reuse_connection_id),
                                 &relay_target,
+                                // Counted against the leg's cap checked at the
+                                // top of the 401/407 block. Only a retry that
+                                // goes out counts: a retransmit returned above.
+                                snapshot.b_leg_auth_retries.saturating_add(1),
                                 snapshot,
                                 state,
                             );
                         }
                         return true; // don't forward 401/407 to A-leg or fire on_failure
+                    } else {
+                        // The leg has credentials and the challenge names a
+                        // realm they answer, but the INVITE the retry is built
+                        // from is not on it. Never declined silently: say so,
+                        // and let it take the failure path, which ACKs it
+                        // (RFC 3261 §17.1.1.3) and ends the branch.
+                        error!(
+                            call_id = %call_id,
+                            branch = %branch,
+                            status = status_code,
+                            has_target = snapshot.b_leg_target.is_some(),
+                            has_invite = snapshot.b_leg_stored_invite.is_some(),
+                            "B2BUA: cannot answer the {status_code} challenge, the B-leg has no stored INVITE to retry"
+                        );
                     }
                 }
             }
@@ -782,6 +833,7 @@ fn supersede_b_leg_with_retry(
     new_branch: String,
     route: (SocketAddr, Transport, ConnectionId),
     relay_target: &RelayTarget,
+    auth_retries: u32,
     snapshot: &BLegResponseSnapshot,
     state: &DispatcherState,
 ) {
@@ -816,6 +868,12 @@ fn supersede_b_leg_with_retry(
     // The retry is the same leg continuing, so its INVITE still went to the
     // proxy the failed one did.
     b_leg.proxy_first_hop = snapshot.b_leg_proxy_first_hop;
+    // The leg's credentials, its gateway group and its credentialed retries
+    // so far go with it: a chained re-challenge answers with the same account
+    // and counts against the same cap.
+    b_leg.credentials = snapshot.b_leg_credentials.clone();
+    b_leg.gateway_group = snapshot.b_leg_gateway_group.clone();
+    b_leg.auth_retries = auth_retries;
     b_leg.dialog.local_cseq = snapshot.b_leg_local_cseq.saturating_add(1);
     b_leg.dialog.local_contact = retry.headers.get("Contact").cloned();
     b_leg.dialog.local_from_uri = retry.headers.from().cloned();
@@ -922,6 +980,7 @@ pub fn advance_route_sequence(
                 .settle_route_branch_on(call_id, branch, status_code);
         if !newly_settled || status_code == 487 || snapshot.call_state == CallState::Answered {
             ack_b_leg_non2xx(branch, message, state, snapshot);
+            finish_leg_capture(call_id, message, state);
             info!(call_id = %call_id, status = status_code,
     "LCR: absorbing straggler carrier response (cancelled / post-answer / 487)");
             return None;
@@ -967,6 +1026,9 @@ pub fn advance_route_sequence(
                 );
                 send_b2bua_to_bleg(ack, b_transport, b_dest, snapshot.b_leg_local_addr, state);
                 sequence_end.b_leg_acked = true;
+                // The failed carrier's dialog is over: its capture finishes
+                // now, not with the call.
+                finish_leg_capture(call_id, message, state);
             }
             let advanced = match snapshot.a_leg_invite.as_ref().map(|arc| arc.lock()) {
                 Some(Ok(guard)) => b2bua_advance_route(call_id, &guard, state),

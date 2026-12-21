@@ -26,7 +26,10 @@ pub(super) trait OriginatePlacer {
     /// host and `contact_user` as the user part of siphon's own Contact when
     /// they name one, and anchoring it with `media_flags` over its profile.
     /// `session_modification` bars or allows re-INVITE and UPDATE toward the
-    /// callee; `None` takes its gateway group's default.
+    /// callee; `None` takes its gateway group's default. `auth` sends the call
+    /// through a member of its gateway group, as its account, and carries any
+    /// credentials of the leg's own, which answer the callee's challenges
+    /// instead.
     fn prepare(
         &self,
         params: OriginateParams,
@@ -34,6 +37,7 @@ pub(super) trait OriginatePlacer {
         contact_user: Option<String>,
         media_flags: Option<MediaFlags>,
         session_modification: Option<crate::b2bua::session_modification::SessionModification>,
+        auth: crate::b2bua::leg_auth::LegAuth,
     ) -> Result<PreparedOriginate, OriginateError>;
     /// Send a staged call's INVITE.
     fn dial(&self, prepared: &PreparedOriginate) -> bool;
@@ -58,6 +62,7 @@ impl OriginatePlacer for RunningB2bua {
         contact_user: Option<String>,
         media_flags: Option<MediaFlags>,
         session_modification: Option<crate::b2bua::session_modification::SessionModification>,
+        auth: crate::b2bua::leg_auth::LegAuth,
     ) -> Result<PreparedOriginate, OriginateError> {
         crate::dispatcher::b2bua_originate_prepare_with_contact_host(
             params,
@@ -65,6 +70,7 @@ impl OriginatePlacer for RunningB2bua {
             contact_user,
             media_flags,
             session_modification,
+            auth,
         )
     }
 
@@ -228,6 +234,61 @@ pub(super) fn originate_on(
             )
         }
     };
+    // The gateway group the call goes through, as its account: a member of it
+    // is the next hop. For one URI only, and never beside a next hop.
+    let gateway_group = match args
+        .as_object()
+        .map(super::routing::parse_gateway_group)
+        .transpose()
+    {
+        Ok(group) => group.flatten(),
+        Err(error) => {
+            return ControlResult::error(
+                ControlErrorCode::BadRequest,
+                format!("originate args.{error}"),
+            )
+        }
+    };
+    // Digest credentials of the leg's own, which answer the callee's
+    // challenges ahead of the gateway's. For one URI only, as a group is.
+    let credentials = match args
+        .as_object()
+        .map(super::credentials::parse_credentials)
+        .transpose()
+    {
+        Ok(credentials) => credentials.flatten(),
+        Err(error) => {
+            return ControlResult::error(
+                ControlErrorCode::BadRequest,
+                format!("originate args.{error}"),
+            )
+        }
+    };
+    if credentials.is_some() && matches!(target, OriginateTarget::Aor { .. }) {
+        return ControlResult::error(
+            ControlErrorCode::BadRequest,
+            "originate args.credentials applies to args.to: args.aor reaches each phone over \
+             the flow it registered on",
+        );
+    }
+    if gateway_group.is_some() {
+        if matches!(target, OriginateTarget::Aor { .. }) {
+            return ControlResult::error(
+                ControlErrorCode::BadRequest,
+                "originate args.gateway_group applies to args.to: args.aor reaches each phone \
+                 over the flow it registered on",
+            );
+        }
+        if string_arg(args, "next_hop").is_some() {
+            return ControlResult::error(
+                ControlErrorCode::BadRequest,
+                format!(
+                    "originate args.{}",
+                    super::routing::GATEWAY_GROUP_WITH_NEXT_HOP
+                ),
+            );
+        }
+    }
     let headers = parse_extra_headers(args.get("headers"));
     let timeout_secs = args
         .get("timeout")
@@ -325,6 +386,7 @@ pub(super) fn originate_on(
         contact_user,
         media_flags,
         session_modification,
+        crate::b2bua::leg_auth::LegAuth::new(gateway_group.as_deref(), credentials),
     ) {
         Ok(prepared) => prepared,
         Err(error) => return originate_error(error),
@@ -900,6 +962,7 @@ pub(crate) mod staged {
                 Option<String>,
                 Option<crate::rtpengine::media_flags::MediaFlags>,
                 Option<crate::b2bua::session_modification::SessionModification>,
+                crate::b2bua::leg_auth::LegAuth,
             ) -> Result<PreparedOriginate, OriginateError>
             + Send
             + Sync,
@@ -936,6 +999,7 @@ pub(crate) mod staged {
             contact_user: Option<String>,
             media_flags: Option<crate::rtpengine::media_flags::MediaFlags>,
             session_modification: Option<crate::b2bua::session_modification::SessionModification>,
+            auth: crate::b2bua::leg_auth::LegAuth,
         ) -> Result<PreparedOriginate, OriginateError> {
             (self.prepare)(
                 params,
@@ -943,6 +1007,7 @@ pub(crate) mod staged {
                 contact_user,
                 media_flags,
                 session_modification,
+                auth,
             )
         }
 

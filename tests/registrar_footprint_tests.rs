@@ -186,6 +186,8 @@ fn contact_struct_size() {
     // instead of 320, so 64 bytes of resident memory per such AoR. Getting back
     // under 320 means folding the rarely-set optional strings (`sip_instance`,
     // `flow_token`, `auth_user`) behind one box, not dropping the field.
+    // `auth_user` has since moved into `Contact::auth`, one box it shares with
+    // the digest credential the binding was registered with: 328 bytes.
     //
     // 384 is the next class boundary, but the ceiling stays at the measured
     // size so the next field added here is still a deliberate act.

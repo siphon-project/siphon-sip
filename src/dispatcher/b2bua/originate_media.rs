@@ -103,6 +103,7 @@ pub fn originate_anchor_2xx(
             profile: anchor.profile.clone(),
             ws_uri: flags.ws_uri.clone(),
             ws_tee: flags.ws_tee.clone(),
+            ws_tee_streams: Default::default(),
             ws_bridge_attached: false,
             ws_split_attached: false,
             bridge_sides: None,

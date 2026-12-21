@@ -177,11 +177,40 @@ pub(super) fn dial(channel: &ChannelRef, command: &AdapterCommand) -> ControlRes
         );
     }
 
+    // The gateway group every URI target goes through unless it names its own
+    // group or next hop. An `{aor}` target's phones are reached over their
+    // flows and take none.
+    let gateway_group = match args.as_object().map(parse_gateway_group).transpose() {
+        Ok(group) => group.flatten(),
+        Err(message) => {
+            return ControlResult::error(
+                ControlErrorCode::BadRequest,
+                format!("dial args.{message}"),
+            )
+        }
+    };
     let mut targets = Vec::with_capacity(targets_json.len());
     for item in targets_json {
         match parse_dial_target(item) {
             Ok(mut resolved) => targets.append(&mut resolved),
             Err(message) => return ControlResult::error(ControlErrorCode::BadRequest, message),
+        }
+    }
+    apply_dial_gateway_group(&mut targets, gateway_group.as_deref());
+    // The credentials every URI target answers with unless it names its own.
+    match args
+        .as_object()
+        .map(super::credentials::parse_credentials)
+        .transpose()
+    {
+        Ok(credentials) => {
+            super::credentials::apply_dial_credentials(&mut targets, credentials.flatten().as_ref())
+        }
+        Err(message) => {
+            return ControlResult::error(
+                ControlErrorCode::BadRequest,
+                format!("dial args.{message}"),
+            )
         }
     }
     if targets.is_empty() {
@@ -431,6 +460,12 @@ pub(super) fn dial_error(error: crate::dispatcher::DialError) -> ControlResult {
             ControlErrorCode::BadRequest
         }
         DialError::Media(_) => ControlErrorCode::Unavailable,
+        DialError::GatewayGroup(crate::gateway::group_member::GroupMemberRefusal::Unknown(_)) => {
+            ControlErrorCode::NotFound
+        }
+        DialError::GatewayGroup(crate::gateway::group_member::GroupMemberRefusal::Unavailable(
+            _,
+        )) => ControlErrorCode::Unavailable,
     };
     ControlResult::error(code, error.to_string())
 }
@@ -535,8 +570,20 @@ pub(super) fn parse_dial_target(
 
     let route = parse_route_set(object)?;
     refuse_route_header(shaped.headers.keys())?;
+    let gateway_group = parse_gateway_group(object).map_err(|error| format!("target {error}"))?;
+    let credentials =
+        super::credentials::parse_credentials(object).map_err(|error| format!("target {error}"))?;
 
     if let Some(aor) = object.get("aor").and_then(|v| v.as_str()) {
+        if gateway_group.is_some() {
+            return Err(format!("target {GATEWAY_GROUP_WITH_AOR}"));
+        }
+        if credentials.is_some() {
+            return Err(format!(
+                "target {}",
+                super::credentials::CREDENTIALS_WITH_AOR
+            ));
+        }
         // Each branch of an AoR is routed over its own binding's Path, which
         // is the route set that contact needs. One named here would have to
         // replace that Path or sit in front of it, and either silently changes
@@ -578,9 +625,15 @@ pub(super) fn parse_dial_target(
     let Some(uri) = object.get("uri").and_then(|v| v.as_str()) else {
         return Err("target object requires a string 'uri' or 'aor'".to_string());
     };
+    let next_hop = string_field("next_hop");
+    if gateway_group.is_some() && next_hop.is_some() {
+        return Err(format!("target {GATEWAY_GROUP_WITH_NEXT_HOP}"));
+    }
     Ok(vec![crate::dispatcher::DialTarget {
         uri: uri.to_string(),
-        next_hop: string_field("next_hop"),
+        next_hop,
+        gateway_group,
+        credentials,
         route,
         // A URI dialled as written names no registered AoR, even one that
         // happens to be a registered contact: only an `{aor}` target says whom
@@ -763,6 +816,55 @@ pub(super) fn parse_contact_user(
         Some(_) => Err("contact_user must be a string".to_string()),
     }
 }
+
+/// Send every URI target of a dial that names neither a gateway group nor a
+/// next hop of its own through the dial's `gateway_group`: a target's own
+/// routing wins, and an `{aor}` target's phones, reached over their flows,
+/// take none.
+pub(super) fn apply_dial_gateway_group(
+    targets: &mut [crate::dispatcher::DialTarget],
+    group: Option<&str>,
+) {
+    let Some(group) = group else {
+        return;
+    };
+    for target in targets.iter_mut().filter(|target| {
+        target.aor.is_none() && target.gateway_group.is_none() && target.next_hop.is_none()
+    }) {
+        target.gateway_group = Some(group.to_string());
+    }
+}
+
+/// Read a `gateway_group`: the configured gateway group a leg is sent through.
+///
+/// A member of the group is the leg's next hop, chosen as an LCR route's is,
+/// while the dialled URI stays its Request-URI, and the leg answers its
+/// challenges with that group's credentials alone. Absent or `null` is none;
+/// anything else must be a non-empty string. Whether the group exists and has
+/// a member up is decided by the dispatcher, which refuses it `not_found` or
+/// `unavailable` before anything is sent.
+pub(super) fn parse_gateway_group(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<String>, String> {
+    match object.get("gateway_group") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(group)) if !group.trim().is_empty() => {
+            Ok(Some(group.clone()))
+        }
+        Some(_) => Err("gateway_group must be a non-empty string".to_string()),
+    }
+}
+
+/// The refusal for a leg that names both a `gateway_group` and a `next_hop`:
+/// two answers to where it goes.
+pub(super) const GATEWAY_GROUP_WITH_NEXT_HOP: &str =
+    "gateway_group and next_hop both say where the leg goes: name one";
+
+/// The refusal for a `gateway_group` on a registered AoR, whose phones are
+/// reached over the flows they registered on.
+pub(super) const GATEWAY_GROUP_WITH_AOR: &str =
+    "gateway_group applies to a {uri} target: an {aor} reaches each phone over the flow it \
+     registered on";
 
 /// Read a target's `route`: the route set its B-leg INVITE carries (RFC 3261
 /// §8.1.2, §12.2.1.1), in order, topmost first.
