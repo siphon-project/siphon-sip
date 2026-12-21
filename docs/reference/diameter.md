@@ -64,6 +64,9 @@ They are case-insensitive in a script and lowercase in `siphon.yaml`.
 | `SGd` | 16777313 | 10415 | TS 29.338 |
 | `Zh` | 16777221 | 10415 | TS 29.109 |
 | `Zn` | 16777220 | 10415 | TS 29.109 |
+| `SWm` | 16777264 | 10415 | TS 29.273 clause 7 |
+| `SWx` | 16777265 | 10415 | TS 29.273 clause 8 |
+| `S6b` | 16777272 | 10415 | TS 29.273 clause 9 |
 | `Ro` | 4 | none | RFC 8506, TS 32.299 |
 | `Rf` | 3 | none | RFC 6733, TS 32.299 |
 
@@ -1218,3 +1221,152 @@ End-to-End Identifier unchanged and a fresh Hop-by-Hop Identifier.
 A script that fails over by itself (for example a DRA that walks its own peer
 order per subscriber) sets the flag with `req.forward_to(peer,
 retransmitted=True)`; the default `False` sends the request as it came.
+
+## Non-3GPP access: SWx, S6b and SWm
+
+TS 29.273 V18.6.0 clauses 7–9 define SWm (16777264), SWx
+(16777265), and S6b (16777272). Configure `swm`, `swx`, or `s6b` in
+`diameter.routes[].application` or a listening node's `applications`.
+Capabilities advertise these as vendor 10415 authentication applications.
+SWx messages carry Vendor-Specific-Application-Id and Auth-Session-State=1.
+SWm/S6b requests use Auth-Application-Id and keep their session identity.
+
+The script owns subscriber storage, authentication-vector generation, and
+session lifecycle. AVPs, including nested APN profiles, are available by name.
+`get_avp` returns binary fields as bytes; `set_avp` and `insert_avp` take
+lists of `(name, value)` tuples for grouped fields. `insert_avp` preserves
+repeated authentication vectors and APN configurations.
+
+An HSS answers `SWx:MAR` and `SWx:SAR` through `on_request`. For EAP-AKA,
+SIP-Authenticate is the 16-byte RAND followed by the 16-byte AUTN;
+SIP-Authorization is XRES, Confidentiality-Key is CK and Integrity-Key is IK.
+Generate the vector in the subscriber authentication implementation before
+building the answer:
+
+```python
+from siphon import diameter
+
+@diameter.on_request("SWx:MAR")
+def authentication(req):
+    vector = subscriber_vector(req.get_avp("User-Name"))
+    answer = req.answer(2001)
+    answer.set_avp("User-Name", req.get_avp("User-Name"))
+    answer.set_avp("SIP-Number-Auth-Items", 1)
+    answer.insert_avp("SIP-Auth-Data-Item", [
+        ("SIP-Item-Number", 1),
+        ("SIP-Authentication-Scheme", "EAP-AKA"),
+        ("SIP-Authenticate", vector.rand + vector.autn),
+        ("SIP-Authorization", vector.xres),
+        ("Confidentiality-Key", vector.ck),
+        ("Integrity-Key", vector.ik),
+    ])
+    return answer
+
+@diameter.on_request("SWx:SAR")
+def registration(req):
+    # Persist registration or gateway identity before acknowledging it.
+    assignment = req.get_avp("Server-Assignment-Type")
+    profile = update_subscriber(req.get_avp("User-Name"), assignment, req)
+    answer = req.answer(2001)
+    answer.set_avp("User-Name", req.get_avp("User-Name"))
+    if profile is not None:
+        answer.set_avp("Non-3GPP-User-Data", profile)
+    return answer
+```
+
+`subscriber_vector` and `update_subscriber` above are application functions.
+A complete ordinary Non-3GPP-User-Data profile contains Non-3GPP-IP-Access,
+Non-3GPP-IP-Access-APN, Context-Identifier, and at least one APN-Configuration.
+For example:
+
+```python
+profile = [
+    ("Non-3GPP-IP-Access", 0),
+    ("Non-3GPP-IP-Access-APN", 0),
+    ("Context-Identifier", 1),
+    ("APN-Configuration", [
+        ("Context-Identifier", 1), ("PDN-Type", 0),
+        ("Service-Selection", "internet"),
+    ]),
+]
+```
+
+Server-Assignment-Type additionally defines AAA_USER_DATA_REQUEST=12,
+PGW_UPDATE=13 and RESTORATION=14. The non-3GPP RAT-Type values are WLAN=0,
+VIRTUAL=1, TRUSTED-N3GA=2, WIRELINE=3, WIRELINE-CABLE=4 and WIRELINE-BBF=5.
+AN-Trusted is TRUSTED=0 or UNTRUSTED=1. Non-3GPP-IP-Access and
+Non-3GPP-IP-Access-APN use 0 for allowed/enabled and 1 for barred/disabled.
+Emergency-Services bit 0 requests an emergency PDN connection.
+
+The HSS can initiate RTR and PPR on the connection to the serving AAA host:
+
+```python
+rta = await diameter.swx_rtr(imsi, realm, aaa_host, reason_code=0)
+ppa = await diameter.swx_ppr(imsi, profile, realm, aaa_host)
+```
+
+Both return a `DiameterAnswer`; inspect `.result_code` and
+`.get_avp("Experimental-Result")`. RTR includes Deregistration-Reason;
+PPR includes Non-3GPP-User-Data. PPR clears PXY as its request ABNF specifies.
+Empty profile lists support the profile-removal procedure.
+
+A PGW authorizes a session on S6b, then uses the same Session-Id for STR:
+
+```python
+aaa = await diameter.s6b_aar(imsi, realm, peer="aaa", avps=[
+    ("Service-Selection", "internet"),
+    ("MIP6-Feature-Vector", 1 << 8),
+])
+if aaa.result_code == 2001:
+    session_id = aaa.get_avp("Session-Id")
+    timeout = aaa.get_avp("Session-Timeout")
+    configuration = aaa.get_avp("APN-Configuration")
+    # Retain this session until termination is required.
+    sta = await diameter.s6b_str(session_id, imsi, realm, peer="aaa")
+```
+
+`auth_request_type` defaults to AUTHORIZE_ONLY (2); `termination_cause`
+defaults to DIAMETER_LOGOUT (1). `s6b_aar(session_id=...)` reuses a session
+following RAR. All four helpers accept `avps`, `peer`, `tenant`, and
+`timeout_ms`; optional `session_id` is available except on STR, where it is
+required. S6b helpers accept optional `destination_host`. Routing and
+exceptions follow `diameter.originate`, including serving connections and
+explicit configured peers. S6b calls without a host or peer also use the
+configured `s6b` route in the default tenant. Reserved envelope AVPs cannot
+be supplied again.
+
+```python
+@diameter.on_request("S6b:ASR")
+def abort(req):
+    # Arrange session termination and an STR after acknowledging the ASR.
+    schedule_session_termination(req.get_avp("Session-Id"))
+    return req.answer(2001)
+
+@diameter.on_request("S6b:RAR")
+def reauthorize(req):
+    # Arrange a new AAR on this session after returning the RAA.
+    schedule_authorization(req.get_avp("Session-Id"))
+    return req.answer(2001)
+```
+
+The scheduling functions above belong to the application. Unknown sessions
+should receive 5002. SWm uses `SWm:DER`, `SWm:AAR`, `SWm:STR`, `SWm:ASR`, and
+`SWm:RAR` handlers; EAP-Payload, EAP-Reissued-Payload and EAP-Master-Session-Key
+are binary AVPs. `diameter.originate` supports every command with explicit
+AVPs and session identity; `send_request` also recognizes the three application
+names and DER/DEA. Grouped kwargs accept dictionaries, and Address kwargs
+accept IPv4 or IPv6 strings.
+
+The dictionary uses Access-Network-Info code 1526, as defined in clause
+5.2.3.24; table 8.2.3.0/1 prints 1524, which is SSID. It follows the supplied
+specification's mandatory M bits for Non-3GPP-IP-Access and
+Non-3GPP-IP-Access-APN, despite differing flags in older dissector dictionaries.
+Mobile-Node-Identifier follows the specification's OctetString type.
+Trust-Relationship-Update is left unimplemented: table 9.2.3.1.1/1 lists
+1515, but its referenced clause 9.2.3.1.4 is void and the installed dictionary
+reserves that code.
+
+`scripts/validate_diameter_non3gpp.sh` checks literal ABNF fixtures,
+script-generated requests and answers, and CER/CEA using an independent
+Diameter dissector. This covers encoding and dispatch, not live-network
+interoperability or EAP/AKA cryptography.

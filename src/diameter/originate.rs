@@ -138,6 +138,9 @@ pub(crate) fn wire(peer: &DiameterPeer, request: Request<'_>) -> Result<Vec<u8>,
     }
     avps.push(text(avp::DESTINATION_REALM, request.destination_realm));
     avps.extend(request.avps);
+    for item in &mut avps {
+        super::non3gpp::application_flags(request.application_id, item);
+    }
     let flags = if request.proxiable {
         FLAG_REQUEST | FLAG_PROXIABLE
     } else {

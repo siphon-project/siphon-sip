@@ -919,6 +919,16 @@
         "kind": "method_descriptor",
         "sig": "($self, imsi, visited_plmn_id, rat_type=1004, ulr_flags=0, peer=None)"
       },
+      "s6b_aar": {
+        "doc": "Send an S6b AAR (TS 29.273). Returns a DiameterAnswer.",
+        "kind": "method_descriptor",
+        "sig": "($self, user_name, destination_realm, *, auth_request_type=2, destination_host=None, session_id=None, peer=None, tenant=\"default\", avps=None, timeout_ms=10000)"
+      },
+      "s6b_str": {
+        "doc": "Send an S6b STR (TS 29.273). Returns a DiameterAnswer.",
+        "kind": "method_descriptor",
+        "sig": "($self, session_id, user_name, destination_realm, *, termination_cause=1, destination_host=None, peer=None, tenant=\"default\", avps=None, timeout_ms=10000)"
+      },
       "s6c_rsr": {
         "doc": "Send an S6c Report-SM-Delivery-Status request to the HSS.",
         "kind": "method_descriptor",
@@ -958,6 +968,16 @@
         "doc": "Send a Sh User-Data-Request to the HSS (AS role).",
         "kind": "method_descriptor",
         "sig": "($self, public_identity, data_reference, service_indication=None)"
+      },
+      "swx_ppr": {
+        "doc": "Send an SWx PPR (TS 29.273). Returns a DiameterAnswer.",
+        "kind": "method_descriptor",
+        "sig": "($self, user_name, user_data, destination_realm, destination_host, *, session_id=None, peer=None, tenant=\"default\", avps=None, timeout_ms=10000)"
+      },
+      "swx_rtr": {
+        "doc": "Send an SWx RTR (TS 29.273). Returns a DiameterAnswer.",
+        "kind": "method_descriptor",
+        "sig": "($self, user_name, destination_realm, destination_host, *, reason_code=0, session_id=None, peer=None, tenant=\"default\", avps=None, timeout_ms=10000)"
       },
       "zh_mar": {
         "doc": "Send a Zh Multimedia-Auth-Request to the HSS (GBA, TS 29.109).",

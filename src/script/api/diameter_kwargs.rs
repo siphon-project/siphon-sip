@@ -5,10 +5,9 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use crate::diameter::codec::{
-    encode_avp, encode_avp_address_ipv4, encode_avp_grouped, encode_avp_grouped_3gpp,
-    encode_avp_octet, encode_avp_octet_3gpp, encode_avp_u32, encode_avp_u32_3gpp, encode_avp_u64,
-    encode_avp_utf8, encode_avp_utf8_3gpp, encode_avp_vendor, AVP_FLAG_MANDATORY,
-    NTP_UNIX_EPOCH_OFFSET,
+    encode_avp, encode_avp_grouped, encode_avp_grouped_3gpp, encode_avp_octet,
+    encode_avp_octet_3gpp, encode_avp_u32, encode_avp_u32_3gpp, encode_avp_utf8,
+    encode_avp_utf8_3gpp, encode_avp_vendor, AVP_FLAG_MANDATORY, NTP_UNIX_EPOCH_OFFSET,
 };
 use crate::diameter::dictionary::{self, AvpDef, AvpType};
 
@@ -16,6 +15,20 @@ use crate::diameter::dictionary::{self, AvpDef, AvpType};
 /// AVP's declared type from the dictionary. Picks the 3GPP-flagged
 /// encoder when the AVP is vendor-specific, the base encoder otherwise.
 pub(crate) fn encode_kwarg_avp(def: &AvpDef, value: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
+    let mut wire = encode_kwarg_value(def, value)?;
+    wire[4] = if dictionary::avp_is_mandatory(def.code, def.vendor_id) {
+        AVP_FLAG_MANDATORY
+    } else {
+        0
+    };
+    if def.is_vendor_specific() {
+        wire[4] |= crate::diameter::codec::AVP_FLAG_VENDOR;
+        wire[8..12].copy_from_slice(&def.vendor_id.to_be_bytes());
+    }
+    Ok(wire)
+}
+
+fn encode_kwarg_value(def: &AvpDef, value: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
     let is_vendor = def.is_vendor_specific();
     match def.data_type {
         AvpType::UTF8String | AvpType::DiameterIdentity => {
@@ -90,10 +103,7 @@ pub(crate) fn encode_kwarg_avp(def: &AvpDef, value: &Bound<'_, PyAny>) -> PyResu
                     def.name
                 ))
             })?;
-            // No vendor variant in the codec for u64 — only one Unsigned64
-            // 3GPP AVP exists in the dictionary today (CC-Sub-Session-Id).
-            // Treat as plain u64 with vendor flag handled by encode_avp.
-            Ok(encode_avp_u64(def.code, n))
+            Ok(encode_typed_payload(def, &n.to_be_bytes()))
         }
         AvpType::Integer32 => {
             let n: i32 = value.extract().map_err(|error| {
@@ -102,22 +112,33 @@ pub(crate) fn encode_kwarg_avp(def: &AvpDef, value: &Bound<'_, PyAny>) -> PyResu
                     def.name
                 ))
             })?;
-            Ok(crate::diameter::codec::encode_avp_i32_3gpp(def.code, n))
+            Ok(encode_typed_payload(def, &n.to_be_bytes()))
         }
         AvpType::Address => {
             let s: String = value.extract().map_err(|error| {
                 pyo3::exceptions::PyTypeError::new_err(format!(
-                    "{} expects str (IPv4 dotted-quad), got {error}",
+                    "{} expects str (IP address), got {error}",
                     def.name
                 ))
             })?;
-            let ip: std::net::Ipv4Addr = s.parse().map_err(|error| {
+            let ip: std::net::IpAddr = s.parse().map_err(|error| {
                 pyo3::exceptions::PyValueError::new_err(format!(
-                    "{} invalid IPv4 address {s:?}: {error}",
+                    "{} invalid IP address {s:?}: {error}",
                     def.name
                 ))
             })?;
-            Ok(encode_avp_address_ipv4(def.code, ip))
+            let mut raw = Vec::new();
+            match ip {
+                std::net::IpAddr::V4(ip) => {
+                    raw.extend_from_slice(&1u16.to_be_bytes());
+                    raw.extend_from_slice(&ip.octets());
+                }
+                std::net::IpAddr::V6(ip) => {
+                    raw.extend_from_slice(&2u16.to_be_bytes());
+                    raw.extend_from_slice(&ip.octets());
+                }
+            }
+            Ok(encode_typed_payload(def, &raw))
         }
         AvpType::Time => {
             // Unix seconds, the form an answer hands a Time AVP back in. On
@@ -160,6 +181,20 @@ pub(crate) fn encode_kwarg_avp(def: &AvpDef, value: &Bound<'_, PyAny>) -> PyResu
                 encode_avp_grouped(def.code, &members)
             })
         }
+    }
+}
+
+/// Keep the declared vendor and flags for types without a dedicated encoder.
+fn encode_typed_payload(def: &AvpDef, raw: &[u8]) -> Vec<u8> {
+    let flags = if dictionary::avp_is_mandatory(def.code, def.vendor_id) {
+        AVP_FLAG_MANDATORY
+    } else {
+        0
+    };
+    if def.is_vendor_specific() {
+        encode_avp_vendor(def.code, flags, def.vendor_id, raw)
+    } else {
+        encode_avp(def.code, flags, raw)
     }
 }
 
@@ -391,6 +426,57 @@ mod tests {
             assert_eq!(
                 encoded,
                 [0x00, 0x00, 0x00, 0x37, 0x40, 0x00, 0x00, 0x0c, 0xed, 0x00, 0x45, 0x90]
+            );
+        });
+    }
+}
+
+#[cfg(test)]
+mod non3gpp_tests {
+    use super::*;
+    use pyo3::types::PyDict;
+    #[test]
+    fn non3gpp_kwargs_keep_vendor_u64_addresses_and_optional_m_bits() {
+        Python::initialize();
+        Python::attach(|py| {
+            for (name, value, expected) in [
+                (
+                    "origination_time_stamp",
+                    0x0102030405060708u64,
+                    "0000060080000014000028af0102030405060708",
+                ),
+                (
+                    "mip6_feature_vector",
+                    1u64 << 40,
+                    "0000007c400000100000010000000000",
+                ),
+                ("drmp", 1u64, "0000012d0000000c00000001"),
+                ("ue_usage_type", 1u64, "0000069080000010000028af00000001"),
+            ] {
+                let def = dictionary::lookup_avp_by_python_name(name).unwrap();
+                let encoded =
+                    encode_kwarg_avp(def, value.into_pyobject(py).unwrap().as_any()).unwrap();
+                assert_eq!(
+                    crate::diameter::codec::hex::encode(&encoded),
+                    expected,
+                    "{name}"
+                );
+            }
+            let def = dictionary::lookup_by_name("MIP-Home-Agent-Address").unwrap();
+            let encoded =
+                encode_kwarg_avp(def, "2001:db8::1".into_pyobject(py).unwrap().as_any()).unwrap();
+            assert_eq!(
+                crate::diameter::codec::hex::encode(&encoded),
+                "0000014e4000001a000220010db80000000000000000000000010000"
+            );
+            let group = PyDict::new(py);
+            group.set_item("non_3gpp_ip_access", 0).unwrap();
+            group.set_item("non_3gpp_ip_access_apn", 0).unwrap();
+            let def = dictionary::lookup_by_name("Non-3GPP-User-Data").unwrap();
+            let encoded = encode_kwarg_avp(def, group.as_any()).unwrap();
+            assert_eq!(
+                &encoded[..12],
+                &[0, 0, 5, 220, 0xc0, 0, 0, 44, 0, 0, 0x28, 0xaf]
             );
         });
     }

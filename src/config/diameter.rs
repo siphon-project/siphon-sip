@@ -535,6 +535,12 @@ pub enum DiameterApplication {
     /// Zh (TS 29.109), GBA: BSF to HSS for the authentication vector and
     /// the user security settings.
     Zh,
+    /// SWm authentication and authorization (TS 29.273 clause 7).
+    Swm,
+    /// SWx subscriber data (TS 29.273 clause 8).
+    Swx,
+    /// S6b gateway authorization (TS 29.273 clause 9).
+    S6b,
     /// Zn (TS 29.109), GBA: NAF to BSF for the key material of a
     /// bootstrapping transaction.
     Zn,
@@ -556,6 +562,9 @@ impl DiameterApplication {
             Self::Sgd => (dictionary::VENDOR_3GPP, dictionary::SGD_APP_ID),
             Self::S6a => (dictionary::VENDOR_3GPP, dictionary::S6A_APP_ID),
             Self::S13 => (dictionary::VENDOR_3GPP, dictionary::S13_APP_ID),
+            Self::Swm => (dictionary::VENDOR_3GPP, dictionary::SWM_APP_ID),
+            Self::Swx => (dictionary::VENDOR_3GPP, dictionary::SWX_APP_ID),
+            Self::S6b => (dictionary::VENDOR_3GPP, dictionary::S6B_APP_ID),
             Self::Zh => (dictionary::VENDOR_3GPP, dictionary::ZH_APP_ID),
             Self::Zn => (dictionary::VENDOR_3GPP, dictionary::ZN_APP_ID),
         }
