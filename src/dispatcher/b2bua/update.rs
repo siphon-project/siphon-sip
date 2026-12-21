@@ -89,6 +89,11 @@ pub fn handle_b2bua_update(inbound: InboundMessage, message: SipMessage, state: 
     if refuse_too_brief_refresh(&call_id, &inbound, &message, state) {
         return;
     }
+    // A barred party may not require the session timer (`session_modification_bar`).
+    let barred = leg_session_modification_barred(state, &call_id, from_a_leg);
+    if refuse_required_timer_from_barred_party(&inbound, &message, barred, state) {
+        return;
+    }
 
     // An offer that crosses a colleague being moved onto or off this call
     // (`adopt_peer`) would renegotiate the media under it: glare (RFC 3311 §5.2).
@@ -276,6 +281,29 @@ pub fn handle_b2bua_update(inbound: InboundMessage, message: SipMessage, state: 
     if from_a_leg && winner_b_leg.is_none() {
         crate::dispatcher::b2bua::answer_one_legged_reoffer(
             &inbound, &message, &call_id, &a_leg, "UPDATE", in_force, state,
+        );
+        return;
+    }
+
+    // The other party's session may not be modified: siphon answers the offer
+    // itself and it goes no further (see `session_modification_bar`).
+    let target_barred = if from_a_leg {
+        winner_b_leg
+            .as_ref()
+            .is_some_and(|leg| bars_session_modification(state, leg))
+    } else {
+        bars_session_modification(state, &a_leg)
+    };
+    if target_barred {
+        crate::dispatcher::b2bua::answer_offer_toward_barred_leg(
+            &inbound,
+            &message,
+            &call_id,
+            offerer,
+            on_early_dialog,
+            in_force,
+            "UPDATE",
+            state,
         );
         return;
     }

@@ -14,6 +14,8 @@
 
 import type { ControlClient, ClientConfig, ClientEvent } from "./client";
 import { ControlClient as ControlClientImpl } from "./client";
+import type { Credentials } from "./credentials";
+import { credentialsToWire } from "./credentials";
 import { ControlError } from "./errors";
 import { AsyncQueue } from "./internal";
 import {
@@ -341,6 +343,41 @@ export interface TransferIdentity {
   format?: "e164" | "plain" | "international" | "national";
   /** Headers for the new leg's INVITE, injected after the header policy. */
   headers?: Record<string, string>;
+  /**
+   * The host the server presents in its own Contact on the new leg, in place
+   * of the address it advertises, for a peer that assigns the call to a tenant
+   * or account by that host, as a dial target's `contactHost` does. Kept for
+   * the leg's dialog; every contact an `{ aor }` target rings presents it. A
+   * hostname or IP address and nothing more; anything else is `bad_request`.
+   */
+  contactHost?: string;
+  /**
+   * The user part of that Contact, which is otherwise userless, for a peer
+   * that keys the account on it. An RFC 3261 `user`; anything else is
+   * `bad_request`.
+   */
+  contactUser?: string;
+  /**
+   * Whether siphon may send this party a re-INVITE or UPDATE. `"barred"` is
+   * for a peer that fails the call on either: no session timer runs toward
+   * it and siphon answers the other party's re-offers itself. Left out, the
+   * gateway group the leg routes to decides.
+   */
+  sessionModification?: SessionModification;
+  /**
+   * The configured gateway group the new leg is sent through, as a dial
+   * target's `gatewayGroup`: a member of it is the next hop and the leg
+   * answers its challenges as that group's account. Not beside `nextHop` nor
+   * with an `{ aor }` target (`bad_request`); a group the server does not know
+   * is `not_found`, one with every member down `unavailable`.
+   */
+  gatewayGroup?: string;
+  /**
+   * Digest credentials the new leg answers its 401/407 challenges with,
+   * ahead of its gateway group's and any a script set. Not with an `{ aor }`
+   * target (`bad_request`).
+   */
+  credentials?: Credentials;
 }
 
 function insertTransferIdentity(
@@ -356,6 +393,13 @@ function insertTransferIdentity(
   if (identity?.numberPolicy !== undefined) args.number_policy = identity.numberPolicy;
   if (identity?.format !== undefined) args.format = identity.format;
   if (identity?.headers !== undefined) args.headers = identity.headers;
+  if (identity?.contactHost !== undefined) args.contact_host = identity.contactHost;
+  if (identity?.contactUser !== undefined) args.contact_user = identity.contactUser;
+  if (identity?.gatewayGroup !== undefined) args.gateway_group = identity.gatewayGroup;
+  const credentials = credentialsToWire(identity?.credentials, "a transfer's");
+  if (credentials !== undefined) args.credentials = credentials;
+  const sessionModification = sessionModificationToWire(identity?.sessionModification);
+  if (sessionModification !== undefined) args.session_modification = sessionModification;
 }
 
 /**
@@ -451,6 +495,13 @@ export interface RouteTargetObject {
    */
   contactUser?: string;
   /**
+   * Whether siphon may send this party a re-INVITE or UPDATE. `"barred"` is
+   * for a peer that fails the call on either: no session timer runs toward
+   * it and siphon answers the other party's re-offers itself. Left out, the
+   * gateway group the leg routes to decides.
+   */
+  sessionModification?: SessionModification;
+  /**
    * Verify (`true`) or not (`false`) the server certificate when this attempt
    * opens a new outbound TLS connection. See {@link DialTarget}'s
    * `verifyServer`.
@@ -526,7 +577,9 @@ function routeTargetToWire(target: RouteTarget): unknown {
   const contactHost = contactHostToWire(target.contactHost);
   const contactUser = contactUserToWire(target.contactUser);
   const verifyServer = verifyServerToWire(target.verifyServer);
+  const sessionModification = sessionModificationToWire(target.sessionModification);
   const object: Record<string, unknown> = { uri: target.uri };
+  if (sessionModification !== undefined) object.session_modification = sessionModification;
   if (target.nextHop !== undefined) {
     object.next_hop = target.nextHop;
   }
@@ -584,8 +637,19 @@ function stringValue(result: unknown): string | null {
  * written down.
  */
 export type OriginateMedia =
-  /** Offerless INVITE: siphon anchors the leg on the media engine. */
-  | { anchor: true; profile?: string; wsUri?: string; mediaFlags?: MediaFlags }
+  /**
+   * siphon anchors the leg on the media engine. The INVITE goes out offerless,
+   * or with `offer: "early"` carries the engine's own offer, for a peer that
+   * refuses an INVITE without SDP (an engine without `offer_local` rejects it
+   * with `unsupported_verb`, `details.reason === "no_offer_local"`).
+   */
+  | {
+      anchor: true;
+      profile?: string;
+      wsUri?: string;
+      mediaFlags?: MediaFlags;
+      offer?: DialOffer;
+    }
   /** Your own SDP offer (`application/sdp` by definition). */
   | { sdp: string }
   /** Your own body with its own content type. */
@@ -597,6 +661,17 @@ export type OriginateMedia =
  * siphon on both.
  */
 export type SessionRefresher = "uac" | "uas" | "b2bua";
+
+/** Whether siphon may send a leg's party a re-INVITE or UPDATE. */
+export type SessionModification = "allowed" | "barred";
+
+function sessionModificationToWire(setting: unknown): SessionModification | undefined {
+  if (setting === undefined || setting === null) return undefined;
+  if (setting !== "allowed" && setting !== "barred") {
+    throw new TypeError('"sessionModification" is "allowed" or "barred"');
+  }
+  return setting;
+}
 
 /**
  * The RFC 4028 session timer siphon runs on an originated call, over its
@@ -636,9 +711,16 @@ export interface OriginateOptions {
   vars?: Record<string, string>;
   /**
    * The RFC 4028 session timer to run on the call; left out, the one the server
-   * has configured runs, if any.
+   * has configured runs, if any, and `"off"` runs none.
    */
-  sessionTimer?: SessionTimer;
+  sessionTimer?: SessionTimer | "off";
+  /**
+   * Whether siphon may send this party a re-INVITE or UPDATE. `"barred"` is
+   * for a peer that fails the call on either: no session timer runs toward
+   * it and siphon answers the other party's re-offers itself. Left out, the
+   * gateway group the leg routes to decides.
+   */
+  sessionModification?: SessionModification;
   /**
    * Host siphon presents in its own `Contact` on the call (on every leg of an
    * {@link SipClient.originateAor}), in place of the address it advertises,
@@ -653,6 +735,20 @@ export interface OriginateOptions {
    * the server refuses anything else with `bad_request`.
    */
   contactUser?: string;
+  /**
+   * The configured gateway group the call is sent through: a member of it is
+   * the next hop while `to` stays the Request-URI, and a 401/407 is answered
+   * with that group's credentials alone. For {@link SipClient.originate} only,
+   * never beside `nextHop`; the server refuses either with `bad_request`, a
+   * group it does not know with `not_found` and one with every member down
+   * with `unavailable`.
+   */
+  gatewayGroup?: string;
+  /**
+   * Digest credentials the call answers its 401/407 challenges with, ahead of
+   * its gateway group's. For {@link SipClient.originate} only.
+   */
+  credentials?: Credentials;
 }
 
 /**
@@ -728,6 +824,12 @@ export function originateAorArgs(
   options?: OriginateOptions,
   ring?: OriginateRing,
 ): Record<string, unknown> {
+  if (options?.credentials !== undefined) {
+    throw new TypeError(
+      'an originate to an aor takes no "credentials": each phone is reached over ' +
+        "the flow it registered on",
+    );
+  }
   const args = originateCommonArgs({ channel, aor }, media, options);
   if (ring?.strategy !== undefined) args.strategy = ring.strategy;
   if (ring?.totalTimeout !== undefined) args.total_timeout = ring.totalTimeout;
@@ -744,6 +846,7 @@ function originateCommonArgs(
     if (media.profile !== undefined) args.profile = media.profile;
     if (media.wsUri !== undefined) args.ws_uri = media.wsUri;
     if (media.mediaFlags !== undefined) args.media_flags = mediaFlagsArg(media.mediaFlags);
+    if (media.offer !== undefined) args.offer = media.offer;
   } else if ("sdp" in media) {
     args.sdp = media.sdp;
   } else {
@@ -768,7 +871,14 @@ function originateCommonArgs(
   if (options.vars !== undefined) args.vars = options.vars;
   if (options.contactHost !== undefined) args.contact_host = options.contactHost;
   if (options.contactUser !== undefined) args.contact_user = options.contactUser;
-  if (options.sessionTimer !== undefined) {
+  if (options.gatewayGroup !== undefined) args.gateway_group = options.gatewayGroup;
+  const credentials = credentialsToWire(options.credentials, "an originate's");
+  if (credentials !== undefined) args.credentials = credentials;
+  const sessionModification = sessionModificationToWire(options.sessionModification);
+  if (sessionModification !== undefined) args.session_modification = sessionModification;
+  if (options.sessionTimer === "off") {
+    args.session_timer = "off";
+  } else if (options.sessionTimer !== undefined) {
     const timer: Record<string, unknown> = {};
     const { expires, minSe, refresher } = options.sessionTimer;
     if (expires !== undefined) timer.expires = expires;
@@ -798,6 +908,25 @@ export type DialTarget =
       uri: string;
       /** Send the INVITE here instead; the R-URI keeps `uri`'s shape. */
       nextHop?: string;
+      /**
+       * The configured gateway group this branch is sent through: a member of
+       * it (lowest priority tier first, as an LCR route's) is the next hop
+       * while `uri` stays the Request-URI, and a 401/407 on the branch is
+       * answered with that group's credentials alone. For two trunks on one
+       * carrier host with different accounts. Not beside `nextHop` (a
+       * `TypeError` before anything is sent); the server refuses a group it
+       * does not know with `not_found` and one with every member down with
+       * `unavailable`.
+       */
+      gatewayGroup?: string;
+      /**
+       * Digest credentials this branch answers its 401/407 challenges with,
+       * and its dialog's later ones, ahead of its gateway group's and any a
+       * script set. With a `realm` a challenge naming another is not answered
+       * and the branch ends `unauthorized`. For a carrier with one host and
+       * an account per number.
+       */
+      credentials?: Credentials;
       /** Headers injected on this branch's INVITE, over the command's. */
       headers?: Record<string, string>;
       /**
@@ -835,6 +964,12 @@ export type DialTarget =
        * refuses anything else with `bad_request`.
        */
       contactUser?: string;
+      /**
+       * Whether siphon may send this party a re-INVITE or UPDATE: `"barred"`
+       * for a peer that fails the call on either. Left out, the gateway group
+       * the branch routes to decides.
+       */
+      sessionModification?: SessionModification;
       /**
        * Whether a sequential dial still moves on from this target once it has
        * rung (sent the far end's 101-199). Sent only when given; the server's
@@ -887,6 +1022,12 @@ export type DialTarget =
       contactHost?: string;
       /** User part of siphon's own `Contact` on every branch the AoR expands to (see the URI form). */
       contactUser?: string;
+      /**
+       * Whether siphon may send this party a re-INVITE or UPDATE: `"barred"`
+       * for a peer that fails the call on either. Left out, the gateway group
+       * the branch routes to decides.
+       */
+      sessionModification?: SessionModification;
       /** `rerouteAfterProgress` for every branch the AoR expands to (see the URI form). */
       rerouteAfterProgress?: boolean;
       /** Media profile for every branch the AoR expands to (see the URI form). */
@@ -1004,6 +1145,17 @@ export interface DialOptions {
    * (`bad_request`, `requires_bridge`).
    */
   offer?: DialOffer;
+  /**
+   * The gateway group every `{ uri }` target is sent through that names
+   * neither a `gatewayGroup` nor a `nextHop` of its own (see the target's
+   * `gatewayGroup`). An `{ aor }` target's phones take none.
+   */
+  gatewayGroup?: string;
+  /**
+   * The {@link Credentials} every `{ uri }` target answers its challenges with
+   * that has none of its own. An `{ aor }` target's phones take none.
+   */
+  credentials?: Credentials;
 }
 
 /**
@@ -1102,10 +1254,38 @@ export interface Recording {
   recordingId?: string;
 }
 
+/**
+ * Which channel of a running recording one direction of an added source is
+ * summed into. A mono recording has one channel, and `left` and `right` both
+ * mean it.
+ */
+export type SourceInput = "left" | "right" | "none";
+
+/** Where {@link Call.recordAddSource} sums the source in; at least one direction. */
+export interface SourceOptions {
+  /** Where what the source's party says goes. */
+  ingress?: SourceInput;
+  /** Where what the source's party is sent goes (a bot's side of a consult). */
+  egress?: SourceInput;
+  /**
+   * Record silence in place of what this call is sent while the source is on:
+   * the consult replaces the hold music in the file.
+   */
+  muteOwnerEgress?: boolean;
+}
+
 function dialTargetToWire(target: DialTarget): unknown {
   const uri = (target as { uri?: unknown }).uri;
   const aor = (target as { aor?: unknown }).aor;
   const nextHop = (target as { nextHop?: unknown }).nextHop;
+  const gatewayGroup = (target as { gatewayGroup?: unknown }).gatewayGroup ?? undefined;
+  if (gatewayGroup !== undefined && (typeof gatewayGroup !== "string" || gatewayGroup === "")) {
+    throw new TypeError('a dial target\'s "gatewayGroup" is a gateway group name string');
+  }
+  const credentials = credentialsToWire(
+    (target as { credentials?: unknown }).credentials,
+    "a dial target's",
+  );
   const headers = (target as { headers?: Record<string, string> }).headers;
   const to = (target as { to?: unknown }).to;
   const route = routeSetToWire((target as { route?: unknown }).route);
@@ -1127,6 +1307,9 @@ function dialTargetToWire(target: DialTarget): unknown {
     throw new TypeError('a dial target\'s "offer" is "early" or "delayed"');
   }
   const verifyServer = verifyServerToWire((target as { verifyServer?: unknown }).verifyServer);
+  const sessionModification = sessionModificationToWire(
+    (target as { sessionModification?: unknown }).sessionModification,
+  );
   if (to !== undefined && typeof to !== "string") {
     throw new TypeError('a dial target\'s "to" is a SIP URI string');
   }
@@ -1149,6 +1332,18 @@ function dialTargetToWire(target: DialTarget): unknown {
           "contact's Path",
       );
     }
+    if (gatewayGroup !== undefined) {
+      throw new TypeError(
+        'an aor target takes no "gatewayGroup": each of its branches routes over ' +
+          "its own contact's captured flow",
+      );
+    }
+    if (credentials !== undefined) {
+      throw new TypeError(
+        'an aor target takes no "credentials": each phone is reached over the ' +
+          "flow it registered on",
+      );
+    }
     const object: Record<string, unknown> = { aor };
     if (headers !== undefined) object.headers = headers;
     if (to !== undefined) object.to = to;
@@ -1160,14 +1355,23 @@ function dialTargetToWire(target: DialTarget): unknown {
     if (profile !== undefined) object.profile = profile;
     if (offer !== undefined) object.offer = offer;
     if (verifyServer !== undefined) object.verify_server = verifyServer;
+    if (sessionModification !== undefined) object.session_modification = sessionModification;
     return object;
   }
   if (typeof uri !== "string") {
     throw new TypeError('a dial target requires a string "uri" or "aor"');
   }
+  if (gatewayGroup !== undefined && nextHop !== undefined) {
+    throw new TypeError(
+      'a dial target names "gatewayGroup" or "nextHop", never both: each says ' +
+        "where the branch goes",
+    );
+  }
   // A bare URI with no overrides is a plain string on the wire.
   if (
     nextHop === undefined &&
+    gatewayGroup === undefined &&
+    credentials === undefined &&
     headers === undefined &&
     to === undefined &&
     route === undefined &&
@@ -1176,12 +1380,16 @@ function dialTargetToWire(target: DialTarget): unknown {
     rerouteAfterProgress === undefined &&
     profile === undefined &&
     offer === undefined &&
-    verifyServer === undefined
+    verifyServer === undefined &&
+    sessionModification === undefined
   ) {
     return uri;
   }
   const object: Record<string, unknown> = { uri };
+  if (sessionModification !== undefined) object.session_modification = sessionModification;
   if (nextHop !== undefined) object.next_hop = nextHop;
+  if (gatewayGroup !== undefined) object.gateway_group = gatewayGroup;
+  if (credentials !== undefined) object.credentials = credentials;
   if (headers !== undefined) object.headers = headers;
   if (to !== undefined) object.to = to;
   if (route !== undefined) object.route = route;
@@ -1239,6 +1447,9 @@ export function dialArgs(
   if (options.callerContactUser !== undefined) {
     args.caller_contact_user = options.callerContactUser;
   }
+  if (options.gatewayGroup !== undefined) args.gateway_group = options.gatewayGroup;
+  const credentials = credentialsToWire(options.credentials, "a dial's");
+  if (credentials !== undefined) args.credentials = credentials;
   return args;
 }
 
@@ -1283,6 +1494,23 @@ export function recordStopArgs(recordingId?: string): Record<string, unknown> {
   // Absent, not null — which is what makes the server stop every recording on
   // the call rather than one named `null`.
   return recordingId === undefined ? {} : { recording_id: recordingId };
+}
+
+export function recordAddSourceArgs(
+  recordingId: string,
+  sourceChannel: string,
+  options: SourceOptions,
+): Record<string, unknown> {
+  const args: Record<string, unknown> = {
+    recording_id: recordingId,
+    source_channel: sourceChannel,
+  };
+  // An unrecorded direction and the default owner egress stay absent: the
+  // server's defaults, not this SDK's copy of them.
+  if (options.ingress !== undefined && options.ingress !== "none") args.ingress = options.ingress;
+  if (options.egress !== undefined && options.egress !== "none") args.egress = options.egress;
+  if (options.muteOwnerEgress) args.owner_egress = "mute";
+  return args;
 }
 
 /**
@@ -1383,6 +1611,46 @@ export interface StreamOptions {
   offererProfile?: string;
   /** Split only: as `offererProfile`, for the answerer's uplink. */
   answererProfile?: string;
+  /**
+   * Tee only: the tee's name, so one call can carry several tees (one
+   * transcribed, one to a second listener), up to 4. 1 to 64 characters of
+   * `[A-Za-z0-9._:-]`; anything else rejects with `bad_request`. Unset is the
+   * call's default tee, as before. Starting a name that is already running
+   * re-points only that tee. An engine that cannot keep several tees rejects
+   * with `unsupported_verb` rather than replacing the default tee, and a fifth
+   * tee with `invalid_state` (`details.token` `"ws-tee-limit"`). The tee's
+   * `WsTeeStarted` / `WsTeeEnded` carry it as `stream_id`.
+   */
+  streamId?: string;
+  /**
+   * Bridge only: a JSON object of at most {@link MAX_STREAM_METADATA_BYTES}
+   * bytes as compact JSON, handed unchanged to the bot the takeover connects,
+   * in its start frame. A re-pointed bridge sends its own. Something that is
+   * not a plain object throws `TypeError`, one over the bound `RangeError`,
+   * before anything is sent. Refused on a tee or a split, and with
+   * `unsupported_verb` on an engine that cannot carry it.
+   */
+  metadata?: Record<string, unknown>;
+}
+
+/** The most bytes a bridge's `metadata` may take as compact JSON. */
+export const MAX_STREAM_METADATA_BYTES = 4096;
+
+/**
+ * A bridge's `metadata` checked against the bound the server and the engine
+ * hold it to. The errors name the size, never the content.
+ */
+function streamMetadataArg(metadata: unknown): Record<string, unknown> {
+  if (typeof metadata !== "object" || metadata === null || Array.isArray(metadata)) {
+    throw new TypeError("stream_start metadata must be a JSON object");
+  }
+  const length = new TextEncoder().encode(JSON.stringify(metadata)).length;
+  if (length > MAX_STREAM_METADATA_BYTES) {
+    throw new RangeError(
+      `stream_start metadata is ${length} bytes serialized, the limit is ${MAX_STREAM_METADATA_BYTES}`,
+    );
+  }
+  return metadata as Record<string, unknown>;
 }
 
 /** Options for {@link Call.streamStop}. */
@@ -1393,6 +1661,11 @@ export interface StreamStopOptions {
    * without a re-INVITE and is idempotent.
    */
   mode?: StreamMode;
+  /**
+   * Tee only: detach the tee of this name and leave every other tee running.
+   * Unset detaches the call's default tee, as before.
+   */
+  streamId?: string;
 }
 
 function playArgs(source: PlaySource, options?: PlayOptions): Record<string, unknown> {
@@ -2148,6 +2421,11 @@ export class Call {
    *   sampleRate: 16000,
    *   offererProfile: "denoise",
    * });
+   * // A takeover that tells the bot why it was connected, in its start frame.
+   * await call.streamStart("wss://ai.example/agent", {
+   *   mode: "bridge",
+   *   metadata: { reason: "breakout" },
+   * });
    * ```
    *
    * A split needs an engine that lists `ws_split` (`unsupported_verb`
@@ -2188,6 +2466,12 @@ export class Call {
     if (options?.answererProfile !== undefined) {
       args.answerer_profile = options.answererProfile;
     }
+    if (options?.streamId !== undefined) {
+      args.stream_id = options.streamId;
+    }
+    if (options?.metadata !== undefined) {
+      args.metadata = streamMetadataArg(options.metadata);
+    }
     await this.sip(SipVerb.StreamStart, args);
   }
 
@@ -2199,7 +2483,11 @@ export class Call {
    * detach is idempotent, and is how a split that ended on its own is released.
    */
   async streamStop(options?: StreamStopOptions): Promise<void> {
-    await this.sip(SipVerb.StreamStop, { mode: options?.mode ?? "tee" });
+    const args: Record<string, unknown> = { mode: options?.mode ?? "tee" };
+    if (options?.streamId !== undefined) {
+      args.stream_id = options.streamId;
+    }
+    await this.sip(SipVerb.StreamStop, args);
   }
 
   /**
@@ -2244,6 +2532,39 @@ export class Call {
    */
   async recordStop(recordingId?: string): Promise<void> {
     await this.sip(SipVerb.RecordStop, recordStopArgs(recordingId));
+  }
+
+  /**
+   * Sum another channel this app owns into `recordingId`, a recording running
+   * on this call: a warm transfer's consult, on the caller's timeline, inside
+   * the hold.
+   *
+   * The recording never ends because of the source. `RecordingSourceRemoved`
+   * fires on this channel when it comes off, with reason `requested`,
+   * `source_ended` or `source_released` (its media moved where the recording
+   * cannot follow, as a bridge does). A channel of another app is `forbidden`;
+   * a backend that is not siphon-rtp 1.4.0+ is `unsupported_verb`.
+   */
+  async recordAddSource(
+    recordingId: string,
+    sourceChannel: string,
+    options: SourceOptions,
+  ): Promise<void> {
+    await this.sip(
+      SipVerb.RecordAddSource,
+      recordAddSourceArgs(recordingId, sourceChannel, options),
+    );
+  }
+
+  /**
+   * Take `sourceChannel` off `recordingId`; the recording goes on. Resolves on
+   * the accept, and `RecordingSourceRemoved` with reason `requested` follows.
+   */
+  async recordRemoveSource(recordingId: string, sourceChannel: string): Promise<void> {
+    await this.sip(SipVerb.RecordRemoveSource, {
+      recording_id: recordingId,
+      source_channel: sourceChannel,
+    });
   }
 
   // --- escape hatch + events --------------------------------------------

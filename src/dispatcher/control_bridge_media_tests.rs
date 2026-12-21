@@ -608,6 +608,82 @@ async fn an_anchor_that_refuses_its_half_keeps_its_own_media() {
     }
 }
 
+/// The anchor challenges the bridge's re-INVITE and siphon has no credentials
+/// for it, so the bridge fails at `offering_anchor`. A 401 to a re-INVITE ends
+/// the transaction, not the dialog (RFC 5057 §5.1), so the anchor's own BYE on
+/// its dialog afterwards is answered 200 and ends the call, not 481.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_anchor_that_challenges_its_half_can_still_hang_up() {
+    const PEER: &str = "198.51.100.167:5060";
+    let engine = NativeTestEngine::start().await;
+    let dispatcher = bridging_dispatcher(&engine);
+    let caller = answered_caller(&dispatcher, "anchor-challenged@192.0.2.10");
+    let controller =
+        controller_owning("anchor-challenged", dispatcher, &caller, "anchor", "hangup");
+    let peer = second_leg(
+        &controller,
+        "anchor-challenged-peer@198.51.100.167",
+        PEER,
+        "peer",
+    );
+    crate::control::channel_event_capture::watch(&caller.call_id);
+    let state = &controller.dispatcher.state;
+    let udp = &controller.dispatcher.udp;
+    drain(udp);
+    let (reply, _) = command(
+        &controller,
+        "bridge",
+        "anchor",
+        serde_json::json!({ "with": "peer" }),
+    )
+    .await;
+    assert_eq!(reply["status"], "ok", "{reply}");
+    let offer = bridge_offer_to(udp, PEER).await;
+    accepts(state, PEER, &offer, &format!("sip:15550100001@{PEER}"));
+    let to_anchor = bridge_offer_to(udp, CALLER).await;
+    let mut challenge = in_dialog_response(
+        &to_anchor,
+        401,
+        "Unauthorized",
+        "sip:15550100001@192.0.2.10:5060",
+        None,
+    );
+    challenge.headers.add(
+        "WWW-Authenticate",
+        "Digest realm=\"example.test\", nonce=\"abc123\", algorithm=MD5, qop=\"auth\"".to_string(),
+    );
+    phone_sends(state, socket(CALLER), &challenge);
+    assert!(
+        eventually(
+            || bridge_failures(&caller.call_id) == vec![serde_json::json!("offering_anchor")]
+        )
+        .await,
+        "{:?}",
+        bridge_failures(&caller.call_id)
+    );
+    drain(udp);
+
+    caller_sends(state, &caller, "BYE", "2 BYE");
+    let sent = sent_until(udp, |sent| {
+        sent.iter()
+            .any(|frame| frame.destination == socket(CALLER) && frame.message.is_response())
+    })
+    .await;
+    let answer = sent
+        .iter()
+        .find(|frame| frame.destination == socket(CALLER) && frame.message.is_response())
+        .unwrap_or_else(|| panic!("the anchor's BYE is answered: {sent:?}"));
+    assert_eq!(answer.message.status_code(), Some(200), "{sent:?}");
+    assert!(
+        eventually(|| state
+            .call_actors
+            .get_call(&caller.internal_call_id)
+            .is_none())
+        .await
+    );
+    let _ = peer;
+}
+
 /// `bridge {profile}` names one profile for the pair: its offer half for the
 /// peer, its answer half for the anchor. An unknown or malformed one is refused
 /// before either leg is touched.

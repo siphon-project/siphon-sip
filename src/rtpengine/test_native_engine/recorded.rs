@@ -9,6 +9,7 @@ pub(super) struct Recorded {
     pub(super) from_tag: String,
     pub(super) detail: Option<String>,
     pub(super) repeat: Option<String>,
+    pub(super) label: Option<String>,
     pub(super) profile: Option<siphon_rtp_proto::ProfileFlags>,
     pub(super) dtmf: Option<String>,
     pub(super) sources: Vec<String>,
@@ -19,8 +20,24 @@ pub(super) struct Recorded {
 }
 
 impl Recorded {
-    /// What the engine keeps of the command, once it has decided on it.
-    pub(super) fn logged(self, refused: bool, scope: Option<String>) -> NativeCommand {
+    /// What the engine keeps of `command`, once it has decided on it.
+    pub(super) fn logged(
+        self,
+        command: &siphon_rtp_proto::Command,
+        refused: bool,
+        scope: Option<String>,
+    ) -> NativeCommand {
+        let sdp = match command {
+            siphon_rtp_proto::Command::Offer { sdp, .. }
+            | siphon_rtp_proto::Command::Answer { sdp, .. }
+            | siphon_rtp_proto::Command::Reoffer { sdp, .. } => Some(sdp.clone()),
+            _ => None,
+        };
+        let stream_id = match command {
+            siphon_rtp_proto::Command::AttachWsTee { stream_id, .. }
+            | siphon_rtp_proto::Command::DetachWsTee { stream_id, .. } => stream_id.clone(),
+            _ => None,
+        };
         let profile = self.profile.as_ref();
         NativeCommand {
             transport_protocol: profile.and_then(|profile| profile.transport_protocol.clone()),
@@ -34,6 +51,7 @@ impl Recorded {
             from_tag: self.from_tag,
             detail: self.detail,
             repeat: self.repeat,
+            label: self.label,
             refused,
             dtmf: self.dtmf,
             sources: self.sources,
@@ -48,6 +66,8 @@ impl Recorded {
             x3_delivery: self.x3_delivery,
             sample_rate: self.sample_rate,
             association: self.association,
+            sdp,
+            stream_id,
         }
     }
 
@@ -58,6 +78,7 @@ impl Recorded {
             from_tag: from_tag.to_string(),
             detail: None,
             repeat: None,
+            label: None,
             profile: None,
             dtmf: None,
             sources: Vec::new(),

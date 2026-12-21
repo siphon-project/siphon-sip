@@ -134,6 +134,7 @@ pub(crate) async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send +
     // Per-connection outbound channel
     let (outbound_tx, mut outbound_rx) =
         crate::transport::send_queue::channel(transport_variant, connection_id);
+    outbound_tx.set_endpoints(local_addr, remote_addr);
     connection_map.insert(connection_id, outbound_tx);
     // Register in the unified stream registry so the relay path can reach this
     // UE — for WebSocket this is the *only* way back (client-initiated; RFC 7118

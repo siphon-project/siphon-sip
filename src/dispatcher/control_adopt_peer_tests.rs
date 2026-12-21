@@ -2779,3 +2779,94 @@ async fn the_caller_is_sent_the_numbers_it_agreed_when_the_colleague_answers() {
         );
     }
 }
+
+/// A transfer-created call: the colleague's dialog moves onto the call being
+/// kept. Its capture carries on, in its own file, as a leg of that call: the
+/// call it left ending does not take it away, and it closes with the call it
+/// joined.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_colleague_moved_onto_a_captured_call_carries_on_as_a_leg_of_its_capture() {
+    use crate::pcap_spool::test_support::{files_for, install_global, message_texts};
+    use crate::pcap_spool::CaptureMode;
+
+    let spool = install_global();
+    let scene = new_scene("adopt-capture", COMMON).await;
+    for held in [&scene.x, &scene.y] {
+        spool.begin(CaptureMode::B2bua, &held.a_call_id, None);
+        spool.add_leg(&held.a_call_id, &held.b_call_id);
+    }
+    let colleague = scene.colleague_on_y().to_string();
+    let on_y = spool.capture_of(&colleague).expect("captured with Y");
+    assert_eq!(
+        on_y.group_key(),
+        spool
+            .capture_of(&scene.y.a_call_id)
+            .expect("Y's capture")
+            .group_key()
+    );
+
+    scene.adopt().await;
+    let reinvite = scene.colleague_reinvite();
+    scene.colleague_answers(&reinvite, 200);
+    let _ = drain(&scene.controller.dispatcher.udp);
+
+    let moved = spool.capture_of(&colleague).expect("still captured");
+    assert_eq!(
+        moved.group_key(),
+        spool
+            .capture_of(&scene.x.a_call_id)
+            .expect("X's capture")
+            .group_key(),
+        "the colleague is a leg of X's capture's call now"
+    );
+    assert_ne!(
+        moved.group_key(),
+        spool
+            .capture_of(&scene.y.a_call_id)
+            .expect("Y's capture")
+            .group_key(),
+        "and no longer a leg of the call it left"
+    );
+    assert!(Arc::ptr_eq(&moved, &on_y), "in the file it already had");
+
+    // Y ends: the colleague stays with X. Its next message lands in X's file.
+    scene
+        .state()
+        .call_actors
+        .remove_call(&scene.y.internal_call_id);
+    spool.flush();
+    assert!(spool.is_capturing(&colleague));
+    assert!(!spool.is_capturing(&scene.y.a_call_id));
+    spool.record(
+        &colleague,
+        false,
+        "192.0.2.20:5060".parse().expect("address"),
+        None,
+        Transport::Udp,
+        &Bytes::from_static(b"BYE sip:x SIP/2.0\r\nCall-ID: moved\r\n\r\n"),
+    );
+    scene
+        .state()
+        .call_actors
+        .remove_call(&scene.x.internal_call_id);
+    spool.flush();
+    assert!(!spool.is_capturing(&colleague));
+    let x_files = files_for(&scene.x.a_call_id);
+    assert_eq!(x_files.len(), 1, "{x_files:?}");
+    assert!(
+        message_texts(&x_files[0])
+            .iter()
+            .all(|text| !text.starts_with("BYE sip:x")),
+        "X's own file does not hold the colleague's messages"
+    );
+    let colleague_files = files_for(&colleague);
+    assert_eq!(colleague_files.len(), 1, "{colleague_files:?}");
+    assert!(message_texts(&colleague_files[0])
+        .iter()
+        .any(|text| text.starts_with("BYE sip:x")));
+    assert_eq!(
+        files_for(&scene.y.a_call_id).len(),
+        1,
+        "Y's own file closed"
+    );
+}

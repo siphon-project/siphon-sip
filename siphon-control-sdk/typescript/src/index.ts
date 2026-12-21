@@ -46,6 +46,7 @@
  */
 
 export { ControlError } from "./errors";
+export { Credentials } from "./credentials";
 export type { ControlErrorCode, ControlErrorKind } from "./errors";
 
 export {
@@ -111,6 +112,7 @@ export type {
   RegistrantChangedPayload,
   OutboundRegistrationsReply,
   PlayFinishedPayload,
+  RecordingSourceRemovedPayload,
   WsTeeStartedPayload,
   WsTeeEndedPayload,
   WsBridgeStartedPayload,
@@ -141,6 +143,8 @@ export {
   dialArgs,
   recordStartArgs,
   recordStopArgs,
+  recordAddSourceArgs,
+  MAX_STREAM_METADATA_BYTES,
 } from "./sip";
 export type {
   AppEvent,
@@ -158,11 +162,14 @@ export type {
   RecordingAcceptOptions,
   RecordOptions,
   Recording,
+  SourceInput,
+  SourceOptions,
   OriginateMedia,
   OriginateOptions,
   OriginatedGroup,
   OriginateRing,
   SessionRefresher,
+  SessionModification,
   SessionTimer,
   ResponseOptions,
   AnchoredAnswerOptions,

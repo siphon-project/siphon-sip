@@ -361,6 +361,196 @@ closed when the call ends, not when that BYE goes out.
 
 ::: siphon_sdk.call.Call.set_max_duration
 
+## Capturing a call to a pcap spool: `capture.pcap`
+
+`capture.pcap` writes a libpcap file per leg of a call into a spool directory
+(one file for a proxied call, one per leg for a B2BUA call), with a JSON sidecar
+beside each, for a collector or an engineer with Wireshark:
+
+```yaml
+capture:
+  pcap:
+    directory: /var/spool/siphon/pcap
+    layout: "%Y-%m-%d/%H"        # UTC day/hour folders
+    default: off                 # off | sip | sip_and_media
+    media_payload: { audio: header_only, dtmf: full, text: full }   # siphon-rtp only
+    merge: true                  # fold the engine's media file into the SIP file
+    media_wait_secs: 30          # wait for the engine's report before publishing SIP only
+    open_call_max_secs: 14400
+    retention:
+      max_age_hours: 168
+      max_total_size_mb: 51200
+      sweep_interval_secs: 300
+    file_mode: "0600"            # octal strings; owner-only by default, whatever the umask
+    directory_mode: "0700"
+    queue_messages: 65536
+```
+
+A proxied call is one file: every SIP message of its one dialog, in order, in
+`<directory>/<layout>/<name>.pcap`, where `<name>` is the Call-ID made safe for
+a file name (characters outside `A-Za-z0-9._-` become `_` and a short hash is
+added). A B2BUA call is **one file per leg**, each named after that leg's own
+Call-ID: the A-leg's file holds the caller's dialog with siphon, each B-leg's
+file its own dialog with the callee. A fork's or a failover's extra B-legs get a
+file each, and so does a leg a transfer, a `replace_peer` or an `adopt_peer`
+brings into the call. A leg that ends before the call (a failed attempt, a
+fork's loser, a party a replace sent away) finishes its file then; the rest
+finish when the call is removed. A file is written as `<name>.part` and renamed
+once its leg has ended and the file is on disk, so a collector that takes only
+`.pcap` files never reads a half-written one. A `.part` left by a process that
+died is cut to its last whole packet and finished at the next start. A capture
+is held in memory and its file is created when the capture ends, or sooner for
+a call that goes on past ten seconds (or 64 KiB of packets), so a short call
+that a crash catches has no `.part` to salvage.
+
+Beside each `<name>.pcap` goes `<name>.json`, written after the pcap is in place
+(`.json.part`, fsync, rename, the same file mode), so a collector that finds a
+sidecar finds the pcap it describes:
+
+```json
+{
+  "call_id": "a-leg-call-id@192.0.2.10",
+  "leg": "b",
+  "sip_call_id": "b-leg-call-id@192.0.2.1",
+  "file": "b-leg-call-id_192.0.2.1-1f2e3d4c.pcap",
+  "legs": [
+    {"leg": "a", "sip_call_id": "a-leg-call-id@192.0.2.10", "file": "a-leg-call-id_192.0.2.10-5a6b7c8d.pcap"},
+    {"leg": "b", "sip_call_id": "b-leg-call-id@192.0.2.1", "file": "b-leg-call-id_192.0.2.1-1f2e3d4c.pcap"}
+  ],
+  "started": "2026-12-19T10:15:00.123Z",
+  "ended": "2026-12-19T10:15:42.456Z",
+  "media": "merged",
+  "engine_node": "node-one",
+  "media_packets": 4200,
+  "packets": 18,
+  "dropped": 0
+}
+```
+
+`call_id` is the call's key, the A-leg's Call-ID, the same in every sidecar of
+the call. `leg` is `a`, `b`, `b2`, `b3` ... in the order the legs were created
+(`proxy` for a proxied call's one file). `legs` lists every leg known when this
+leg's file closed; **the A-leg's sidecar is the authoritative list**, since it
+closes last. `legs` lists every file the call was captured into; if a file
+could not be written (a full disk, a permission error) its leg is still listed,
+the write error is counted in `siphon_pcap_spool_write_errors_total` and logged,
+so a reader must check that the file exists. A leg siphon had no room to capture
+(`siphon_pcap_spool_uncaptured_calls_total`) is not listed. `packets` and `dropped` are this file's SIP messages written and
+lost to a full queue. `media` says what became of the leg's media: `merged`
+(folded into the pcap; `engine_node` and `media_packets` say from where),
+`sip_only` (no media was asked for), `left_separate` (the engine's file is
+beside the pcap, at `media_file` when its path is known: it was not readable
+from this host, was not a usable pcap, or `merge: false`), `engine_refused`
+(the engine took no capture of the call) or `missing` (the engine's report did
+not arrive within `media_wait_secs`). Retention removes a sidecar with its pcap.
+
+`default` decides the calls whose script says nothing; the script overrides it
+in either direction, in `@b2bua.on_invite` (or `request.capture()` in
+`@proxy.on_request` for a proxied call):
+
+```python
+@b2bua.on_invite
+def route(call):
+    call.capture()            # capture this call, whatever the default
+    # call.capture(False)     # leave it out, even with default: sip
+    call.dial("sip:bob@example.com")
+```
+
+With `default: sip` the capture opens just before the script runs, so what
+siphon sends first (the `100 Trying`) is in the file. An INVITE siphon refuses
+on its own, before any script (a banned or rate-limited source, an inbound or
+gateway-group limit, drain, age shedding), opens nothing and leaves no file; a
+script that says `capture(False)`, or drops the INVITE, takes the capture away
+again with no file left behind. With `default: off` it opens when the script asks, with
+the held INVITE written first. `call.capture_start()` and `call.capture_stop()`
+start and stop a call that is already up; what came before the start is not in
+the file. `capture()` with no `capture.pcap` block raises `RuntimeError`.
+
+### Capturing the media too
+
+With `media.backend: siphon-rtp`, `call.capture(media=True)`,
+`request.capture(media=True)`, `call.capture_start(media=True)` or
+`default: sip_and_media` also capture the call's RTP, RTCP, DTMF and text. The
+media engine writes them into a file of its own, and when it reports the file
+closed the two are merged by timestamp into the call's `<name>.pcap` (the SIP
+message first when timestamps are equal), then the engine's file is removed.
+`payload` overrides what is kept, per kind, over `media_payload`:
+
+```python
+call.capture(media=True, payload={"audio": "full"})   # keep the audio payload too
+```
+
+`header_only` keeps the RTP header and drops the payload (the default for
+audio), `full` keeps everything. The engine refuses `audio: full` above its own
+`pcap_audio_max`, which fails the call's setup with the engine's reason.
+`media` left out follows `default`: `call.capture()` on a `sip_and_media` node captures the media too, and `media=False` forces SIP only (a `payload` with `media=False` is refused). `media=True` on any other media backend raises `RuntimeError`, and so does
+`sip_and_media` or a `media_payload`, `merge` or `media_wait_secs` key at load.
+
+A call is never failed for its capture. An engine that does not list `pcap_capture` (it has no `pcap_spool_dir`), or `pcap_capture_audio_full` when `audio: full` is asked, is sent the offer without the request, and one that refuses it anyway is sent the offer again without it. The call is then captured SIP only, its file is published at once, one warning per engine node is logged and `engine_refused` is counted. When a script declines a capture after an offer already carried it, siphon tells the engine to stop and counts it `discarded` at once (the engine may never report a capture withdrawn before it began) and deletes the engine's file if one is reported and this host can read it; otherwise that file is left for the engine's retention (`unmatched`).
+
+The media is captured per leg too, so each leg's SIP file is merged with the
+engine's file of the same leg: the offer's capture names the A-leg's file, the
+answer's the B-leg's, and a mid-call `call.capture_start(media=True)` starts one
+capture for each of the call's two parties (a proxied call has one capture for
+the whole call). The same request, per leg, ends with `call.capture_stop()`.
+
+A leg's SIP file is held, finished on disk, until the engine's file for that leg
+arrives (or `media_wait_secs` passes, then it is published alone, `missing` in
+its sidecar). If the engine's path cannot be read from this host, or
+`merge: false`, both files are left and that is logged once per engine node (with
+`merge: false` the SIP file is published when the engine reports, so its sidecar
+can name the engine's file); a media file that is not a usable pcap is left
+in place and the SIP file published alone. Every outcome is counted in
+`siphon_pcap_spool_media_total{outcome}`. `call.capture_start(media=True)`
+mid-call needs an engine that lists `pcap_capture`; a call captured with media
+is taken off the XDP fast path, which is why `sip_and_media` as the default
+logs a warning.
+
+What the file is, and is not:
+
+- The messages are **re-framed**, not the packets as they were: Ethernet,
+  IPv4 or IPv6, and UDP or TCP, with the real addresses and ports and
+  consistent TCP sequence numbers (Wireshark reassembles a SIP message that
+  spans segments). Link-layer addresses and sequence numbers are invented.
+- **TLS, WS and WSS are plaintext SIP** in a synthetic TCP stream: siphon holds
+  the decrypted message, not the ciphertext, and the TLS and WebSocket framing
+  is not reconstructed. Wireshark reads the TLS and WSS ports as SIP; for a
+  WS listener on another port use *Decode As... SIP*. SCTP and the in-process
+  app lane are written as UDP.
+- A proxied call is followed until its BYE is answered or its INVITE fails; a
+  B2BUA call until the call is removed (each leg until it leaves the call),
+  plus two seconds so the far leg's answer to the BYE is in it.
+- A call siphon places itself (`b2bua.originate`, the control plane's
+  `originate`) has no script to ask, so `default` decides, from the INVITE it
+  sends. A leg a call dials later (a `dial`, a transfer's new leg, a leg moved
+  on by `adopt_peer`) is captured in a file of its own when the call has a
+  capture. A call is
+  closed at `open_call_max_secs` if it never ends: the orphan guard.
+- A proxied call that comes back through siphon (a spiral) is one file, closed
+  when the last of its dialogs is gone.
+- Not captured: the SIPREC recording dialog (it belongs to the recording
+  server, not a call), and anything with no capture block configured.
+- It is a debugging and QA record, not lawful intercept.
+
+`retention` removes finished `.pcap` files older than `max_age_hours`, then the
+oldest while the spool is over `max_total_size_mb` (`0` disables a bound); it
+never touches a live `.part`: one nothing has written to for longer than
+`open_call_max_secs` plus `media_wait_secs` and ten minutes belongs to no capture,
+and is finished (kept as a `.pcap`, cut to its last whole packet) or, for a
+`.merge.part` or an empty one, removed. Files are created `0600` and the
+directories siphon makes `0700` (`file_mode`, `directory_mode`; a capture holds
+subscriber signalling), exactly, whatever the umask. A write failure (a full
+disk) finishes the file with what reached the disk. The writer is a thread of its own behind a queue of
+`queue_messages`: a full queue drops the message and counts it in
+`siphon_pcap_spool_dropped_total`, and SIP is never held up by the disk. With
+no call captured the cost is one atomic load per message.
+
+::: siphon_sdk.call.Call.capture
+
+::: siphon_sdk.call.Call.capture_start
+
+::: siphon_sdk.call.Call.capture_stop
+
 ## Limiting inbound calls: `b2bua.inbound_limit`
 
 A B2BUA instance accepts every call it is sent unless told otherwise.

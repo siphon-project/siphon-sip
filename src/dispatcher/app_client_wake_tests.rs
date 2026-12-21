@@ -254,15 +254,24 @@ fn controller(dispatcher: &Arc<DispatcherState>) -> Controller {
         OriginateRail {
             bus: Arc::clone(&bus),
             dispatcher: shared as Arc<dyn DispatcherHandle>,
-            prepare: Box::new(move |params, contact_host, contact_user, media_flags| {
-                prepare_originate_with_contact_host(
-                    &staged_on,
-                    params,
-                    contact_host,
-                    contact_user,
-                    media_flags,
-                )
-            }),
+            prepare: Box::new(
+                move |params,
+                      contact_host,
+                      contact_user,
+                      media_flags,
+                      session_modification,
+                      auth| {
+                    prepare_originate_with_contact_host(
+                        &staged_on,
+                        params,
+                        contact_host,
+                        contact_user,
+                        media_flags,
+                        session_modification,
+                        auth,
+                    )
+                },
+            ),
             dial: Box::new(move |prepared| dial_originate(&dialled_on, prepared)),
             create_group: Box::new(move |spec, sink| {
                 create_originate_group(&grouped_on, spec, sink)

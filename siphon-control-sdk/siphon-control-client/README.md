@@ -87,6 +87,20 @@ Every verb the server's `sip` adapter describes has a typed method:
   `OriginateOptions::contact_user(..)`, `ResponseOptions::contact_user`,
   `DialOptions::caller_contact_user`, and `ring_with_caller_contact` /
   `route_with_caller_contact`, which take a `CallerContact { host, user }`.
+  `DialTarget::uri_through(uri, "trunk-b")` sends a target through a configured
+  gateway group instead of a `next_hop`: a member of it is the next hop, `uri`
+  stays the Request-URI, and the leg answers challenges with that group's
+  credentials alone. `DialOptions::gateway_group(..)` is the default for every
+  `uri` target naming neither, and `OriginateOptions::gateway_group(..)` and
+  `TransferDial { gateway_group, .. }` do the same for an originate and a
+  transfer's new leg. An unknown group is `not_found`, one with no member up
+  `unavailable`.
+  `DialTarget::uri(..).credentials(Credentials::new(user, password).realm(..))`
+  gives a leg digest credentials of its own: it answers its challenges, and
+  its dialog's, with them ahead of its group's. `DialOptions::credentials(..)`,
+  `OriginateOptions::credentials(..)` and `TransferDial { credentials, .. }`
+  take them too. With a realm a challenge naming another goes unanswered and the
+  leg ends `unauthorized`. `Credentials`' `Debug` prints the password as `***`.
   `DialTarget::reroute_after_progress(false)` ends a sequential dial on that
   target once it has rung (a 101-199): its ring timeout, busy or other failure
   is the dial's and no later target is rung, for a hunt across several routes
@@ -124,7 +138,16 @@ Every verb the server's `sip` adapter describes has a typed method:
   total play count, or `PlayRepeat::Forever` (`"inf"` on the wire) to play
   until stopped, and `PlayOptions::gain_decibels` plays louder or quieter.
 - **Streaming and recording:** `stream_start` / `stream_start_with` /
-  `stream_stop` / `stream_stop_with`, `record_start` / `record_stop`.
+  `stream_stop` / `stream_stop_with`, and `StreamOptions::stream_id` /
+  `stream_stop_tee` for several tees on one call (up to 4, each named;
+  needs an engine that lists `ws_tee_streams`), `record_start` / `record_stop`,
+  `record_add_source` / `record_remove_source` (another channel summed into a
+  running recording; `RecordingSourceRemoved` when it comes off).
+  `StreamOptions::bridge().metadata(StreamMetadata::try_from(json!({...}))?)`
+  hands the bot a takeover connects a JSON object in its start frame;
+  `StreamMetadata` refuses anything but an object of at most
+  `MAX_STREAM_METADATA_BYTES` (4096) as compact JSON, and its `Debug` prints
+  only the size.
 - **Headers and variables:** `set_header`, `get_header`, `remove_header`,
   `set_var`, `get_var`. `command(verb, args)` is the generic escape hatch.
 

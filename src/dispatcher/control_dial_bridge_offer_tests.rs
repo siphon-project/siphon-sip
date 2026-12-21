@@ -448,9 +448,9 @@ async fn delayed_stays_the_default_and_a_target_can_keep_it() {
     assert!(eventually(|| state.dial_bridges.ringing_count() == 0).await);
 }
 
-/// `offer` is validated: an unknown mode, a connecting dial (whose branches
-/// carry the caller's own offer) and an originate (which has no caller to
-/// offer from) are each refused rather than ignored, and nothing is rung.
+/// `offer` is validated: an unknown mode and a connecting dial (whose
+/// branches carry the caller's own offer) are each refused rather than
+/// ignored, and nothing is rung.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_offer_siphon_cannot_honour_is_refused() {
     let rig = rig("offer-refused").await;
@@ -482,19 +482,6 @@ async fn an_offer_siphon_cannot_honour_is_refused() {
         }
     }
     assert!(drain(&rig.controller.dispatcher.udp).is_empty());
-
-    let reply = super::control_originate_tests::originate(
-        &rig.controller,
-        serde_json::json!({
-            "channel": "offer-originate",
-            "to": format!("sip:300@{DESK}"),
-            "media": true,
-            "offer": "early",
-        }),
-    )
-    .await;
-    assert_eq!(reply["status"], "error", "{reply}");
-    assert_eq!(reply["error"]["details"]["reason"], "no_caller", "{reply}");
     assert!(rig.engine.commands("offer").is_empty());
 }
 

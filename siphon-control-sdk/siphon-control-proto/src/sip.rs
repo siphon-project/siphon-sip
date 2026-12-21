@@ -165,6 +165,16 @@ pub enum SipVerb {
     /// named. The reply is the accept; `RecordingFinished` is what says the file
     /// is closed and names its path.
     RecordStop,
+    /// Sum another channel of this app into a recording running on this one
+    /// (`recording_id`, `source_channel`, and where its `ingress` / `egress`
+    /// go: `left`, `right` or `none`). A warm transfer's consult in the
+    /// caller's recording. The recording never ends because of the source;
+    /// `RecordingSourceRemoved` says when it comes off (siphon-rtp 1.4.0+).
+    RecordAddSource,
+    /// Take a source [`SipVerb::RecordAddSource`] added off its recording,
+    /// which goes on. The reply is the accept; `RecordingSourceRemoved`
+    /// follows with reason `requested`.
+    RecordRemoveSource,
     /// Accept a recording session (`StasisStart` with `kind: "siprec"`): siphon
     /// answers the SRC 200 and records each stream. Its arguments set how
     /// (`profile`, `format`, `bitrate_bps`, `path`). [`SipVerb::Reject`] refuses
@@ -206,6 +216,8 @@ impl SipVerb {
             SipVerb::StreamStop => "stream_stop",
             SipVerb::RecordStart => "record_start",
             SipVerb::RecordStop => "record_stop",
+            SipVerb::RecordAddSource => "record_add_source",
+            SipVerb::RecordRemoveSource => "record_remove_source",
             SipVerb::Accept => "accept",
         }
     }
@@ -292,6 +304,9 @@ pub enum SipEvent {
     /// so this, not the accept's estimated duration, is when the prompt is
     /// actually over.
     PlayFinished,
+    /// A source `record_add_source` added came off a recording that goes on
+    /// ([`RecordingSourceRemovedPayload`]).
+    RecordingSourceRemoved,
     /// A WebSocket audio **tee** started streaming a copy of this channel's
     /// audio ([`WsTeeStartedPayload`]). The call relays on regardless — a tee
     /// is additive.
@@ -381,6 +396,7 @@ impl SipEvent {
             SipEvent::PeerReplaced => "PeerReplaced",
             SipEvent::ReplaceFailed => "ReplaceFailed",
             SipEvent::PlayFinished => "PlayFinished",
+            SipEvent::RecordingSourceRemoved => "RecordingSourceRemoved",
             SipEvent::WsTeeStarted => "WsTeeStarted",
             SipEvent::WsTeeEnded => "WsTeeEnded",
             SipEvent::WsBridgeStarted => "WsBridgeStarted",
@@ -421,6 +437,7 @@ impl From<&str> for SipEvent {
             "PeerReplaced" => SipEvent::PeerReplaced,
             "ReplaceFailed" => SipEvent::ReplaceFailed,
             "PlayFinished" => SipEvent::PlayFinished,
+            "RecordingSourceRemoved" => SipEvent::RecordingSourceRemoved,
             "WsTeeStarted" => SipEvent::WsTeeStarted,
             "WsTeeEnded" => SipEvent::WsTeeEnded,
             "WsBridgeStarted" => SipEvent::WsBridgeStarted,
@@ -1021,6 +1038,9 @@ pub struct DialBranchPayload {
 pub enum DialBranchCause {
     /// The far end sent a final non-2xx; `code` / `reason` are its own.
     Rejected,
+    /// It ended on a final `401` / `407` that went unanswered: the leg had no
+    /// credentials for the challenge, or the ones it had were refused.
+    Unauthorized,
     /// It rang out (`408`).
     Timeout,
     /// The server CANCELled it (`487`): another branch answered, a 6xx ended
@@ -1040,6 +1060,7 @@ impl DialBranchCause {
     pub fn as_str(&self) -> &str {
         match self {
             DialBranchCause::Rejected => "rejected",
+            DialBranchCause::Unauthorized => "unauthorized",
             DialBranchCause::Timeout => "timeout",
             DialBranchCause::Cancelled => "cancelled",
             DialBranchCause::Unsent => "unsent",
@@ -1053,6 +1074,7 @@ impl From<&str> for DialBranchCause {
     fn from(token: &str) -> Self {
         match token {
             "rejected" => DialBranchCause::Rejected,
+            "unauthorized" => DialBranchCause::Unauthorized,
             "timeout" => DialBranchCause::Timeout,
             "cancelled" => DialBranchCause::Cancelled,
             "unsent" => DialBranchCause::Unsent,
@@ -1253,6 +1275,23 @@ pub struct PlayFinishedPayload {
     pub played_ms: Option<u64>,
 }
 
+/// Payload of [`SipEvent::RecordingSourceRemoved`]: a source came off a
+/// recording that goes on.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RecordingSourceRemovedPayload {
+    /// The recording the source was summed into.
+    #[serde(default)]
+    pub recording_id: String,
+    /// The channel `record_add_source` named as the source.
+    #[serde(default)]
+    pub source_channel: Option<String>,
+    /// `requested` (`record_remove_source`), `source_ended` (the source's call
+    /// ended), `source_released` (its media moved where the recording cannot
+    /// follow: a bridge, a takeover, a conference seat), or `unknown`.
+    #[serde(default)]
+    pub reason: String,
+}
+
 /// Payload of [`SipEvent::WsTeeStarted`] — the negotiated wire shape, so a
 /// consumer can decode the binary frames without guessing.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1260,7 +1299,9 @@ pub struct WsTeeStartedPayload {
     /// The teed leg's from-tag.
     #[serde(default)]
     pub from_tag: String,
-    /// Correlator between this event and the `start` frame on the socket.
+    /// Correlator between this event and the `start` frame on the socket,
+    /// and the tee's name: the `stream_id` it was started with, or
+    /// `tee-<call_id>` for the call's default tee.
     #[serde(default)]
     pub stream_id: String,
     /// The URI the engine dialled.
@@ -1282,7 +1323,8 @@ pub struct WsTeeStartedPayload {
 pub struct WsTeeEndedPayload {
     #[serde(default)]
     pub from_tag: String,
-    /// The stream id from the matching `WsTeeStarted`.
+    /// The stream id from the matching `WsTeeStarted`: which of the call's
+    /// tees ended.
     #[serde(default)]
     pub stream_id: String,
     /// `detached`, `server_closed`, `server_stopped`, `call_ended` or
@@ -1478,6 +1520,11 @@ mod tests {
         assert_eq!(SipVerb::Dial.as_str(), "dial");
         assert_eq!(SipVerb::RecordStart.as_str(), "record_start");
         assert_eq!(SipVerb::RecordStop.to_string(), "record_stop");
+        assert_eq!(SipVerb::RecordAddSource.as_str(), "record_add_source");
+        assert_eq!(
+            SipVerb::RecordRemoveSource.to_string(),
+            "record_remove_source"
+        );
         // The silent teardown, distinct from `reject` and `hangup` — both of
         // those put a final response on the wire.
         assert_eq!(SipVerb::Accept.as_str(), "accept");
@@ -1913,7 +1960,14 @@ mod tests {
         .unwrap();
         assert!(older.branches.is_empty());
 
-        for token in ["rejected", "timeout", "cancelled", "unsent"] {
+        for token in [
+            "rejected",
+            "unauthorized",
+            "timeout",
+            "cancelled",
+            "unsent",
+            "bridge_failed",
+        ] {
             assert_eq!(DialBranchCause::from(token).as_str(), token);
         }
         assert_eq!(
@@ -2016,6 +2070,7 @@ mod tests {
     fn stream_lifecycle_events_round_trip_as_typed_variants() {
         for (wire, expected) in [
             ("PlayFinished", SipEvent::PlayFinished),
+            ("RecordingSourceRemoved", SipEvent::RecordingSourceRemoved),
             ("WsTeeStarted", SipEvent::WsTeeStarted),
             ("WsTeeEnded", SipEvent::WsTeeEnded),
             ("WsBridgeStarted", SipEvent::WsBridgeStarted),
@@ -2037,6 +2092,17 @@ mod tests {
                 "{wire} fell through to Other"
             );
         }
+    }
+
+    #[test]
+    fn recording_source_removed_payload_reads_the_source_and_why() {
+        let payload: RecordingSourceRemovedPayload = serde_json::from_value(serde_json::json!({
+            "recording_id": "rec-4", "source_channel": "consult", "reason": "source_released"
+        }))
+        .unwrap();
+        assert_eq!(payload.recording_id, "rec-4");
+        assert_eq!(payload.source_channel.as_deref(), Some("consult"));
+        assert_eq!(payload.reason, "source_released");
     }
 
     /// A leg behind a NAT reports both addresses and says they differ; a bare

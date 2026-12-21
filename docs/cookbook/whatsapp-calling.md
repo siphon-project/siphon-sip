@@ -33,10 +33,18 @@ A few WhatsApp constraints shape the config; get them wrong and calls fail:
   (RFC 4733 DTMF). This gateway anchors and relays media; it does not transcode,
   so the internal leg must also speak OPUS. Bridging to a G.711/AMR-only endpoint
   needs rtpengine transcoding, which is out of scope here.
-- **No re-INVITE toward Meta.** A re-INVITE fails the call, so the example ships
-  **without** a `session_timer:` block (a `refresher=uac` session timer would
-  send Meta a refresh re-INVITE). Do not enable session timers, hold, or a
-  transfer-driven media re-anchor toward the WhatsApp leg.
+- **No re-INVITE or UPDATE toward Meta.** Either fails the call, so the
+  `whatsapp` gateway group sets `session_modification: barred`. siphon then runs
+  no session timer toward that leg (whatever `session_timer:` says for the
+  internal side), answers a hold or re-offer from the internal side itself, keeps
+  a controller `hold` on the media engine, and on a blind or attended transfer
+  moves the new party onto the WhatsApp leg's engine call in place, so Meta is
+  never re-INVITEd. A controller can set the same per leg with
+  `session_modification: "barred"` on `dial` targets, `originate`,
+  `accept_refer` and `replace_peer`. `b2bua.reoffer()` and `bridge` toward the
+  leg are refused with `session_modification_barred`, and an INVITE with
+  `Replaces` that would take over the WhatsApp leg's peer is answered `488`.
+  The media has to be anchored for a transfer to work this way.
 - **No PSTN breakout.** Meta's terms forbid bridging WhatsApp calls to the PSTN;
   keep the internal leg on-net VoIP/SIP.
 - **Trust via TLS + digest.** Outbound calls authenticate to Meta with SIP

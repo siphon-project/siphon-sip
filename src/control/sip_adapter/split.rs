@@ -172,7 +172,10 @@ pub(super) async fn detach_split(
 /// the engine's text whole, and the token in `details` for a controller to
 /// branch on. Any other failure is mapped as every media verb's is.
 fn split_error(error: RtpEngineError) -> ControlResult {
-    let Some(token) = error.refusal_token() else {
+    let Some(token) = error
+        .refusal_token()
+        .filter(|token| token.starts_with("ws-split-"))
+    else {
         return super::media::media_error(error);
     };
     let code = match token {

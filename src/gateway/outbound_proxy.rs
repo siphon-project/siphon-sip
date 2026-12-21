@@ -49,9 +49,17 @@ impl DispatcherManager {
     /// whose domain has no DNS record is never looked up. Matched on the
     /// destination's own `uri`, not on the proxy.
     pub fn proxy_routes_for(&self, host_port: &str) -> Vec<ProxyRoute> {
+        self.proxy_routes_via_group(None, host_port)
+    }
+
+    /// [`Self::proxy_routes_for`], only `group`'s proxied destinations when the
+    /// leg's gateway group is known: a leg routed through one group never goes
+    /// to another group's proxy for the same carrier domain. Without a group
+    /// every group's stay failover candidates.
+    pub fn proxy_routes_via_group(&self, group: Option<&str>, host_port: &str) -> Vec<ProxyRoute> {
         let mut matches: Vec<(bool, u32, ProxyRoute)> = Vec::new();
-        for group in self.groups.iter() {
-            for destination in group.value().all_destinations() {
+        let _ = self.visit_groups(group, |group| {
+            for destination in group.all_destinations() {
                 let Some(proxy) = destination.proxy.as_ref() else {
                     continue;
                 };
@@ -68,7 +76,8 @@ impl DispatcherManager {
                     ));
                 }
             }
-        }
+            std::ops::ControlFlow::Continue(())
+        });
         // Stable: equal health and priority keep configuration order.
         matches.sort_by_key(|(healthy, priority, _)| (!*healthy, *priority));
         matches.into_iter().map(|(_, _, route)| route).collect()

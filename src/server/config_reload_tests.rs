@@ -321,6 +321,41 @@ async fn a_mixed_server_section_applies_the_hot_field_and_names_the_other() {
     assert_eq!(server.restart_required, ["server.drain_secs"]);
 }
 
+/// The pcap spool is installed once at start-up: a change to `capture.pcap`
+/// is not applied, and the report names the key that changed so the operator
+/// knows a restart is needed for it.
+#[tokio::test]
+async fn a_changed_capture_pcap_key_is_named_as_needing_a_restart() {
+    let spool_directory = tempfile::tempdir().expect("a spool directory");
+    let capture = |max_age: u64| {
+        format!(
+            concat!(
+                "capture:\n",
+                "  pcap:\n",
+                "    directory: \"{directory}\"\n",
+                "    retention:\n",
+                "      max_age_hours: {max_age}\n",
+            ),
+            directory = spool_directory.path().display(),
+            max_age = max_age,
+        )
+    };
+    let fixture = Fixture::new(&document(SERVER_A, &capture(24)));
+    fixture.rewrite(&document(SERVER_A, &capture(48)));
+    let report = fixture
+        .reloader
+        .reload()
+        .await
+        .expect("the reload validates");
+    assert_eq!(status(&report, "capture"), SectionStatus::RestartRequired);
+    assert_eq!(
+        report.restart_required,
+        ["capture.pcap.retention.max_age_hours"],
+        "the key that changed is named"
+    );
+    assert!(report.applied.is_empty());
+}
+
 /// A key siphon does not read is still reported, so a typo is visible.
 #[tokio::test]
 async fn an_unknown_top_level_key_is_reported() {
@@ -934,4 +969,40 @@ async fn a_gateway_allow_methods_change_is_restart_required_and_an_invalid_one_r
             .contains("gateway.groups[trunk].allow_methods"),
         "{error}"
     );
+}
+
+/// `gateway.groups[].session_modification` is read when the groups are built at
+/// startup, and the gateway section has no runtime applier: a reload that flips
+/// it reports it as waiting for a restart, every time until one, and leaves the
+/// running groups as they are.
+#[tokio::test]
+async fn a_gateway_session_modification_change_needs_a_restart() {
+    let gateway = |setting: &str| {
+        format!(
+            concat!(
+                "gateway:\n",
+                "  groups:\n",
+                "    - name: \"trunk\"\n",
+                "{}",
+                "      destinations:\n",
+                "        - uri: \"sip:198.51.100.7:5060\"\n",
+            ),
+            setting
+        )
+    };
+    let fixture = Fixture::new(&document(SERVER_A, &gateway("")));
+    fixture.rewrite(&document(
+        SERVER_A,
+        &gateway("      session_modification: barred\n"),
+    ));
+    for _ in 0..2 {
+        let report = fixture
+            .reloader
+            .reload()
+            .await
+            .expect("the reload validates");
+        assert_eq!(status(&report, "gateway"), SectionStatus::RestartRequired);
+        assert_eq!(report.restart_required, ["gateway"]);
+        assert_eq!(status(&report, "server"), SectionStatus::Unchanged);
+    }
 }

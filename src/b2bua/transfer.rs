@@ -17,6 +17,7 @@
 
 use std::fmt;
 
+use crate::gateway::group_member::GroupMemberRefusal;
 use crate::sip::headers::refer::{ReferTo, Replaces};
 
 /// Transfer state machine.
@@ -115,9 +116,22 @@ pub enum ReplaceError {
         /// The target as given.
         target: String,
     },
+    /// The surviving party bars session modification and its media cannot
+    /// follow a new peer without a re-INVITE to it: the call is not anchored on
+    /// the media engine, or the survivor's session is not known. Nothing is
+    /// dialled.
+    SessionModificationBarred {
+        /// The call named.
+        id: String,
+        /// Why the survivor cannot be moved in place.
+        reason: String,
+    },
     /// The dispatcher is not running, or the INVITE to the target could not be
     /// put on the wire.
     Unavailable(String),
+    /// The gateway group the new leg goes through is unknown, or none of its
+    /// members can take a call now. Nothing is dialled.
+    GatewayGroup(crate::gateway::group_member::GroupMemberRefusal),
 }
 
 impl ReplaceError {
@@ -131,9 +145,12 @@ impl ReplaceError {
             ReplaceError::UnknownCall { .. } => "not_found",
             ReplaceError::NotAnswered { .. }
             | ReplaceError::NoPeerLeg { .. }
-            | ReplaceError::ReplacementInFlight { .. } => "invalid_state",
+            | ReplaceError::ReplacementInFlight { .. }
+            | ReplaceError::SessionModificationBarred { .. } => "invalid_state",
             ReplaceError::Unroutable { .. } => "bad_request",
             ReplaceError::Unavailable(_) => "unavailable",
+            ReplaceError::GatewayGroup(GroupMemberRefusal::Unknown(_)) => "not_found",
+            ReplaceError::GatewayGroup(GroupMemberRefusal::Unavailable(_)) => "unavailable",
         }
     }
 }
@@ -154,7 +171,13 @@ impl fmt::Display for ReplaceError {
             ReplaceError::Unroutable { target } => {
                 write!(formatter, "cannot route to replacement target: {target}")
             }
+            ReplaceError::SessionModificationBarred { id, reason } => write!(
+                formatter,
+                "{}: call {id}: {reason}",
+                crate::b2bua::session_modification::SESSION_MODIFICATION_BARRED
+            ),
             ReplaceError::Unavailable(detail) => write!(formatter, "{detail}"),
+            ReplaceError::GatewayGroup(refusal) => write!(formatter, "{refusal}"),
         }
     }
 }

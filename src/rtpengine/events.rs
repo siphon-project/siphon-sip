@@ -34,6 +34,13 @@ pub enum RtpEngineEvent {
     /// rtpengine NG backend does not currently surface this.
     /// A runtime recording finished and its file is closed.
     RecordingFinished(RecordingFinished),
+    /// A call's media capture file is closed and has its final name
+    /// (`pcap_finalized`): the engine's half of a per-call pcap capture.
+    /// `siphon-rtp` native backend only.
+    PcapFinalized(PcapFinalized),
+    /// A call added to a running recording (`record_add_source`) came off it;
+    /// the recording goes on. `siphon-rtp` native backend only.
+    RecordingSourceRemoved(RecordingSourceRemoved),
     MediaTimeout {
         call_id: String,
         from_tag: String,
@@ -141,6 +148,8 @@ impl RtpEngineEvent {
         match self {
             Self::Dtmf(event) => Some(&mut event.call_id),
             Self::RecordingFinished(event) => Some(&mut event.call_id),
+            Self::RecordingSourceRemoved(event) => Some(&mut event.call_id),
+            Self::PcapFinalized(event) => Some(&mut event.call_id),
             Self::MediaTimeout { call_id, .. } => Some(call_id),
             Self::CallSummary(event) => Some(&mut event.call_id),
             Self::Text(event) => Some(&mut event.call_id),
@@ -161,6 +170,27 @@ impl RtpEngineEvent {
             Self::DataChannel(event) => Some(&mut event.call_id),
         }
     }
+}
+
+/// A call's media capture file was closed, carried by
+/// [`RtpEngineEvent::PcapFinalized`].
+#[derive(Debug, Clone)]
+pub struct PcapFinalized {
+    /// The engine call-id the capture ran on.
+    pub call_id: String,
+    pub from_tag: String,
+    /// The capture name siphon started the capture with: the key the SIP file
+    /// of the call carries too.
+    pub name: String,
+    /// The finished file, as the engine's host sees it.
+    pub path: String,
+    /// Packets written.
+    pub packets: u64,
+    /// Packets lost to a full writer queue; non-zero means the file has gaps.
+    pub dropped: u64,
+    /// `stopped`, `call_deleted`, `write_error`, or `unknown` for a reason this
+    /// build does not know (the file is finished all the same).
+    pub reason: &'static str,
 }
 
 /// The dominant speaker of a conference room, carried by
@@ -1123,6 +1153,25 @@ pub struct RecordingFinished {
     /// Audio actually written, in milliseconds. Zero for a recording that
     /// aborted before anything reached the file.
     pub duration_ms: u64,
+}
+
+/// A call added to a running recording came off it, and the recording goes on
+/// ([`RtpEngineEvent::RecordingSourceRemoved`]). Not sent when the recording
+/// itself ends: [`RecordingFinished`] covers its sources.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordingSourceRemoved {
+    /// The recording's own engine call.
+    pub call_id: String,
+    pub from_tag: String,
+    pub recording_id: String,
+    /// The engine call of the source that came off.
+    pub source_call_id: String,
+    /// What the add labelled the source with: siphon puts the source's control
+    /// channel id there, so the event names it without a map of its own.
+    pub label: Option<String>,
+    /// `requested`, `source_ended`, `source_released`, or `unknown` for a
+    /// reason this build does not know.
+    pub reason: &'static str,
 }
 
 /// Which audio a recording captures.

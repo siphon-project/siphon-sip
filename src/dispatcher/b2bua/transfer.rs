@@ -175,6 +175,20 @@ pub fn b2bua_bridge_inbound_replaces(
         return;
     }
 
+    if bars_session_modification(state, &survivor) {
+        let anchors = (old_anchor.as_ref(), own_anchor.is_some());
+        super::barred_transfer::take_over_in_place(
+            inbound,
+            invite,
+            new_call_id,
+            pending,
+            &survivor,
+            anchors,
+            state,
+        );
+        return;
+    }
+
     // Media. Anchored: put the new party and the survivor on the new party's
     // engine call and answer the new party with the survivor's SDP, so the 200
     // can go out now instead of waiting for the survivor's re-INVITE to come
@@ -283,7 +297,7 @@ pub fn b2bua_bridge_inbound_replaces(
     // (`complete_deferred_takeover`).
     if pair_profile.is_none()
         && pending.reinvite_survivor
-        && !answers_the_offer(&survivor_sdp, &invite.body)
+        && !crate::media::answer::answers_the_offer(&survivor_sdp, &invite.body)
     {
         defer_until_the_survivor_answers(
             inbound,
@@ -370,40 +384,11 @@ fn takeover_unhonoured_tags(
     unsupported
 }
 
-/// Whether `answer` can stand as the answer to `offer` (RFC 3264 §6): as many
-/// media streams, of the same kinds, and every format a stream of the answer
-/// names offered in that stream, as the same codec. A stream the answer
-/// rejects (port 0), and one that is not RTP, are not held to it.
-fn answers_the_offer(answer: &[u8], offer: &[u8]) -> bool {
-    let answer = crate::media::sdp::SdpBody::parse(&String::from_utf8_lossy(answer));
-    let offer = crate::media::sdp::SdpBody::parse(&String::from_utf8_lossy(offer));
-    answer.media_sections.len() == offer.media_sections.len()
-        && answer
-            .media_sections
-            .iter()
-            .zip(&offer.media_sections)
-            .all(|(answered, offered)| {
-                answered
-                    .media_type
-                    .eq_ignore_ascii_case(&offered.media_type)
-                    && (answered.port == 0
-                        || !answered.is_rtp()
-                        || answered.formats.iter().all(|format| {
-                            offered.formats.contains(format)
-                                && match (answered.codec_of(format), offered.codec_of(format)) {
-                                    (Some(mine), Some(theirs)) => mine.eq_ignore_ascii_case(theirs),
-                                    (None, None) => true,
-                                    _ => false,
-                                }
-                        }))
-            })
-}
-
 /// Move the new party onto the call it takes over, answer it `200` with
 /// `sdp_for_new_party`, and end the replaced party's dialog (RFC 3891 §3).
 /// `false` when the new party was refused instead (it, or the call, went
 /// away), and the caller stops there.
-fn adopt_and_answer(
+pub(super) fn adopt_and_answer(
     inbound: &InboundMessage,
     invite: &SipMessage,
     new_call_id: &str,
@@ -664,7 +649,7 @@ pub fn complete_deferred_takeover(
 /// Refuse a takeover on the newcomer's INVITE transaction and drop the call
 /// that INVITE opened: `(code, reason, why)` is the status, its phrase and the
 /// log line's explanation.
-fn refuse_takeover(
+pub(super) fn refuse_takeover(
     inbound: &InboundMessage,
     invite: &SipMessage,
     new_call_id: &str,
@@ -876,22 +861,6 @@ pub fn take_over_is_anchored_on(
             .is_some_and(|matched| anchored(&matched.call_id))
 }
 
-/// rtpengine `delete` for the OLD anchor of a siphon-terminated transfer: tears
-/// down the survivor↔referrer media once the survivor has been re-anchored to
-/// the target. A `call-not-found` is benign (the call may already be gone).
-pub fn b2bua_transfer_rtpengine_delete(state: &DispatcherState, cid_old: &str, from_tag: &str) {
-    let Some(backend) = state.rtpengine_set.as_ref() else {
-        return;
-    };
-    match crate::script::blocking::block_on_released(backend.delete(cid_old, from_tag)) {
-        Ok(()) => {}
-        Err(error) if error.is_call_not_found() => {}
-        Err(error) => {
-            warn!(rtpengine_call_id = %cid_old, "REFER terminate: rtpengine delete of old anchor failed: {error}");
-        }
-    }
-}
-
 /// Carry out an accepted REFER in `mode`.
 ///
 /// Transparent: the REFER is re-emitted on the far leg's own dialog and siphon
@@ -965,6 +934,11 @@ pub fn b2bua_refer_accept(
             );
         }
         ReferMode::Terminate => {
+            if super::barred_transfer::refuse_unmovable_refer(
+                &inbound, &message, call_id, from_a_leg, state,
+            ) {
+                return;
+            }
             let attended = replaces.is_some();
             info!(
                 call_id = %call_id,
@@ -1357,7 +1331,13 @@ pub fn b2bua_complete_terminated_transfer(
     //     (post-promotion) A-leg Call-ID, and tear down the old anchor.
     //   Non-anchored: re-INVITE the survivor with the target's raw answer SDP.
     let mut streams_ended: Vec<&'static str> = Vec::new();
-    if !response.body.is_empty() {
+    // A survivor that bars session modification is never re-INVITEd: the
+    // target took the replaced party's place on the call's own engine call
+    // (see `barred_transfer`).
+    let barred = (survivor_on_a_leg, response_source, old_anchor.as_ref());
+    if !super::barred_transfer::completed_in_place(state, call_id, response, barred)
+        && !response.body.is_empty()
+    {
         // Whose policy pins each party of the new pair: the same reading the
         // survivor's offer was sent under when the target was dialled.
         let repaired = match (&old_anchor, &survivor_tag) {
@@ -1461,6 +1441,7 @@ pub fn b2bua_complete_terminated_transfer(
                         // for the same reason.
                         ws_uri: None,
                         ws_tee: None,
+                        ws_tee_streams: Default::default(),
                         ws_bridge_attached: false,
                         ws_split_attached: false,
                         bridge_sides,

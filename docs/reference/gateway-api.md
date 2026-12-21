@@ -220,6 +220,22 @@ for what is refused, what is exempt and what records it.
 With `security.trust_gateways` on, a provisioned carrier is exempt from the
 rate limiter, so this is the only throttle on it.
 
+## Naming the group a leg goes through
+
+A row's `group` is also the name a dial uses to send a leg through it. A
+controller `dial` target, `originate`, `accept_refer` or `replace_peer`, and a
+script's `call.dial()`, `b2bua.originate()`, `call.accept_refer()` or
+`b2bua.replace_peer()`, can name a `gateway_group` instead of a `next_hop`.
+siphon picks a healthy member of the group (lowest `priority` tier first, as an
+LCR route does) and sends the INVITE there, while the dialled URI stays the
+Request-URI. The leg answers a 401/407 with that group's credentials alone.
+
+That is what keeps two groups apart when their rows point at one carrier host
+with different accounts: the leg says which trunk it is for. A group that is not
+loaded is refused `not_found`, one whose members are all down `unavailable`;
+the leg never falls back to the URI's host. See the
+[control plane `dial`](control-plane.md#dial--ring-while-the-caller-waits).
+
 ## Exempting provisioned carriers from abuse controls
 
 A provisioned carrier is admitted by `from_gateway()` and the kernel allow set,

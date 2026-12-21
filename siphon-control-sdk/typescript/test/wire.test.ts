@@ -5,11 +5,14 @@
  * `module` omission for substrate verbs, same `null` target/args.
  */
 
+import { inspect } from "node:util";
+
 import { describe, it, expect } from "vitest";
 
 import { AsyncQueue } from "../src/internal";
 import {
   Call,
+  Credentials,
   encodeCommand,
   isBridgeFinal,
   isDialFinal,
@@ -24,6 +27,7 @@ import {
   dialArgs,
   recordStartArgs,
   recordStopArgs,
+  recordAddSourceArgs,
 } from "../src/index";
 import type {
   BridgeFailedPayload,
@@ -92,6 +96,8 @@ describe("SipVerb wire tokens + event names", () => {
     expect(SipVerb.Dial).toBe("dial");
     expect(SipVerb.RecordStart).toBe("record_start");
     expect(SipVerb.RecordStop).toBe("record_stop");
+    expect(SipVerb.RecordAddSource).toBe("record_add_source");
+    expect(SipVerb.RecordRemoveSource).toBe("record_remove_source");
     expect(SipVerb.Reject).toBe("reject");
     expect(SipVerb.Drop).toBe("drop");
     expect(SipVerb.CancelDial).toBe("cancel_dial");
@@ -742,6 +748,32 @@ describe("Call verbs map to the in-process-mirrored wire verbs", () => {
     ]);
   });
 
+  it("a transfer names the Contact host and user its new leg presents", async () => {
+    const transport = new RecordingTransport();
+    const call = makeCall(transport);
+    await call.acceptRefer({
+      mode: "terminate",
+      target: { aor: "sip:204@example.com" },
+      contactHost: "tenant-a.example.com",
+    });
+    await call.replacePeer("sip:204@198.51.100.7", {
+      contactHost: "tenant-a.example.com",
+      contactUser: "trunk-7",
+    });
+    expect(transport.calls.map((recorded) => recorded.args)).toEqual([
+      {
+        mode: "terminate",
+        target: { aor: "sip:204@example.com" },
+        contact_host: "tenant-a.example.com",
+      },
+      {
+        target: "sip:204@198.51.100.7",
+        contact_host: "tenant-a.example.com",
+        contact_user: "trunk-7",
+      },
+    ]);
+  });
+
   it("a transfer's URI target carries its route set, as a dial target does", async () => {
     const transport = new RecordingTransport();
     const call = makeCall(transport);
@@ -887,6 +919,39 @@ describe("Call verbs map to the in-process-mirrored wire verbs", () => {
     ]);
   });
 
+  it("stream: a bridge carries its metadata object as is, and a bad one never leaves", async () => {
+    const transport = new RecordingTransport();
+    const call = makeCall(transport);
+    await call.streamStart("wss://ai.example/agent", {
+      mode: "bridge",
+      metadata: { reason: "breakout", queue: "q1" },
+    });
+    await expect(
+      call.streamStart("wss://ai.example/agent", {
+        mode: "bridge",
+        metadata: ["breakout"] as unknown as Record<string, unknown>,
+      }),
+    ).rejects.toThrow(TypeError);
+    const oversized = call.streamStart("wss://ai.example/agent", {
+      mode: "bridge",
+      metadata: { note: "x".repeat(5000) },
+    });
+    await expect(oversized).rejects.toThrow(RangeError);
+    await expect(oversized).rejects.not.toThrow("xxxxxxxxxx");
+    expect(transport.calls).toEqual([
+      {
+        module: MODULE_SIP,
+        verb: "stream_start",
+        target: { channel: "ch1" },
+        args: {
+          ws_uri: "wss://ai.example/agent",
+          mode: "bridge",
+          metadata: { reason: "breakout", queue: "q1" },
+        },
+      },
+    ]);
+  });
+
   it("stream — the mode always rides the frame, a tee carries its sample rate", async () => {
     const transport = new RecordingTransport();
     const call = makeCall(transport);
@@ -920,6 +985,31 @@ describe("Call verbs map to the in-process-mirrored wire verbs", () => {
       },
       { module: MODULE_SIP, verb: "stream_stop", target: { channel: "ch1" }, args: { mode: "tee" } },
       { module: MODULE_SIP, verb: "stream_stop", target: { channel: "ch1" }, args: { mode: "bridge" } },
+    ]);
+  });
+
+  it("stream: a named tee carries its stream_id on start and stop, the default tee none", async () => {
+    const transport = new RecordingTransport();
+    const call = makeCall(transport);
+    await call.streamStart("wss://asr.example/t", { streamId: "transcript" });
+    await call.streamStart("wss://assist.example/a", { direction: "caller", streamId: "agent-assist" });
+    await call.streamStop({ streamId: "transcript" });
+    await call.streamStop();
+    expect(transport.calls).toEqual([
+      {
+        module: MODULE_SIP,
+        verb: "stream_start",
+        target: { channel: "ch1" },
+        args: { ws_uri: "wss://asr.example/t", mode: "tee", stream_id: "transcript" },
+      },
+      {
+        module: MODULE_SIP,
+        verb: "stream_start",
+        target: { channel: "ch1" },
+        args: { ws_uri: "wss://assist.example/a", mode: "tee", direction: "caller", stream_id: "agent-assist" },
+      },
+      { module: MODULE_SIP, verb: "stream_stop", target: { channel: "ch1" }, args: { mode: "tee", stream_id: "transcript" } },
+      { module: MODULE_SIP, verb: "stream_stop", target: { channel: "ch1" }, args: { mode: "tee" } },
     ]);
   });
 
@@ -990,6 +1080,37 @@ describe("Call verbs map to the in-process-mirrored wire verbs", () => {
         verb: "record_stop",
         target: { channel: "ch1" },
         args: { recording_id: "rec-1" },
+      },
+    ]);
+  });
+
+  it("recordAddSource / recordRemoveSource address the recorded channel", async () => {
+    const transport = new RecordingTransport({ channel: "ch1", state: "added" });
+    const call = makeCall(transport);
+    await call.recordAddSource("rec-1", "consult", {
+      ingress: "right",
+      egress: "left",
+      muteOwnerEgress: true,
+    });
+    await call.recordRemoveSource("rec-1", "consult");
+    expect(transport.calls).toEqual([
+      {
+        module: MODULE_SIP,
+        verb: "record_add_source",
+        target: { channel: "ch1" },
+        args: {
+          recording_id: "rec-1",
+          source_channel: "consult",
+          ingress: "right",
+          egress: "left",
+          owner_egress: "mute",
+        },
+      },
+      {
+        module: MODULE_SIP,
+        verb: "record_remove_source",
+        target: { channel: "ch1" },
+        args: { recording_id: "rec-1", source_channel: "consult" },
       },
     ]);
   });
@@ -1203,6 +1324,17 @@ describe("originate args map to the names the server parses", () => {
         { sessionTimer: { expires: 1800, minSe: 120, refresher: "b2bua" } },
       ).session_timer,
     ).toEqual({ expires: 1800, min_se: 120, refresher: "b2bua" });
+  });
+
+  it("sends a session timer turned off and a barred callee as the server reads them", () => {
+    const args = originateArgs(
+      "out-1",
+      "sip:1001@pbx.example",
+      { anchor: true },
+      { sessionTimer: "off", sessionModification: "barred" },
+    );
+    expect(args.session_timer).toEqual("off");
+    expect(args.session_modification).toEqual("barred");
   });
 
   it("omits untouched options rather than sending undefined", () => {
@@ -1650,6 +1782,14 @@ describe("recording args map to the names the server parses", () => {
     expect(recordStartArgs()).toEqual({});
   });
 
+  it("adds a source with only the directions asked for", () => {
+    expect(recordAddSourceArgs("rec-1", "consult", { ingress: "left", egress: "none" })).toEqual({
+      recording_id: "rec-1",
+      source_channel: "consult",
+      ingress: "left",
+    });
+  });
+
   it("stops one recording by id, or every recording when none is named", () => {
     expect(recordStopArgs("rec-1")).toEqual({ recording_id: "rec-1" });
     // Absent, not null — which is what makes the server stop every recording on
@@ -1804,6 +1944,185 @@ describe("contactUser rides beside contactHost everywhere it does", () => {
       targets: ["sip:+15550100@carrier.example"],
       strategy: "sequential",
       caller_contact_user: "trunk-7",
+    });
+  });
+});
+
+describe("gatewayGroup names the configured group a leg goes through", () => {
+  it("a dial target sends gateway_group, and refuses it on an aor or beside nextHop", () => {
+    expect(
+      dialArgs([
+        { uri: "sip:+15550199@trunk.example", gatewayGroup: "trunk-b" },
+        { uri: "sip:1001@pbx.example" },
+      ]),
+    ).toEqual({
+      targets: [{ uri: "sip:+15550199@trunk.example", gateway_group: "trunk-b" }, "sip:1001@pbx.example"],
+    });
+    expect(() => dialArgs([{ aor: "sip:204@pbx.example", gatewayGroup: "trunk-b" } as never])).toThrow(
+      /gatewayGroup/,
+    );
+    expect(() =>
+      dialArgs([{ uri: "sip:1001@pbx.example", gatewayGroup: "trunk-b", nextHop: "sip:sbc" }]),
+    ).toThrow(/gatewayGroup/);
+    expect(() => dialArgs([{ uri: "sip:1001@pbx.example", gatewayGroup: "" }])).toThrow(/gatewayGroup/);
+  });
+
+  it("dial sends a dial-level default beside each target's own", () => {
+    expect(
+      dialArgs([{ uri: "sip:+15550199@trunk.example", gatewayGroup: "trunk-b" }, { uri: "sip:+15550100@trunk.example" }], {
+        gatewayGroup: "trunk-a",
+      }),
+    ).toEqual({
+      targets: [{ uri: "sip:+15550199@trunk.example", gateway_group: "trunk-b" }, "sip:+15550100@trunk.example"],
+      gateway_group: "trunk-a",
+    });
+  });
+
+  it("originate sends gateway_group", () => {
+    expect(
+      originateArgs("out-1", "sip:+15550100@trunk.example", { sdp: "v=0\r\n" }, { gatewayGroup: "trunk-b" }),
+    ).toEqual({
+      channel: "out-1",
+      to: "sip:+15550100@trunk.example",
+      sdp: "v=0\r\n",
+      gateway_group: "trunk-b",
+    });
+  });
+
+  it("acceptRefer and replacePeer send gateway_group", async () => {
+    const transport = new RecordingTransport();
+    const call = makeCall(transport);
+    await call.acceptRefer({ mode: "terminate", target: "sip:+15550100@trunk.example", gatewayGroup: "trunk-b" });
+    await call.replacePeer("sip:+15550100@trunk.example", { gatewayGroup: "trunk-b" });
+    expect(transport.calls.map((recorded) => recorded.args)).toEqual([
+      { mode: "terminate", target: "sip:+15550100@trunk.example", gateway_group: "trunk-b" },
+      { target: "sip:+15550100@trunk.example", gateway_group: "trunk-b" },
+    ]);
+  });
+});
+
+describe("credentials answer one leg's challenges and never show their password", () => {
+  const PASSWORD = "leg-password-77";
+  const wire = { username: "+15550100", password: PASSWORD, realm: "carrier.example" };
+
+  it("a dial target and the dial default send them, and an aor target refuses them", () => {
+    const own = new Credentials("+15550100", PASSWORD, "carrier.example");
+    expect(dialArgs([{ uri: "sip:+15550199@carrier.example", credentials: own }])).toEqual({
+      targets: [{ uri: "sip:+15550199@carrier.example", credentials: wire }],
+    });
+    expect(
+      dialArgs([{ uri: "sip:+15550199@carrier.example" }], {
+        credentials: new Credentials("+15550101", PASSWORD),
+      }),
+    ).toEqual({
+      targets: ["sip:+15550199@carrier.example"],
+      credentials: { username: "+15550101", password: PASSWORD },
+    });
+    expect(() => dialArgs([{ aor: "sip:204@pbx.example", credentials: own } as never])).toThrow(
+      /credentials/,
+    );
+  });
+
+  it("a plain object is refused and the refusal never quotes the password", () => {
+    let message = "";
+    try {
+      dialArgs([{ uri: "sip:+15550199@carrier.example", credentials: wire as never }]);
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toMatch(/credentials/);
+    expect(message).not.toContain(PASSWORD);
+    expect(() => new Credentials("+15550100", "")).toThrow(/password/);
+  });
+
+  it("originate sends them, and an originate to an aor refuses them", () => {
+    const own = new Credentials("+15550100", PASSWORD, "carrier.example");
+    expect(
+      originateArgs("out-1", "sip:+15550199@carrier.example", { sdp: "v=0\r\n" }, { credentials: own }),
+    ).toMatchObject({ channel: "out-1", to: "sip:+15550199@carrier.example", credentials: wire });
+    expect(() =>
+      originateAorArgs("out-2", "sip:204@pbx.example", { sdp: "v=0\r\n" }, { credentials: own }),
+    ).toThrow(/credentials/);
+  });
+
+  it("acceptRefer and replacePeer send them for the new leg", async () => {
+    const transport = new RecordingTransport();
+    const call = makeCall(transport);
+    const own = new Credentials("+15550100", PASSWORD, "carrier.example");
+    await call.acceptRefer({ mode: "terminate", target: "sip:+15550199@carrier.example", credentials: own });
+    await call.replacePeer("sip:+15550199@carrier.example", { credentials: own });
+    expect(transport.calls.map((recorded) => recorded.args)).toEqual([
+      { mode: "terminate", target: "sip:+15550199@carrier.example", credentials: wire },
+      { target: "sip:+15550199@carrier.example", credentials: wire },
+    ]);
+  });
+
+  it("inspect, String and JSON.stringify show no password", () => {
+    const own = new Credentials("+15550100", PASSWORD, "carrier.example");
+    for (const shown of [inspect(own), String(own), `${own}`, JSON.stringify(own), JSON.stringify({ own })]) {
+      expect(shown).not.toContain(PASSWORD);
+      expect(shown).toContain("+15550100");
+    }
+    expect(Object.keys(own)).not.toContain("password");
+  });
+});
+
+describe("an anchored originate can offer early", () => {
+  it("sends offer: early beside media: true, and nothing for a plain anchor", async () => {
+    const recorded: Array<{ args: unknown }> = [];
+    const reply = { channel: "early-1", call_id: "c-1", sip_call_id: "s-1", state: "calling" };
+    const fakeControl = {
+      commander: () => ({}),
+      onEvent: () => undefined,
+      command: (_module: string | null, _verb: string, _target: unknown, args: unknown) => {
+        recorded.push({ args });
+        return Promise.resolve(reply);
+      },
+    };
+    const client = SipClient.wrap(fakeControl as never);
+    await client.originate("early-1", "sip:1001@pbx.example", { anchor: true, offer: "early" });
+    await client.originate("plain-1", "sip:1001@pbx.example", { anchor: true });
+    expect(recorded[0]?.args).toEqual({
+      channel: "early-1",
+      to: "sip:1001@pbx.example",
+      media: true,
+      offer: "early",
+    });
+    expect(recorded[1]?.args).toEqual({
+      channel: "plain-1",
+      to: "sip:1001@pbx.example",
+      media: true,
+    });
+  });
+});
+
+describe("sessionModification bars re-INVITE and UPDATE toward a leg", () => {
+  it("a dial target sends session_modification on either form, and refuses another word", () => {
+    expect(
+      dialArgs([
+        { uri: "sip:+15550199@trunk.example", sessionModification: "barred" },
+        { aor: "sip:204@pbx.example", sessionModification: "allowed" },
+        { uri: "sip:1001@pbx.example" },
+      ]),
+    ).toEqual({
+      targets: [
+        { uri: "sip:+15550199@trunk.example", session_modification: "barred" },
+        { aor: "sip:204@pbx.example", session_modification: "allowed" },
+        "sip:1001@pbx.example",
+      ],
+    });
+    expect(() =>
+      dialArgs([{ uri: "sip:1001@pbx.example", sessionModification: "never" } as never]),
+    ).toThrow(/sessionModification/);
+  });
+
+  it("a route target sends session_modification", async () => {
+    const transport = new RecordingTransport({ channel: "ch1", state: "routing", targets: 1 });
+    const call = makeCall(transport);
+    await call.route([{ uri: "sip:+15550100@carrier.example", sessionModification: "barred" }]);
+    expect(transport.calls[0]?.args).toEqual({
+      targets: [{ uri: "sip:+15550100@carrier.example", session_modification: "barred" }],
+      strategy: "sequential",
     });
   });
 });

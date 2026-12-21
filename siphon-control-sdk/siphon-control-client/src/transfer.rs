@@ -123,6 +123,36 @@ pub struct TransferDial {
     pub format: Option<String>,
     /// Headers for the new leg's INVITE, injected after the header policy.
     pub headers: Vec<(String, String)>,
+    /// The host the server presents in its own Contact on the new leg, in
+    /// place of the address it advertises, for a peer that assigns the call to
+    /// a tenant or account by that host, as
+    /// [`DialTarget::contact_host`](crate::sip::DialTarget::contact_host) does
+    /// on a dial. Kept for the leg's dialog. A hostname or IP address and
+    /// nothing more; anything else is `bad_request`. Every contact a
+    /// [`TransferTarget::Aor`] rings presents it. Not for `accept_refer` with
+    /// `mode` `"transparent"`, which dials no leg.
+    pub contact_host: Option<String>,
+    /// The user part of that Contact, which is otherwise userless, for a peer
+    /// that keys the account on it. An RFC 3261 `user`; anything else is
+    /// `bad_request`.
+    pub contact_user: Option<String>,
+    /// Whether siphon may send the new party a re-INVITE or UPDATE, as
+    /// [`DialTarget::session_modification`](crate::sip::DialTarget::session_modification)
+    /// on a dial; `None` leaves it to the gateway group the leg routes to.
+    pub session_modification: Option<crate::SessionModification>,
+    /// The gateway group the new leg is sent through, as
+    /// [`DialTarget::uri_through`](crate::sip::DialTarget::uri_through) on a
+    /// dial: a member of it is the next hop and the leg answers its challenges
+    /// as that group's account. Not beside [`next_hop`](Self::next_hop), nor
+    /// for a [`TransferTarget::Aor`]: the server refuses either with
+    /// `bad_request`. A group it does not know is `not_found`, one with every
+    /// member down `unavailable`, and the REFER stays pending.
+    pub gateway_group: Option<String>,
+    /// Digest credentials the new leg answers its challenges with, as
+    /// [`DialTarget::credentials`](crate::sip::DialTarget::credentials) on a
+    /// dial. Not for a [`TransferTarget::Aor`]: the server refuses it with
+    /// `bad_request`.
+    pub credentials: Option<crate::Credentials>,
 }
 
 impl TransferDial {
@@ -134,13 +164,22 @@ impl TransferDial {
             ("p_asserted_identity", &self.p_asserted_identity),
             ("number_policy", &self.number_policy),
             ("format", &self.format),
+            ("contact_host", &self.contact_host),
+            ("contact_user", &self.contact_user),
+            ("gateway_group", &self.gateway_group),
         ] {
             if let Some(value) = value {
                 args.insert(name.to_string(), json!(value));
             }
         }
+        if let Some(credentials) = &self.credentials {
+            args.insert("credentials".to_string(), credentials.to_json());
+        }
         if let Some(privacy) = self.privacy {
             args.insert("privacy".to_string(), json!(privacy.as_str()));
+        }
+        if let Some(setting) = self.session_modification {
+            args.insert("session_modification".to_string(), json!(setting.as_str()));
         }
         if !self.headers.is_empty() {
             let headers: serde_json::Map<String, serde_json::Value> = self
@@ -460,11 +499,17 @@ mod tests {
             number_policy: None,
             format: None,
             headers: vec![("X-Account".to_string(), "main".to_string())],
+            contact_host: None,
+            contact_user: None,
+            session_modification: Some(crate::SessionModification::Barred),
+            gateway_group: None,
+            credentials: None,
         };
         assert_eq!(
             args_of(&dial),
             json!({
                 "next_hop": "sip:edge.example.com",
+                "session_modification": "barred",
                 "from": "sip:+15550100000@trunk.example.com",
                 "from_display": "",
                 "p_asserted_identity": "sip:+15550100000@trunk.example.com",
@@ -488,5 +533,49 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(args_of(&inline), json!({ "format": "national" }));
+    }
+
+    /// The new leg's credentials go out as the object the server reads, at the
+    /// top level of the verb's arguments, and `Debug` never prints the
+    /// password.
+    #[test]
+    fn a_transfer_carries_the_new_legs_credentials() {
+        let dial = TransferDial {
+            credentials: Some(
+                crate::Credentials::new("org-7", "leg-secret").realm("carrier.example"),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(
+            args_of(&dial),
+            json!({ "credentials": {"username": "org-7", "password": "leg-secret", "realm": "carrier.example"} })
+        );
+        assert!(!format!("{dial:?}").contains("leg-secret"));
+    }
+
+    /// The gateway group the new leg goes through goes out under the name the
+    /// server reads, at the top level of the verb's arguments.
+    #[test]
+    fn a_transfer_names_the_gateway_group_its_new_leg_goes_through() {
+        let through = TransferDial {
+            gateway_group: Some("trunk-b".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(args_of(&through), json!({ "gateway_group": "trunk-b" }));
+    }
+
+    /// The Contact host and user of the new leg go out under the names the
+    /// server reads, at the top level of the verb's arguments.
+    #[test]
+    fn a_transfer_names_the_contact_host_and_user_of_its_new_leg() {
+        let presenting = TransferDial {
+            contact_host: Some("tenant-a.example.com".to_string()),
+            contact_user: Some("trunk-7".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            args_of(&presenting),
+            json!({ "contact_host": "tenant-a.example.com", "contact_user": "trunk-7" })
+        );
     }
 }

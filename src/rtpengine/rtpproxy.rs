@@ -407,35 +407,34 @@ impl RtpProxyClientSet {
 
     /// Select a client by call-id affinity or weighted round-robin.
     fn select(&self, call_id: &str) -> &Arc<RtpProxyClient> {
+        &self.clients[self.pick(call_id)]
+    }
+
+    /// The index [`Self::select`] chooses for `call_id`. A command that binds
+    /// affinity sends to this index and then binds this index, never one
+    /// recomputed after its await (another call may have picked in between).
+    fn pick(&self, call_id: &str) -> usize {
         if self.clients.len() == 1 {
-            return &self.clients[0];
+            return 0;
         }
         if let Some(index) = self.affinity.get(call_id) {
-            return &self.clients[*index];
+            return *index;
         }
         let tick = self.counter.fetch_add(1, Ordering::Relaxed);
         let position = (tick % self.total_weight as u64) as u32;
-        let index = self
-            .cumulative_weights
+        self.cumulative_weights
             .iter()
             .position(|&cumulative| position < cumulative)
-            .unwrap_or(0);
-        &self.clients[index]
+            .unwrap_or(0)
     }
 
-    /// Record call-id affinity after the first command (multi-instance only).
-    fn bind_affinity(&self, call_id: &str) {
+    /// Bind call-id affinity to `index`, the instance that took the call's
+    /// first command (multi-instance only). A binding already there wins.
+    fn bind_affinity(&self, call_id: &str, index: usize) {
         if self.clients.len() <= 1 || self.affinity.contains_key(call_id) {
             return;
         }
-        let tick = self.counter.load(Ordering::Relaxed).wrapping_sub(1);
-        let position = (tick % self.total_weight as u64) as u32;
-        let index = self
-            .cumulative_weights
-            .iter()
-            .position(|&cumulative| position < cumulative)
-            .unwrap_or(0);
-        self.affinity.insert(call_id.to_string(), index);
+        self.affinity.entry(call_id.to_string()).or_insert(index);
     }
 
     /// Send an `offer`, binding call-id affinity to the selected instance.
@@ -446,11 +445,11 @@ impl RtpProxyClientSet {
         sdp: &[u8],
         flags: &NgFlags,
     ) -> Result<Vec<u8>, RtpEngineError> {
-        let result = self
-            .select(call_id)
+        let index = self.pick(call_id);
+        let result = self.clients[index]
             .offer(call_id, from_tag, sdp, flags)
             .await?;
-        self.bind_affinity(call_id);
+        self.bind_affinity(call_id, index);
         Ok(result)
     }
 
@@ -1602,6 +1601,97 @@ mod tests {
         assert_eq!(set.active_sessions(), 1);
         set.delete("call-affinity", "ft").await.unwrap();
         assert_eq!(set.active_sessions(), 0);
+    }
+
+    /// A mock rtpproxy that logs `(command letter, call-id)` for every command
+    /// it is sent and holds its replies while `open` is false.
+    async fn spawn_gated_rtpproxy(
+        open: tokio::sync::watch::Receiver<bool>,
+    ) -> (SocketAddr, Arc<std::sync::Mutex<Vec<(char, String)>>>) {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let address = socket.local_addr().unwrap();
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&log);
+        tokio::spawn(async move {
+            let mut open = open;
+            let mut buffer = BytesMut::zeroed(4096);
+            while let Ok((size, source)) = socket.recv_from(&mut buffer).await {
+                let data = &buffer[..size];
+                let space = data.iter().position(|&b| b == b' ').unwrap();
+                let cookie = std::str::from_utf8(&data[..space]).unwrap().to_string();
+                let command = std::str::from_utf8(&data[space + 1..]).unwrap().to_string();
+                let letter = command.chars().next().unwrap_or(' ');
+                let call_id = command.split_whitespace().nth(1).unwrap_or("").to_string();
+                seen.lock().unwrap().push((letter, call_id));
+                let _ = open.wait_for(|open| *open).await;
+                let result = match letter {
+                    'V' => "20040107".to_string(),
+                    'U' | 'L' => "30000 203.0.113.1".to_string(),
+                    _ => "0".to_string(),
+                };
+                let reply = format!("{cookie} {result}");
+                let _ = socket.send_to(reply.as_bytes(), source).await;
+            }
+        });
+        (address, log)
+    }
+
+    fn proxy_logged(
+        log: &std::sync::Mutex<Vec<(char, String)>>,
+        letter: char,
+        call_id: &str,
+    ) -> bool {
+        log.lock()
+            .unwrap()
+            .iter()
+            .any(|(logged_letter, logged_call)| *logged_letter == letter && logged_call == call_id)
+    }
+
+    #[tokio::test]
+    async fn set_offer_awaited_while_another_call_is_offered_keeps_its_instance() {
+        let (first_open, first_gate) = tokio::sync::watch::channel(false);
+        let (_second_open, second_gate) = tokio::sync::watch::channel(true);
+        let (first, first_log) = spawn_gated_rtpproxy(first_gate).await;
+        let (second, second_log) = spawn_gated_rtpproxy(second_gate).await;
+        let set = RtpProxyClientSet::new(vec![(first, 2000, 1), (second, 2000, 1)], 1)
+            .await
+            .unwrap();
+        let flags = NgFlags::default();
+
+        // The first call's offer goes to the first instance and waits there.
+        let held = {
+            let set = Arc::clone(&set);
+            let flags = flags.clone();
+            tokio::spawn(async move {
+                set.offer("held-call", "caller", sample_offer_sdp(), &flags)
+                    .await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !proxy_logged(&first_log, 'U', "held-call") {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // Meanwhile another call's offer goes to the second instance.
+        set.offer("quick-call", "caller", sample_offer_sdp(), &flags)
+            .await
+            .unwrap();
+        assert!(proxy_logged(&second_log, 'U', "quick-call"));
+
+        first_open.send_replace(true);
+        held.await.unwrap().unwrap();
+
+        set.answer("held-call", "caller", "callee", sample_offer_sdp(), &flags)
+            .await
+            .unwrap();
+        assert!(
+            proxy_logged(&first_log, 'L', "held-call"),
+            "the held call's answer went to the instance that took its offer"
+        );
+        assert!(!proxy_logged(&second_log, 'L', "held-call"));
     }
 
     #[tokio::test]

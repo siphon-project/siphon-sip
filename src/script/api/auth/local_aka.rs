@@ -178,7 +178,7 @@ impl PyAuth {
             (Some(vector), Some(fields)) => {
                 let ha1 = md5_ha1_aka(&fields.username, realm, &vector.expected_response);
                 if fields.verify(&ha1, &method) {
-                    request.set_auth_user(fields.username);
+                    request.set_authenticated(fields.username, Some(realm.to_string()));
                     return Ok(true);
                 }
                 debug!(username = %fields.username, "AKA auth: digest response did not verify");

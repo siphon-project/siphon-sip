@@ -221,6 +221,8 @@ class _B2buaNamespace:
         content_type=None,
         session_timer=None,
         route=None,
+        session_modification=None,
+        gateway_group=None,
     ):
         """Place an outbound call siphon owns, with no inbound INVITE behind it.
 
@@ -282,12 +284,20 @@ class _B2buaNamespace:
                 ``"multipart/mixed;boundary=…"``). Defaults to
                 ``"application/sdp"``, which makes ``body`` identical to ``sdp``.
             session_timer: the RFC 4028 session timer to run on the call, a dict
-                with ``expires``, ``min_se`` and ``refresher``; ``None`` runs the
-                configured one, if any.
+                with ``expires``, ``min_se`` and ``refresher``, or ``"off"`` for
+                none on either leg; ``None`` runs the configured one, if any.
             route: a pre-loaded route set (RFC 3261 §8.1.2), e.g.
                 ``["<sip:orig@scscf.example.com;lr>"]``: the INVITE's Route
                 headers, also on its CANCEL and the ACK of a failure. With no
                 ``next_hop`` the INVITE goes to the topmost entry.
+            session_modification: ``"barred"`` for a callee that fails the call
+                on any re-INVITE or UPDATE: siphon sends it none and runs no
+                session timer toward it. ``"allowed"`` permits them; ``None``
+                lets the gateway group the leg faces decide.
+            gateway_group: send the call through this configured gateway
+                group: a member of it is the next hop while ``to`` stays the
+                Request-URI, and a 401/407 is answered with that group's
+                credentials alone. Not with ``next_hop``.
 
         Returns:
             str: the new leg's SIP Call-ID.
@@ -295,7 +305,8 @@ class _B2buaNamespace:
         Raises:
             ValueError: the URIs do not parse, no route exists, the media plan
                 is not one the configured backend can serve, the body carries no
-                offer, or the B2BUA is not running. Never a silent None for a
+                offer, ``gateway_group`` names no configured group or one with
+                every member down, or the B2BUA is not running. Never a silent None for a
                 call that was never placed.
 
         Usage:
@@ -329,6 +340,8 @@ class _B2buaNamespace:
             content_type=content_type,
             session_timer=session_timer,
             route=route if route is not None else [],
+            session_modification=session_modification,
+            gateway_group=gateway_group,
         )
 
     def bridge(self, call_id, with_call_id, on_peer_hangup="hangup"):
@@ -682,6 +695,7 @@ class _B2buaNamespace:
         replace_a_leg=False,
         profile=None,
         timeout=30,
+        gateway_group=None,
     ):
         """Replace one leg of an answered call with a freshly dialed target.
 
@@ -712,6 +726,10 @@ class _B2buaNamespace:
                 one describes the party that is leaving.
             timeout: seconds to wait for the target to answer. 0 means no ring
                 policy, only siphon's guard against a target that never answers.
+            gateway_group: send the new leg through this configured gateway
+                group, as on ``call.dial()``: a member of it is the next hop and
+                the leg answers its challenges as that group's account. Not with
+                ``next_hop``.
 
         Returns:
             bool: True once the INVITE is on the wire. It does not wait for the
@@ -736,7 +754,13 @@ class _B2buaNamespace:
         if control is None:
             raise ValueError("b2bua.replace_peer requires a running siphon B2BUA")
         return control.replace_peer(
-            call_id, target, next_hop, replace_a_leg, profile, timeout
+            call_id,
+            target,
+            next_hop,
+            replace_a_leg,
+            profile,
+            timeout,
+            gateway_group=gateway_group,
         )
 
     @staticmethod

@@ -238,9 +238,19 @@ pub(crate) fn b2bua_media_profile(name: &str) -> Result<crate::rtpengine::NgFlag
 /// rather than holding one, so the tracking the script API does inline needs
 /// this door. Keyed on the SIP Call-ID, which is the store key.
 pub fn b2bua_media_set_ws_tee(sip_call_id: &str, ws_tee: Option<String>) {
+    b2bua_media_set_ws_tee_stream(sip_call_id, None, ws_tee);
+}
+
+/// [`b2bua_media_set_ws_tee`] for the tee named `stream_id` (`None`: the call's
+/// default tee), so a bridge plan finds every tee the channel carries.
+pub(crate) fn b2bua_media_set_ws_tee_stream(
+    sip_call_id: &str,
+    stream_id: Option<&str>,
+    ws_tee: Option<String>,
+) {
     if let Some(control) = B2BUA_CONTROL.get() {
         if let Some(sessions) = control.state.rtpengine_sessions.as_ref() {
-            sessions.set_ws_tee(sip_call_id, ws_tee);
+            sessions.set_ws_tee_stream(sip_call_id, stream_id, ws_tee);
         }
     }
 }
@@ -901,48 +911,6 @@ pub(super) fn dial_headers_with_asserted_identity(
     headers
 }
 
-/// Why a `dial` could not be started.
-#[derive(Debug)]
-pub enum DialError {
-    /// No target survived resolution.
-    NoTargets,
-    /// A strategy siphon does not implement.
-    UnsupportedStrategy(String),
-    /// The call is already answered, so there is no unanswered caller to hold.
-    /// `call_state` is the state the call was found in, which the control
-    /// adapter hands the controller as a typed detail.
-    AlreadyAnswered { call_state: CallState },
-    /// An AoR with no registered contact.
-    NoContacts(String),
-    /// The requested media path cannot be allocated safely.
-    Media(String),
-    /// An identity argument siphon cannot put on the wire.
-    InvalidIdentity(String),
-    /// Media arguments that cannot be honoured together.
-    InvalidMedia(String),
-}
-
-impl std::fmt::Display for DialError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            DialError::NoTargets => write!(formatter, "dial requires at least one target"),
-            DialError::UnsupportedStrategy(strategy) => {
-                write!(formatter, "unsupported dial strategy '{strategy}'")
-            }
-            DialError::AlreadyAnswered { .. } => write!(
-                formatter,
-                "the call is already answered — dial rings a caller that is still waiting"
-            ),
-            DialError::NoContacts(aor) => {
-                write!(formatter, "no registered contact for {aor}")
-            }
-            DialError::Media(reason)
-            | DialError::InvalidIdentity(reason)
-            | DialError::InvalidMedia(reason) => write!(formatter, "{reason}"),
-        }
-    }
-}
-
 /// Ring `targets` as B-legs of a controlled call, keeping the caller unanswered
 /// and the call with its controller.
 ///
@@ -1073,6 +1041,10 @@ pub(crate) fn b2bua_dial_call_with_state(
         refuse_bad_extension(&internal_call_id, &template, unsupported, state);
         return Ok(true);
     }
+
+    // A target's gateway group that could take no leg refuses the dial before
+    // anything is applied, allocated or sent.
+    super::dial_gateway_group::check_target_groups(&targets, state)?;
 
     // The identity this dial presents, applied to the template before anything
     // is allocated or sent, and recorded on the call so the branches a
@@ -1246,10 +1218,15 @@ fn dial_parallel(
             .as_deref()
             .map(calling_number_of)
             .filter(|number| !number.is_empty());
+        let Some((next_hop, leg_auth)) =
+            super::dial_gateway_group::branch_route(call_id, target, state)
+        else {
+            continue;
+        };
         if b2bua_send_b_leg_invite(
             call_id,
             &target.uri,
-            target.next_hop.as_deref(),
+            next_hop.as_deref(),
             target.flow.as_ref(),
             &target.route,
             None,
@@ -1266,8 +1243,10 @@ fn dial_parallel(
             target.contact_host.as_deref(),
             target.contact_user.as_deref(),
             target.verify_server,
+            target.session_modification,
             &headers,
             target.aor.is_some(), // an AoR's route set is its binding's Path
+            &leg_auth,
             state,
         ) {
             sent += 1;
@@ -1313,6 +1292,11 @@ fn sequential_dial_routes(
             crate::lcr::Route {
                 ruri: Some(target.uri),
                 next_hop: target.next_hop,
+                // A member of the target's group is chosen when it is tried,
+                // as for an LCR carrier, and never the URI's host instead.
+                gateway_group_required: target.gateway_group.is_some(),
+                gateway_group: target.gateway_group,
+                credentials: target.credentials,
                 timeout_secs: Some(timeout_secs),
                 headers: merged_headers(
                     extra_headers,
@@ -1348,6 +1332,7 @@ fn sequential_dial_routes(
                 // The media profile its attempt is offered (see `dial_media`).
                 media_profile: target.profile,
                 verify_server: target.verify_server,
+                session_modification: target.session_modification,
                 ..Default::default()
             }
         })
@@ -1513,6 +1498,7 @@ mod tests {
             contact_host: None,
             contact_user: None,
             verify_server: None,
+            session_modification: None,
         }
     }
 

@@ -55,6 +55,7 @@
 mod caller_contact;
 mod cancel_dial;
 mod client;
+mod credentials;
 mod dial;
 mod drop_call;
 mod error;
@@ -63,13 +64,18 @@ mod recording;
 mod route_target;
 mod server;
 mod session;
+mod session_modification;
 pub mod sip;
 mod stream;
+mod stream_metadata;
 mod transfer;
 
 pub use client::{ClientConfig, ClientEvent, ControlClient, EventStream};
+pub use credentials::Credentials;
 pub use error::ControlError;
 pub use server::{ControlServer, ServerConfig};
+pub use session_modification::SessionModification;
+pub use stream_metadata::{StreamMetadata, StreamMetadataError, MAX_STREAM_METADATA_BYTES};
 
 // Ergonomic top-level re-exports of the common SIP facade.
 pub use sip::{

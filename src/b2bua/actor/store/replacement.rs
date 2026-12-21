@@ -1136,6 +1136,34 @@ mod tests {
         assert_eq!(store.b_leg_index(&call_id, "z9hG4bK-desk"), None);
     }
 
+    /// A target re-sent with credentials after a 401 / 407 is the same target
+    /// on a new Via branch: its answer still settles the replacement, and the
+    /// branch the challenge came on is no target any more.
+    #[test]
+    fn a_target_retried_with_credentials_stays_a_target_on_its_new_branch() {
+        let (store, call_id) = ringing(&["desk", "mobile"], None);
+        let mut retry = target_leg("desk");
+        retry.branch = "z9hG4bK-desk-retry".to_string();
+        assert!(store.replace_b_leg_on(&call_id, "z9hG4bK-desk", retry));
+        assert_eq!(
+            store.replacement_branch(&call_id, "z9hG4bK-desk-retry"),
+            ReplacementBranch::Target
+        );
+        assert_eq!(
+            store.replacement_branch(&call_id, "z9hG4bK-desk"),
+            ReplacementBranch::Other
+        );
+        assert!(matches!(
+            store.claim_replacement(&call_id, "z9hG4bK-desk-retry"),
+            ReplacementClaim::Won(_)
+        ));
+        // The other target was untouched by the retry.
+        assert!(matches!(
+            store.claim_replacement(&call_id, "z9hG4bK-mobile"),
+            ReplacementClaim::Lost
+        ));
+    }
+
     /// Nothing a replacement holds per target outlives it: once it has failed
     /// and its legs are off the call, and the subscription is cleared, the
     /// call is back to the two legs and no subscription it started with.

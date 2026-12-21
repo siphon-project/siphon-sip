@@ -89,6 +89,21 @@ def answer_sdp_for(offer: str, port: int) -> str:
     )
 
 
+def local_offer_sdp(port: int) -> str:
+    """The engine's own offer for `offer_local`: G.711 plus DTMF, on its port."""
+    return (
+        "v=0\r\n"
+        f"o=- 1 1 IN IP4 {MOCK_MEDIA_IP}\r\n"
+        "s=-\r\n"
+        f"c=IN IP4 {MOCK_MEDIA_IP}\r\n"
+        "t=0 0\r\n"
+        f"m=audio {port} RTP/AVP 0 101\r\n"
+        "a=rtpmap:0 PCMU/8000\r\n"
+        "a=rtpmap:101 telephone-event/8000\r\n"
+        "a=sendrecv\r\n"
+    )
+
+
 # call-id -> {"port": int, "codec": str}. Guarded by `CALLS_LOCK` because the
 # server is threaded (one thread per control connection).
 CALLS: dict = {}
@@ -131,6 +146,37 @@ def primary_codec(sdp: str) -> str:
     return rtpmap.group(1).upper() if rtpmap else f"PT{payload}"
 
 
+# What the mock says it can do in `node_info`. siphon asks only before a verb
+# that needs a capability an older engine lacks, so listing one here is what
+# lets that verb through; a verb whose feature is missing is refused by siphon
+# before the wire, the way it is against an older engine.
+FEATURES = ["relay", "record_live_sources", "offer_local"]
+
+
+def node_info() -> dict:
+    return {
+        "result": "node_info",
+        "node": {
+            "node_id": "mock-siphon-rtp",
+            "version": "1.4.0",
+            "media_addresses": [MOCK_MEDIA_IP],
+            "codecs": ["PCMU", "PCMA"],
+            "features": FEATURES,
+            "max_sessions": 0,
+            "draining": False,
+        },
+    }
+
+
+def find_recording(recording_id: str):
+    """The call holding `recording_id` and its record. Caller holds CALLS_LOCK."""
+    for owner_call_id, call in CALLS.items():
+        record = (call.get("recordings") or {}).get(recording_id)
+        if record is not None:
+            return owner_call_id, record
+    return None, None
+
+
 # The controller identity the last `authenticate` presented, if any. The real
 # engine keys call ownership on it so a reconnecting controller reaches the
 # calls its previous connection created; the mock only records it, which is
@@ -143,6 +189,8 @@ def handle_command(command: dict, connection) -> dict:
     call_id = command.get("call_id", "")
     if verb == "ping":
         return {"result": "pong"}
+    if verb == "node_info":
+        return node_info()
     if verb == "authenticate":
         # Mirrors the real engine with no secret configured: any token is
         # accepted (there is none to check against), and a controller_id is an
@@ -151,6 +199,29 @@ def handle_command(command: dict, connection) -> dict:
         global CONTROLLER_ID
         CONTROLLER_ID = command.get("controller_id")
         return {"result": "ok"}
+    if verb == "offer_local":
+        # The engine's own offer for an INVITE siphon sends with SDP and no
+        # party to offer from. The call stays pending until `answer` completes
+        # it; anything else on it is refused, as the real engine does.
+        with CALLS_LOCK:
+            port = allocate_port()
+            CALLS[call_id] = {"port": port, "codec": "PCMU", "pending": True}
+        return {"result": "ok", "sdp": local_offer_sdp(port)}
+    with CALLS_LOCK:
+        pending = (CALLS.get(call_id) or {}).get("pending", False)
+    if pending and verb not in ("answer", "delete", "query", "offer_local"):
+        return {
+            "result": "error",
+            "reason": "offer-local-pending: the call waits for the answer to its offer_local",
+        }
+    if verb == "answer" and pending:
+        if not command.get("sdp", "").strip():
+            return {"result": "error", "reason": "answer: answer-sdp-invalid: no SDP"}
+        with CALLS_LOCK:
+            call = CALLS[call_id]
+            call["pending"] = False
+            port = call["port"]
+        return {"result": "ok", "sdp": local_offer_sdp(port)}
     if verb == "offer":
         sdp = command.get("sdp", "")
         with CALLS_LOCK:
@@ -193,6 +264,62 @@ def handle_command(command: dict, connection) -> dict:
     if verb == "delete":
         with CALLS_LOCK:
             CALLS.pop(call_id, None)
+            # A source's call ending takes it off every recording it fed; the
+            # recordings go on. Each says so on its own call's connection.
+            ended = []
+            for owner_call_id, call in CALLS.items():
+                for recording_id, record in (call.get("recordings") or {}).items():
+                    sources = record.setdefault("sources", {})
+                    if call_id in sources:
+                        source = {**sources.pop(call_id), "call_id": call_id}
+                        ended.append((owner_call_id, recording_id, record, source))
+        for owner_call_id, recording_id, record, source in ended:
+            schedule_source_removed(owner_call_id, recording_id, record, source, "source_ended")
+        return {"result": "ok"}
+    if verb == "add_recording_source":
+        # Every refusal the real engine makes that a scenario can reach: an
+        # unknown recording, a source it does not hold, a duplicate, nothing to
+        # record. A mock that accepted these would hide siphon sending them.
+        source = command.get("source") or {}
+        with CALLS_LOCK:
+            owner_call_id, record = find_recording(command.get("recording_id", ""))
+            if record is None or owner_call_id != call_id:
+                return {"result": "error", "reason": "no such running recording on this call"}
+            if source.get("call_id") not in CALLS:
+                return {"result": "error", "reason": f"unknown call-id {source.get('call_id')!r}"}
+            if not command.get("ingress") and not command.get("egress"):
+                return {"result": "error", "reason": "a source must feed ingress or egress"}
+            # As the engine does: muting what the call is sent needs it on a
+            # channel of its own, apart from the party's voice.
+            if command.get("owner_egress") == "mute" and not (
+                record["direction"] == "egress"
+                or (record["direction"] == "both" and record["channels"] == "stereo")
+            ):
+                return {
+                    "result": "error",
+                    "reason": "owner_egress mute: the recording does not carry what its call "
+                    "is sent on a channel of its own",
+                }
+            sources = record.setdefault("sources", {})
+            if source["call_id"] in sources:
+                return {"result": "error", "reason": "that call is already a source of this recording"}
+            sources[source["call_id"]] = {
+                "from_tag": source.get("from_tag", ""),
+                "label": command.get("label"),
+            }
+        return {"result": "ok"}
+    if verb == "remove_recording_source":
+        source = command.get("source") or {}
+        with CALLS_LOCK:
+            owner_call_id, record = find_recording(command.get("recording_id", ""))
+            sources = (record or {}).get("sources") or {}
+            if record is None or source.get("call_id") not in sources:
+                return {"result": "error", "reason": "that call is not a source of this recording"}
+            removed = sources.pop(source["call_id"])
+        schedule_source_removed(
+            owner_call_id, command["recording_id"], record,
+            {**removed, "call_id": source["call_id"]}, "requested",
+        )
         return {"result": "ok"}
     if verb == "play_media":
         # The contract answers play_media accept-on-start with a `play_id` — the
@@ -212,6 +339,9 @@ def handle_command(command: dict, connection) -> dict:
             call.setdefault("recordings", {})[recording_id] = {
                 "from_tag": command.get("from_tag", ""),
                 "path": command.get("path") or f"/var/spool/siphon/{recording_id}.wav",
+                # The layout an added source is checked against.
+                "direction": command.get("direction") or "ingress",
+                "channels": command.get("channels") or "mono",
                 # The connection that asked, so the finished event goes back to
                 # it. Not "the newest connection": the container healthcheck
                 # opens one of its own every few seconds, and an event pushed
@@ -331,6 +461,29 @@ def schedule_recording_finished(call_id: str, recording_id: str, record: dict) -
                 "reason": "stopped",
             },
         )
+
+    threading.Thread(target=emit, daemon=True).start()
+
+
+def schedule_source_removed(
+    call_id: str, recording_id: str, record: dict, source: dict, reason: str
+) -> None:
+    """Emit recording_source_removed after the accept, as the engine does."""
+    source_call_id = source.get("call_id")
+
+    def emit() -> None:
+        time.sleep(0.1)
+        event = {
+            "event": "recording_source_removed",
+            "call_id": call_id,
+            "from_tag": record["from_tag"],
+            "recording_id": recording_id,
+            "source": {"call_id": source_call_id, "from_tag": source.get("from_tag", "")},
+            "reason": reason,
+        }
+        if source.get("label") is not None:
+            event["label"] = source["label"]
+        push_event(record.get("connection"), event)
 
     threading.Thread(target=emit, daemon=True).start()
 

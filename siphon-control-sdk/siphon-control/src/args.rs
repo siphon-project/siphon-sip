@@ -11,8 +11,10 @@ use siphon_control_client::proto::sip::{PeerHangupPolicy, PlayRepeat};
 use siphon_control_client::sip::{
     AorRing, DialOffer, DialOnAnswer, DialStrategy, DialTarget, OriginateMedia, OriginatePrivacy,
     PlaySource, RecordChannels, RecordDirection, RecordFormat, Ringback, RouteTarget,
-    SessionRefresher, SessionTimer, StreamChannels, StreamDirection, StreamMode, TargetIdentity,
+    SessionRefresher, SessionTimer, SourceInput, SourceOptions, StreamChannels, StreamDirection,
+    StreamMode, TargetIdentity, TransferTarget,
 };
+use siphon_control_client::StreamMetadata;
 
 /// Extract one `route` target: a bare URI `str`, or a dict
 /// `{uri, next_hop?, headers?, timeout?, reroute_after_progress?, route?,
@@ -69,7 +71,32 @@ pub(crate) fn extract_route_target(item: &Bound<'_, PyAny>) -> PyResult<RouteTar
         contact_host,
         contact_user,
         verify_server: optional_verify_server(dict)?,
+        session_modification: optional_session_modification(dict)?,
     })
+}
+
+/// A target's `session_modification`: `"allowed"`, `"barred"`, or absent for
+/// the gateway group's default. `ValueError` for anything else, as the server
+/// refuses it.
+pub(crate) fn optional_session_modification(
+    dict: &Bound<'_, pyo3::types::PyDict>,
+) -> PyResult<Option<siphon_control_client::SessionModification>> {
+    session_modification_named(optional_string(dict, "session_modification")?)
+}
+
+/// The `session_modification=` keyword of a verb, read as
+/// [`optional_session_modification`] reads a target's.
+pub(crate) fn session_modification_named(
+    name: Option<String>,
+) -> PyResult<Option<siphon_control_client::SessionModification>> {
+    match name.as_deref() {
+        None => Ok(None),
+        Some("allowed") => Ok(Some(siphon_control_client::SessionModification::Allowed)),
+        Some("barred") => Ok(Some(siphon_control_client::SessionModification::Barred)),
+        Some(other) => Err(PyValueError::new_err(format!(
+            "session_modification must be \"allowed\" or \"barred\", not {other:?}"
+        ))),
+    }
 }
 
 /// Read a target's `route`: the route set its INVITE carries, a list of Route
@@ -116,6 +143,8 @@ pub(crate) fn extract_dial_targets(items: &[Bound<'_, PyAny>]) -> PyResult<Vec<D
 /// `reroute_after_progress` (a `bool`, server default `True`) set `False` ends a
 /// sequential dial on this target once it has rung. `verify_server` (a bool)
 /// verifies the server certificate on the branch's outbound TLS.
+/// `gateway_group` (a `{uri}` target only, never beside `next_hop`) sends the
+/// branch through a member of that configured gateway group, as its account.
 ///
 /// A bare string is refused although the server accepts one as a URI. The two
 /// forms do entirely different things — an AoR forks to every contact over that
@@ -133,6 +162,9 @@ fn extract_dial_target(item: &Bound<'_, PyAny>) -> PyResult<DialTarget> {
     let uri = optional_string(dict, "uri")?;
     let aor = optional_string(dict, "aor")?;
     let next_hop = optional_string(dict, "next_hop")?;
+    let gateway_group = optional_string(dict, "gateway_group")?;
+    let credentials =
+        crate::credentials::extract_credentials(dict.get_item("credentials")?.as_ref())?;
     let to = optional_string(dict, "to")?;
     let contact_host = optional_string(dict, "contact_host")?;
     let contact_user = optional_string(dict, "contact_user")?;
@@ -147,6 +179,7 @@ fn extract_dial_target(item: &Bound<'_, PyAny>) -> PyResult<DialTarget> {
     let profile = optional_string(dict, "profile")?;
     let offer = extract_dial_offer(optional_string(dict, "offer")?)?;
     let verify_server = optional_verify_server(dict)?;
+    let session_modification = optional_session_modification(dict)?;
     let route = extract_route_set(dict)?;
     let headers = match dict.get_item("headers")? {
         Some(value) if !value.is_none() => extract_headers(&value)?,
@@ -165,9 +198,18 @@ fn extract_dial_target(item: &Bound<'_, PyAny>) -> PyResult<DialTarget> {
                 "a dial target requires a string \"uri\" or \"aor\"",
             ))
         }
+        (Some(_), None) if gateway_group.is_some() && next_hop.is_some() => {
+            // Two answers to where the branch goes; the server refuses the pair.
+            return Err(PyValueError::new_err(
+                "a dial target names \"gateway_group\" or \"next_hop\", never both: \
+                 each says where the branch goes",
+            ));
+        }
         (Some(uri), None) => DialTarget::Uri {
             uri,
             next_hop,
+            gateway_group,
+            credentials,
             headers: Vec::new(),
             identity: TargetIdentity::default(),
             to: None,
@@ -178,6 +220,7 @@ fn extract_dial_target(item: &Bound<'_, PyAny>) -> PyResult<DialTarget> {
             profile: None,
             offer: None,
             verify_server: None,
+            session_modification: None,
         },
         (None, Some(aor)) => {
             if next_hop.is_some() {
@@ -187,6 +230,15 @@ fn extract_dial_target(item: &Bound<'_, PyAny>) -> PyResult<DialTarget> {
                 return Err(PyValueError::new_err(
                     "an aor target takes no \"next_hop\": each of its branches routes \
                      over its own contact's captured flow",
+                ));
+            }
+            if gateway_group.is_some() || credentials.is_some() {
+                // A registered phone is reached over the flow it registered on,
+                // never through a trunk's group nor as an account; the server
+                // refuses either.
+                return Err(PyValueError::new_err(
+                    "an aor target takes no \"gateway_group\" or \"credentials\": each of \
+                     its branches routes over its own contact's captured flow",
                 ));
             }
             if !route.is_empty() {
@@ -221,6 +273,9 @@ fn extract_dial_target(item: &Bound<'_, PyAny>) -> PyResult<DialTarget> {
     }
     if let Some(offer) = offer {
         target = target.offer(offer);
+    }
+    if let Some(setting) = session_modification {
+        target = target.session_modification(setting);
     }
     if let Some(verify_server) = verify_server {
         target = target.verify_server(verify_server);
@@ -399,6 +454,37 @@ pub(crate) fn extract_record_format(format: Option<String>) -> PyResult<Option<R
     }
 }
 
+/// Parse `record_add_source(ingress=..., egress=..., owner_egress=...)`.
+pub(crate) fn extract_source_options(
+    ingress: Option<String>,
+    egress: Option<String>,
+    owner_egress: Option<String>,
+) -> PyResult<SourceOptions> {
+    let input = |key: &str, name: Option<String>| -> PyResult<SourceInput> {
+        match name {
+            None => Ok(SourceInput::None),
+            Some(name) => SourceInput::from_name(&name).ok_or_else(|| {
+                PyValueError::new_err(format!(
+                    "record_add_source {key} must be \"left\", \"right\" or \"none\", not {name:?}"
+                ))
+            }),
+        }
+    };
+    let mut options = SourceOptions::default()
+        .ingress(input("ingress", ingress)?)
+        .egress(input("egress", egress)?);
+    match owner_egress.as_deref() {
+        None | Some("record") => {}
+        Some("mute") => options = options.mute_owner_egress(),
+        Some(other) => {
+            return Err(PyValueError::new_err(format!(
+                "record_add_source owner_egress must be \"record\" or \"mute\", not {other:?}"
+            )))
+        }
+    }
+    Ok(options)
+}
+
 /// Parse `stream_start(mode=...)` / `stream_stop(mode=...)`.
 pub(crate) fn extract_stream_mode(mode: &str) -> PyResult<StreamMode> {
     StreamMode::from_name(mode).ok_or_else(|| {
@@ -436,6 +522,26 @@ pub(crate) fn extract_stream_channels(channels: Option<u8>) -> PyResult<Option<S
 
 /// Build a [`PlaySource`] from the mutually-exclusive `file` / `db_id` / `blob`
 /// kwargs (exactly one must be set — mirrors the in-process `play_media`).
+/// A bridge's `metadata`: a `dict`, checked against the same 4096-byte bound
+/// the server and the engine hold it to, so a bad one never leaves the process.
+/// The error names the size, never the content.
+pub(crate) fn extract_stream_metadata(
+    object: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Option<StreamMetadata>> {
+    let Some(object) = object.filter(|object| !object.is_none()) else {
+        return Ok(None);
+    };
+    if !object.is_instance_of::<pyo3::types::PyDict>() {
+        return Err(PyValueError::new_err(
+            "stream_start metadata must be a dict (a JSON object)",
+        ));
+    }
+    let value = crate::py_to_json(object)?;
+    StreamMetadata::try_from(value)
+        .map(Some)
+        .map_err(|error| PyValueError::new_err(format!("stream_start metadata: {error}")))
+}
+
 pub(crate) fn build_play_source(
     file: Option<String>,
     db_id: Option<u64>,
@@ -492,6 +598,13 @@ pub(crate) fn parse_peer_hangup(policy: Option<String>) -> PyResult<Option<PeerH
 /// Extract a `{name: value}` header dict into ordered string pairs.
 pub(crate) fn extract_headers(object: &Bound<'_, PyAny>) -> PyResult<Vec<(String, String)>> {
     extract_string_pairs(object, "headers")
+}
+
+/// A verb's optional `headers=`: none is no headers.
+pub(crate) fn optional_headers(
+    headers: Option<Bound<'_, PyAny>>,
+) -> PyResult<Vec<(String, String)>> {
+    headers.map_or_else(|| Ok(Vec::new()), |headers| extract_headers(&headers))
 }
 
 /// Extract a `{str: str}` dict named `what` into ordered string pairs.
@@ -592,6 +705,7 @@ pub(crate) fn originate_media(
     profile: Option<String>,
     ws_uri: Option<String>,
     media_flags: Option<MediaFlags>,
+    offer: Option<DialOffer>,
     sdp: Option<String>,
     body: Option<String>,
     content_type: Option<String>,
@@ -602,6 +716,7 @@ pub(crate) fn originate_media(
                 profile,
                 ws_uri,
                 media_flags,
+                offer,
             })
         }
         (false, Some(sdp), None) if content_type.is_none() => OriginateMedia::Sdp(sdp),
@@ -620,9 +735,9 @@ pub(crate) fn originate_media(
             ))
         }
     };
-    if profile.is_some() || ws_uri.is_some() || media_flags.is_some() {
+    if profile.is_some() || ws_uri.is_some() || media_flags.is_some() || offer.is_some() {
         return Err(PyValueError::new_err(
-            "originate profile, ws_uri and media_flags go with media=True, where siphon anchors the leg",
+            "originate profile, ws_uri, media_flags and offer go with media=True, where siphon anchors the leg",
         ));
     }
     Ok(plan)
@@ -633,6 +748,14 @@ pub(crate) fn originate_media(
 /// `ValueError` for another key or a refresher that is not `uac`, `uas` or
 /// `b2bua`, `TypeError` for an interval that is not an int.
 pub(crate) fn extract_session_timer(object: &Bound<'_, PyAny>) -> PyResult<SessionTimer> {
+    if let Ok(name) = object.extract::<String>() {
+        if name == "off" {
+            return Ok(SessionTimer::off());
+        }
+        return Err(PyValueError::new_err(format!(
+            "session_timer must be \"off\" or a dict, not {name:?}"
+        )));
+    }
     let dict = object.cast::<pyo3::types::PyDict>().map_err(|_| {
         PyTypeError::new_err(
             "session_timer must be a dict: {\"expires\", \"min_se\", \"refresher\"}",
@@ -661,4 +784,33 @@ pub(crate) fn extract_session_timer(object: &Bound<'_, PyAny>) -> PyResult<Sessi
         }
     }
     Ok(timer)
+}
+
+/// The target of a transfer verb: a URI, or a registered AoR — never both.
+/// `route` is the route set of a URI target's INVITE: an AoR follows its own
+/// binding's Path, and with no target the Refer-To is dialled as the referrer
+/// wrote it, so a route set beside either is refused rather than dropped.
+pub(crate) fn transfer_target(
+    verb: &str,
+    target: Option<String>,
+    aor: Option<String>,
+    route: Option<Vec<String>>,
+) -> PyResult<Option<TransferTarget>> {
+    let route = route.unwrap_or_default();
+    match (target, aor) {
+        (Some(_), Some(_)) => Err(PyValueError::new_err(format!(
+            "{verb} takes a target URI or aor=, not both"
+        ))),
+        (Some(uri), None) if route.is_empty() => Ok(Some(TransferTarget::Uri(uri))),
+        (Some(uri), None) => Ok(Some(TransferTarget::uri_routed(uri, route))),
+        (None, Some(_)) if !route.is_empty() => Err(PyValueError::new_err(format!(
+            "{verb} route= applies to a target URI: an aor= routes each contact over its \
+                 own binding's Path"
+        ))),
+        (None, Some(aor)) => Ok(Some(TransferTarget::Aor(aor))),
+        (None, None) if !route.is_empty() => Err(PyValueError::new_err(format!(
+            "{verb} route= needs the target URI it is the route set of"
+        ))),
+        (None, None) => Ok(None),
+    }
 }

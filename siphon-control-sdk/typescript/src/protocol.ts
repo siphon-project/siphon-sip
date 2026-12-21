@@ -245,6 +245,14 @@ export const SipVerb = {
   /** Stop one recording by id, or every recording on the call. */
   RecordStop: "record_stop",
   /**
+   * Sum another channel of this app into a recording running on this one
+   * (siphon-rtp 1.4.0+). The recording never ends because of the source;
+   * `RecordingSourceRemoved` says when it comes off.
+   */
+  RecordAddSource: "record_add_source",
+  /** Take a source `record_add_source` added off its recording, which goes on. */
+  RecordRemoveSource: "record_remove_source",
+  /**
    * Accept a recording session (a channel whose `StasisStart` has
    * `kind: "siprec"`): siphon answers the recording client 200 and records each
    * stream. {@link SipVerb.Reject} refuses one; neither within the handoff
@@ -275,6 +283,7 @@ export type SipEventKind =
   | "PeerReplaced"
   | "ReplaceFailed"
   | "PlayFinished"
+  | "RecordingSourceRemoved"
   | "WsTeeStarted"
   | "WsTeeEnded"
   | "WsBridgeStarted"
@@ -641,7 +650,8 @@ export interface DialBranchPayload {
 
 /**
  * How a `dial` branch ended without answering: `rejected` (the far end's final
- * non-2xx), `timeout` (`408`, it rang out), `cancelled` (`487`, the server
+ * non-2xx), `unauthorized` (a final `401`/`407` its leg had no credentials
+ * for, or whose credentials were refused), `timeout` (`408`, it rang out), `cancelled` (`487`, the server
  * CANCELled it: another branch answered, a 6xx ended the fork, or the caller
  * hung up; on a bridge dial also a phone released once another was bridged),
  * `unsent` (`503`, the INVITE never reached the transport) or `bridge_failed`
@@ -650,6 +660,7 @@ export interface DialBranchPayload {
  */
 export type DialBranchCause =
   | "rejected"
+  | "unauthorized"
   | "timeout"
   | "cancelled"
   | "unsent"
@@ -694,8 +705,8 @@ export interface DialFailedPayload {
   /** Whether it ended at the ring timeout. */
   timed_out: boolean;
   /**
-   * How a `dial {on_answer: "bridge"}` ended: `rejected`, `ring timeout`,
-   * `unsent`, `bridge_failed`, or `caller_hangup` when the caller went away
+   * How a `dial {on_answer: "bridge"}` ended: `rejected`, `unauthorized`,
+   * `ring timeout`, `unsent`, `bridge_failed`, or `caller_hangup` when the caller went away
    * while the phones rang. Absent on a connecting dial.
    */
   cause?: string;
@@ -779,6 +790,23 @@ export interface PlayFinishedPayload {
 }
 
 /**
+ * The `payload` of a `RecordingSourceRemoved` event: a source came off a
+ * recording that goes on.
+ */
+export interface RecordingSourceRemovedPayload {
+  /** The recording the source was summed into. */
+  recording_id: string;
+  /** The channel `record_add_source` named as the source. */
+  source_channel?: string | null;
+  /**
+   * `requested` (`record_remove_source`), `source_ended` (the source's call
+   * ended), `source_released` (its media moved where the recording cannot
+   * follow: a bridge, a takeover, a conference seat), or `unknown`.
+   */
+  reason: string;
+}
+
+/**
  * The `payload` of a `WsTeeStarted` event — a WebSocket audio **tee** began
  * streaming a copy of the channel's audio. Additive: the call relays on
  * regardless, so a tee never affects the parties.
@@ -789,6 +817,7 @@ export interface PlayFinishedPayload {
  */
 export interface WsTeeStartedPayload {
   from_tag: string;
+  /** The tee's name: the `streamId` it was started with, or `tee-<call_id>` for the default tee. */
   stream_id: string;
   ws_uri: string;
   /** `both`, `caller` or `callee`. */
@@ -809,6 +838,7 @@ export interface WsTeeStartedPayload {
  */
 export interface WsTeeEndedPayload {
   from_tag: string;
+  /** The tee's name, as in its `WsTeeStarted`. */
   stream_id: string;
   /** `detached`, `server_closed`, `server_stopped`, `call_ended` or `transport_error`. */
   reason: string;
@@ -1073,6 +1103,15 @@ export interface RegistrationContact {
   call_id?: string;
   /** The CSeq number of the REGISTER that last wrote the binding. */
   cseq?: number;
+  /** The identity the REGISTER authenticated as, when it authenticated. */
+  auth_user?: string;
+  /**
+   * The digest username the device answered with, verbatim. With several
+   * credentials registering one AoR, this is what tells the devices apart.
+   */
+  auth_username?: string;
+  /** The realm of that digest. */
+  auth_realm?: string;
 }
 
 /**

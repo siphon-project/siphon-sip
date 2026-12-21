@@ -373,11 +373,11 @@ impl SiphonRtpClientSet {
         dtmf: ConferenceDtmf,
     ) -> Result<String, RtpEngineError> {
         let key = room_affinity_key(conference_id);
-        let answer = self
-            .select(&key)
+        let index = self.pick(&key);
+        let answer = self.clients[index]
             .conference_join(conference_id, from_tag, offer_sdp, role, flags, dtmf)
             .await?;
-        self.bind_affinity(&key);
+        self.bind_affinity(&key, index);
         Ok(answer)
     }
 
@@ -533,11 +533,11 @@ impl SiphonRtpClientSet {
         dtmf: ConferenceDtmf,
     ) -> Result<String, RtpEngineError> {
         let key = room_affinity_key(conference_id);
-        let offer = self
-            .select(&key)
+        let index = self.pick(&key);
+        let offer = self.clients[index]
             .conference_offer(conference_id, from_tag, role, flags, dtmf)
             .await?;
-        self.bind_affinity(&key);
+        self.bind_affinity(&key, index);
         Ok(offer)
     }
 

@@ -39,15 +39,16 @@ pub enum RtpEngineError {
 impl RtpEngineError {
     /// The refusal token of an engine refusal that carries one: the
     /// `ws-split-<reason>` an `attach_ws_split` (or an `answer` re-offered over
-    /// a split) is refused with, so a caller can branch on it without parsing
-    /// the text. The engine writes a refusal as `<verb>: <token>: <text>`; a
+    /// a split) is refused with, or the `ws-tee-<reason>` an `attach_ws_tee`
+    /// is (`ws-tee-stream-id`, `ws-tee-limit`), so a caller can branch on it
+    /// without parsing the text. The engine writes a refusal as `<verb>: <token>: <text>`; a
     /// token is lowercase ASCII words joined by hyphens.
     pub fn refusal_token(&self) -> Option<&str> {
         let RtpEngineError::EngineError(reason) = self else {
             return None;
         };
         reason.split(": ").find(|segment| {
-            segment.starts_with("ws-split-")
+            (segment.starts_with("ws-split-") || segment.starts_with("ws-tee-"))
                 && segment
                     .bytes()
                     .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
@@ -313,5 +314,21 @@ mod tests {
         ] {
             assert_eq!(error.refusal_token(), None, "{error}");
         }
+    }
+
+    #[test]
+    fn a_tee_refusal_exposes_its_token() {
+        let limit = RtpEngineError::EngineError(
+            "attach_ws_tee: ws-tee-limit: the call already carries 4 tees".to_string(),
+        );
+        assert_eq!(limit.refusal_token(), Some("ws-tee-limit"));
+        let name = RtpEngineError::EngineError(
+            "attach_ws_tee: ws-tee-stream-id: must be 1-64 bytes of [A-Za-z0-9._:-]".to_string(),
+        );
+        assert_eq!(name.refusal_token(), Some("ws-tee-stream-id"));
+        assert_eq!(
+            RtpEngineError::Protocol("ws-tee-limit".to_string()).refusal_token(),
+            None
+        );
     }
 }

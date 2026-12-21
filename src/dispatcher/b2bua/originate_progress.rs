@@ -292,7 +292,7 @@ enum OfferClaim {
     /// None: the INVITE carried the offer, so its SDP is the answer.
     NotAnOffer,
     /// This dialog's, to answer on the media engine under `anchor`.
-    Mine(crate::b2bua::actor::OriginateAnchor),
+    Mine(Box<crate::b2bua::actor::OriginateAnchor>),
     /// This dialog's again: a PRACK answered it already.
     Repeated,
     /// Another dialog's: that one holds the call's media.
@@ -328,7 +328,7 @@ fn prack_session(
             let Some(anchor) = call.originate_anchor.clone() else {
                 return OfferClaim::NotAnOffer;
             };
-            if call.originate_offer.is_some() {
+            if call.originate_offer.is_some() || anchor.engine_offer.is_some() {
                 if let Ok(answer) = offered_leg_answer(message) {
                     call.originate_progress.keep_callee_answer(to_tag, answer);
                 }
@@ -340,7 +340,7 @@ fn prack_session(
                 None => {
                     call.originate_progress.prack_answer =
                         Some((to_tag.to_string(), String::new()));
-                    OfferClaim::Mine(anchor)
+                    OfferClaim::Mine(Box::new(anchor))
                 }
             }
         });

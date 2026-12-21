@@ -43,6 +43,12 @@ pub enum OriginateMedia {
         profile: String,
         /// Per-call WebSocket bridge URI (templated), overriding the profile's.
         ws_uri: Option<String>,
+        /// The INVITE carries the engine's own offer (`offer_local`, the
+        /// `originate` verb's `offer: "early"`), and the callee answers it in
+        /// its 2xx (RFC 3264 §5), for a peer that refuses an INVITE without
+        /// SDP. The leg is anchored the same as an offerless one once the
+        /// answer completes the offer. `false` sends the INVITE offerless.
+        engine_offer: bool,
     },
 }
 
@@ -77,7 +83,7 @@ pub struct OriginateParams {
     pub media: OriginateMedia,
     /// The RFC 4028 session timer the script set on the originate, over the
     /// `session_timer:` block. `None` runs the configured one, if any.
-    pub session_timer: Option<crate::script::api::call::SessionTimerOverride>,
+    pub session_timer: Option<crate::b2bua::session_timer::SessionTimerSetting>,
 }
 
 /// Where an originate goes when it rings a registered contact rather than a
@@ -129,6 +135,13 @@ pub struct OriginateRoute {
     /// callee's 2xx is answered. Only an offerless [`OriginateMedia::Anchor`]
     /// takes them; anything else is refused rather than placed without them.
     pub media_flags: Option<crate::rtpengine::media_flags::MediaFlags>,
+    /// Whether the callee may be sent a re-INVITE or UPDATE (the verb's
+    /// `session_modification`); `None` takes the default of the gateway group
+    /// the leg routes to (see `session_modification_bar`).
+    pub session_modification: Option<crate::b2bua::session_modification::SessionModification>,
+    /// The gateway group the leg routes through and any credentials of its
+    /// own: what answers the callee's 401/407 on this leg alone.
+    pub auth: crate::b2bua::leg_auth::LegAuth,
 }
 
 /// Why an originate was refused. Each variant maps to its own control-plane
@@ -149,6 +162,10 @@ pub enum OriginateError {
     Unroutable(String),
     /// The configured backend cannot serve the requested media plan.
     Unsupported(String),
+    /// An early offer the engine makes itself (`engine_offer`) was asked of a
+    /// deployment with no media backend, or of an engine that does not list
+    /// `offer_local`.
+    OfferLocalUnsupported(String),
     /// The supplied body is not one an INVITE can carry an offer in: a
     /// `Content-Type` naming neither SDP nor a multipart carrying it, a
     /// multipart body that does not parse, or one with no SDP part in it.
@@ -166,6 +183,7 @@ impl std::fmt::Display for OriginateError {
             }
             OriginateError::Unroutable(detail) => write!(formatter, "{detail}"),
             OriginateError::Unsupported(detail) => write!(formatter, "{detail}"),
+            OriginateError::OfferLocalUnsupported(detail) => write!(formatter, "{detail}"),
             OriginateError::InvalidBody(detail) => write!(formatter, "{detail}"),
             OriginateError::BuildFailed(detail) => write!(formatter, "{detail}"),
         }
@@ -225,22 +243,36 @@ pub fn prepare_originate(
     prepare_originate_routed(state, params, &OriginateRoute::default())
 }
 
-/// [`b2bua_originate`] with a pre-loaded route set (RFC 3261 §8.1.2): `route`
-/// is carried as the INVITE's Route headers, and its CANCEL and the ACK of a
+/// [`b2bua_originate`] placed as `route` says: its route set (RFC 3261
+/// §8.1.2) is carried as the INVITE's Route headers, and its CANCEL and the ACK of a
 /// failure copy them (§9.1, §17.1.1.3). With no `next_hop` the INVITE goes to
 /// the topmost entry (§16.6 step 6). What an application server needs to hand
 /// a request it originates to its S-CSCF with the session case in the Route
-/// entry (TS 24.229 §5.7.3), which steering the INVITE there cannot say.
+/// entry (TS 24.229 §5.7.3), which steering the INVITE there cannot say. Its
+/// `session_modification` bars or allows re-INVITEs and UPDATEs toward the
+/// callee (`b2bua.originate(session_modification=…)`), and its `gateway_group`
+/// sends it through a member of that group, as its account
+/// (`b2bua.originate(gateway_group=…)`).
 pub fn b2bua_originate_with_route(
     params: OriginateParams,
-    route: Vec<String>,
+    (route, session_modification): (
+        Vec<String>,
+        Option<crate::b2bua::session_modification::SessionModification>,
+    ),
+    gateway_group: Option<&str>,
 ) -> Result<PreparedOriginate, OriginateError> {
+    let route = OriginateRoute {
+        route,
+        session_modification,
+        auth: super::dial_gateway_group::leg_auth(gateway_group, None),
+        ..OriginateRoute::default()
+    };
     let Some(control) = B2BUA_CONTROL.get() else {
         return Err(OriginateError::Unavailable(
             "b2bua is not running — nothing to originate from".to_string(),
         ));
     };
-    dial_in_process(prepare_originate_with_route(&control.state, params, route)?)
+    dial_in_process(prepare_originate_routed(&control.state, params, &route)?)
 }
 
 /// Dial an originate staged for the in-process `b2bua.originate()` surface.
@@ -262,6 +294,7 @@ fn dial_in_process(prepared: PreparedOriginate) -> Result<PreparedOriginate, Ori
 
 /// [`prepare_originate`] with a pre-loaded route set, on the dispatcher the
 /// caller already holds (see [`b2bua_originate_with_route`]).
+#[cfg(test)]
 pub fn prepare_originate_with_route(
     state: &DispatcherState,
     params: OriginateParams,
@@ -286,6 +319,8 @@ pub fn prepare_originate_routed(
     mut params: OriginateParams,
     route: &OriginateRoute,
 ) -> Result<PreparedOriginate, OriginateError> {
+    // Through a gateway group: to a member of it, never its URI's host.
+    super::dial_gateway_group::originate_through_group(&mut params, route, state)?;
     let (request_uri, request_uri_field) = match route.request_uri.as_deref() {
         Some(contact) => (contact, "contact"),
         None => (params.to.as_str(), "to"),
@@ -313,6 +348,17 @@ pub fn prepare_originate_routed(
     // Validate the media plan against the *configured* backend before anything
     // is created: a plan this deployment cannot serve must fail visibly at the
     // command, never as a connected call with no audio.
+    if let OriginateMedia::Anchor {
+        engine_offer: true, ..
+    } = &params.media
+    {
+        super::originate_engine_offer::check_engine_offer(state)?;
+        if route.early_offer.is_some() {
+            return Err(OriginateError::Unsupported(
+                "a leg offers either its caller's media or the engine's own, not both".to_string(),
+            ));
+        }
+    }
     if let OriginateMedia::Anchor { profile, .. } = &params.media {
         originate_validate_anchor(profile, state)?;
     }
@@ -347,11 +393,12 @@ pub fn prepare_originate_routed(
         transport,
         server_name: tls_server_name,
         verify_server,
-    } = resolve_leg_destination(
+    } = resolve_leg_destination_through(
         request_uri,
         params.next_hop.as_deref(),
         route.flow.as_ref(),
         &route.route,
+        route.auth.gateway_group.as_deref(),
         &state.dns_resolver,
     )
     .map_err(|error| OriginateError::Unroutable(error.to_string()))?;
@@ -363,6 +410,7 @@ pub fn prepare_originate_routed(
             &routing_uri,
             destination,
             transport,
+            route.auth.gateway_group.as_deref(),
             state,
         )?;
         super::gateway_listener::dialog_socket(&pin, destination, transport, state)
@@ -397,6 +445,13 @@ pub fn prepare_originate_routed(
     );
     let identity = state.identity.load();
     let allow = allow_toward(state, || Some(destination.ip()));
+    let (session_modification, timer_off) = super::originated_session_modification(
+        state,
+        route.session_modification,
+        route.auth.gateway_group.as_deref(),
+        (&routing_uri, destination),
+        params.session_timer.as_ref(),
+    );
     let mut invite = build_originate_invite(
         &params,
         target_uri,
@@ -414,8 +469,11 @@ pub fn prepare_originate_routed(
                 .or(identity.server.as_deref()),
             allow: allow_value(&allow),
         },
-        session_timer_policy_for(state, params.session_timer.as_ref()),
+        session_timer_policy_for(state, params.session_timer.as_ref()).filter(|_| !timer_off),
     )?;
+    if timer_off {
+        super::withdraw_session_timer(&mut invite.headers);
+    }
     // The binding's Path, as the route set the INVITE carries (RFC 3261
     // §8.1.2, RFC 3327 §5.3). Its CANCEL copies it (§9.1).
     if !route.route.is_empty() {
@@ -448,6 +506,22 @@ pub fn prepare_originate_routed(
             ))
         }
     };
+    let engine_offer = match &params.media {
+        OriginateMedia::Anchor {
+            engine_offer: true,
+            profile,
+            ws_uri,
+        } => Some(super::originate_engine_offer::make_engine_offer(
+            state,
+            &mut invite,
+            &sip_call_id,
+            &from_tag,
+            profile,
+            ws_uri.as_deref(),
+            route.media_flags.as_ref(),
+        )?),
+        _ => None,
+    };
 
     let mut leg = crate::b2bua::actor::Leg::new_originating_leg(
         sip_call_id.clone(),
@@ -466,6 +540,20 @@ pub fn prepare_originate_routed(
         },
     );
     leg.dialog.local_contact = Some(contact);
+    leg.session_modification = Some(session_modification);
+    // An originate aimed at a configured gateway answers that gateway's
+    // challenges with its credentials. The `originate` verb carries none of
+    // its own: a controller should not be shipping trunk passwords over the
+    // control rail when the gateway already holds them. They belong to this
+    // leg alone, never to the call.
+    leg.credentials = super::b_leg::decide_leg_credentials(
+        &sip_call_id,
+        &route.auth,
+        &routing_uri,
+        destination,
+        state,
+    );
+    leg.gateway_group = route.auth.gateway_group.clone();
     leg.dialog.local_from_uri = invite.headers.from().cloned();
     leg.dialog.remote_to_uri = invite.headers.to().cloned();
     if !invite.body.is_empty() {
@@ -479,6 +567,9 @@ pub fn prepare_originate_routed(
     }
 
     let internal_call_id = state.call_actors.create_call(leg);
+    // No script decides an originated call: the configured default does. It
+    // opens before the INVITE below goes out, which the outbound tap writes.
+    crate::pcap_spool::begin_originated(&sip_call_id);
     state
         .call_actors
         .set_a_leg_invite(&internal_call_id, Arc::new(Mutex::new(invite.clone())));
@@ -496,13 +587,17 @@ pub fn prepare_originate_routed(
             .call_actors
             .set_originate_offer(&internal_call_id, offered);
     }
-    if let OriginateMedia::Anchor { profile, ws_uri } = &params.media {
+    if let OriginateMedia::Anchor {
+        profile, ws_uri, ..
+    } = &params.media
+    {
         state.call_actors.set_originate_anchor(
             &internal_call_id,
             crate::b2bua::actor::OriginateAnchor {
                 profile: profile.clone(),
                 ws_uri: ws_uri.clone(),
                 media_flags: route.media_flags.clone(),
+                engine_offer,
             },
         );
     }
@@ -516,11 +611,6 @@ pub fn prepare_originate_routed(
         // What a refresh, a bridge re-INVITE and the 2xx read the call's session
         // timer policy from.
         call.session_timer_override = params.session_timer.clone();
-        // An originate aimed at a configured gateway answers that gateway's
-        // challenges with its credentials. The `originate` verb carries none of
-        // its own — a controller should not be shipping trunk passwords over
-        // the control rail when the gateway already holds them.
-        call.outbound_credentials = originate_gateway_credentials(&routing_uri, destination);
     }
     state
         .call_event_receivers
@@ -679,60 +769,6 @@ pub fn build_originate_invite(
         crate::sip::privacy::restrict_calling_identity(&mut invite);
     }
     Ok(invite)
-}
-
-/// The `Content-Type` a built message carries, compact form included: a caller
-/// can spell the header either way in `headers` (RFC 3261 §7.3.1, §20).
-pub fn message_content_type(message: &SipMessage) -> &str {
-    message
-        .headers
-        .get("Content-Type")
-        .or_else(|| message.headers.get("c"))
-        .map(String::as_str)
-        .unwrap_or_default()
-}
-
-/// Refuse an originate whose body and `Content-Type` no longer match its media
-/// plan once `headers` has been applied. See the call site for why this runs
-/// after the custom headers rather than before them.
-pub fn originate_check_body(
-    invite: &SipMessage,
-    media: &OriginateMedia,
-) -> Result<(), OriginateError> {
-    let content_type = message_content_type(invite);
-    match media {
-        OriginateMedia::Offer { .. } => crate::media::body::sdp_from_body(content_type, &invite.body)
-            .map(|_| ())
-            .map_err(OriginateError::InvalidBody),
-        // An anchored originate sends no body at all, so a Content-Type on it
-        // describes a body that is not there.
-        OriginateMedia::Anchor { .. } if !content_type.is_empty() => {
-            Err(OriginateError::InvalidBody(format!(
-                "originate with media anchoring sends an offerless INVITE, so the Content-Type '{content_type}' supplied in headers describes a body that is not there"
-            )))
-        }
-        OriginateMedia::Anchor { .. } => Ok(()),
-    }
-}
-
-/// Headers an `originate` caller must not set: the dialog identity and framing
-/// the stack owns (RFC 3261 §8.1.1). Setting them from `args.headers` would
-/// desynchronise the stored dialog from the wire — the leg would be
-/// unaddressable for its own ACK / BYE.
-pub fn is_originate_reserved_header(name: &str) -> bool {
-    [
-        "via",
-        "from",
-        "to",
-        "call-id",
-        "cseq",
-        "contact",
-        "max-forwards",
-        "content-length",
-        "route",
-        "record-route",
-    ]
-    .contains(&name.trim().to_ascii_lowercase().as_str())
 }
 
 /// Gate an [`OriginateMedia::Anchor`] plan against the configured backend +
@@ -1045,27 +1081,36 @@ pub fn handle_originated_call_response(
         // instead (RFC 3261 §13.2.1, RFC 3264 §5): it is kept for the bridge
         // to give the leg's allocation, and a 2xx without one is a protocol
         // error the leg is released over, ACK then BYE, as for a failed anchor.
-        let offered = state
-            .call_actors
-            .originate_offer(internal_call_id)
-            .is_some();
+        let anchor = state.call_actors.originate_anchor(internal_call_id);
+        let engine_offer = anchor
+            .as_ref()
+            .and_then(|anchor| anchor.engine_offer.clone());
+        let offered = engine_offer.is_some()
+            || state
+                .call_actors
+                .originate_offer(internal_call_id)
+                .is_some();
         let mut offered_answer = None;
         // RFC 3262 §5: an offer the callee made in a reliable provisional was
         // answered in siphon's PRACK, and the 2xx brings no other.
         let prack_answer = progress::prack_answer(internal_call_id, remote_tag.as_deref(), state);
         let mut answered_early = None;
-        let anchor_answer = match state.call_actors.originate_anchor(internal_call_id) {
+        let anchor_answer = match anchor {
             Some(anchor) => {
                 let anchored = if offered {
-                    let early =
-                        || progress::callee_answer(internal_call_id, remote_tag.as_deref(), state);
-                    offered_leg_answer(message)
-                        .or_else(|reason| early().ok_or(reason))
-                        .map(|answer| {
-                            offered_answer = Some(answer);
-                            None
-                        })
-                        .map_err(|reason| (NO_ANSWER_STATUS, reason))
+                    super::originate_engine_offer::offered_leg_answer_completed(
+                        internal_call_id,
+                        &sip_call_id,
+                        message,
+                        remote_tag.as_deref(),
+                        engine_offer.as_ref(),
+                        (status_code, response_source),
+                        state,
+                    )
+                    .map(|answer| {
+                        offered_answer = Some(answer);
+                        None
+                    })
                 } else if let Some(early) = prack_answer {
                     early
                         .map(|answer| {
@@ -1285,7 +1330,7 @@ pub fn handle_originated_call_response(
     );
     control_notify_terminated_with_cause(
         &sip_call_id,
-        "rejected",
+        crate::b2bua::actor::DialBranchCause::of_final_status(status_code).as_str(),
         Some(status_code),
         Some(&reason_phrase),
     );
@@ -1319,25 +1364,6 @@ pub(super) fn with_invite_route_set(
         Some(invite) => ack_with_invite_routes(ack, &invite),
         None => ack,
     }
-}
-
-/// The credentials of the configured gateway an originate is aimed at, if any.
-///
-/// The originate twin of the stamp `b2bua_send_b_leg_invite` does for a dialled
-/// leg, and matched the same way: by configured hostname, then by resolved
-/// address.
-fn originate_gateway_credentials(
-    routing_uri: &str,
-    destination: SocketAddr,
-) -> Option<Arc<crate::auth::StoredCredentials>> {
-    let manager = crate::script::api::gateway_manager()?;
-    let (group, credentials) = gateway_credentials_for(manager, routing_uri, destination)?;
-    debug!(
-        %group,
-        username = %credentials.username,
-        "originate: this gateway's configured credentials will answer its challenges"
-    );
-    Some(credentials)
 }
 
 /// What the callee's 2xx settles on the dialog of a call siphon placed besides

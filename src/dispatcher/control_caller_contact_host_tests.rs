@@ -406,6 +406,8 @@ async fn an_originated_call_takes_no_new_caller_contact_host() {
         Some(TENANT_HOST.to_string()),
         None,
         None,
+        None,
+        Default::default(),
     )
     .expect("the originate stages");
     let call_id = prepared.internal_call_id;

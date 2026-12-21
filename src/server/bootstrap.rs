@@ -655,6 +655,7 @@ pub(super) async fn init_gateway(config: &Config) -> Option<Arc<DispatcherManage
                 .with_reroute_causes(group_config.reroute_causes.clone())
                 .with_inbound_limits(group_config.resolved_inbound_limits())
                 .with_allow_methods(group_config.allow_methods_value())
+                .with_session_modification(group_config.session_modification)
                 .from_yaml(),
         );
     }

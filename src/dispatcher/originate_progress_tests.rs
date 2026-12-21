@@ -532,10 +532,13 @@ async fn a_credentialed_retry_starts_the_session_over() {
         .call_actors
         .get_call_mut(&prepared.internal_call_id)
     {
-        call.outbound_credentials = Some(Arc::new(crate::auth::StoredCredentials {
-            username: "server".to_string(),
-            secret: crate::auth::StoredSecret::Password("secret".to_string()),
-        }));
+        call.a_leg.credentials = Some(Arc::new(crate::b2bua::leg_auth::LegCredentials::new(
+            Arc::new(crate::auth::StoredCredentials {
+                username: "server".to_string(),
+                secret: crate::auth::StoredSecret::Password("secret".to_string()),
+            }),
+            crate::b2bua::leg_auth::CredentialSource::Leg,
+        )));
     }
     let offer = phone_offer("198.51.100.30");
     let sent = phone_answers(

@@ -550,6 +550,16 @@ class Contact:
         bindings = registrar.lookup("sip:001010000000001@ims.example.com")
         owners = {c.auth_user for c in bindings}"""
 
+    auth_username: Optional[str] = None
+    """The digest username the REGISTER that stored this binding verified
+    with, exactly as the device sent it (``request.auth_username``).  Differs
+    from :attr:`auth_user` when the script or ``auth.database.identity_column``
+    mapped the credential onto an identity; with several credentials
+    registering one AoR, it tells the devices apart.  ``None`` when no digest
+    verified for it::
+
+        devices = {c.auth_username: c.uri for c in registrar.lookup(aor)}"""
+
     reg_id: Optional[int] = None
     """RFC 5626 ``reg-id`` Contact parameter the binding was registered with,
     or ``None``.  Like ``+sip.instance`` it is kept out of :attr:`params`."""

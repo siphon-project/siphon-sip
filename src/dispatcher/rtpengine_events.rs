@@ -28,6 +28,12 @@ pub fn spawn_rtpengine_events(
                     crate::rtpengine::events::RtpEngineEvent::RecordingFinished(recording) => {
                         on_recording_finished(&state_for_events, recording, scope).await;
                     }
+                    crate::rtpengine::events::RtpEngineEvent::PcapFinalized(finalized) => {
+                        on_pcap_finalized(finalized);
+                    }
+                    crate::rtpengine::events::RtpEngineEvent::RecordingSourceRemoved(removed) => {
+                        publish_recording_source_removed(&state_for_events, removed);
+                    }
                     crate::rtpengine::events::RtpEngineEvent::MediaTimeout {
                         call_id,
                         from_tag,
@@ -103,6 +109,27 @@ pub fn spawn_rtpengine_events(
             }
         });
     }
+}
+
+/// A call's media capture file is closed at the engine: hand it to the pcap
+/// spool, which publishes the call's capture (merged when it can read the file).
+/// Cheap and non-blocking: a queue push; the merge runs on its own thread.
+pub(crate) fn on_pcap_finalized(finalized: crate::rtpengine::events::PcapFinalized) {
+    tracing::debug!(
+        call_id = %finalized.call_id,
+        name = %finalized.name,
+        reason = finalized.reason,
+        packets = finalized.packets,
+        dropped = finalized.dropped,
+        "media engine finished a call's pcap capture"
+    );
+    crate::pcap_spool::media_finalized(crate::pcap_spool::MediaFinalized {
+        name: finalized.name,
+        path: std::path::PathBuf::from(finalized.path),
+        packets: finalized.packets,
+        dropped: finalized.dropped,
+        reason: finalized.reason,
+    });
 }
 
 /// Fan one DTMF digit out to the control plane and the script handlers.

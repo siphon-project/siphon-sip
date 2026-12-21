@@ -14,6 +14,17 @@ pub struct DialTarget {
     /// Routing destination, when it differs from `uri` (a trunk, an outbound
     /// proxy). The R-URI keeps `uri`'s shape either way.
     pub next_hop: Option<String>,
+    /// The gateway group this branch is sent through. A member of the group,
+    /// chosen when the branch is placed as an LCR route's member is (lowest
+    /// priority tier first), is its next hop while `uri` stays the
+    /// Request-URI, and the leg answers its challenges with that group's
+    /// credentials and no other's. Never set beside `next_hop`, nor on a
+    /// registered AoR's contact, which is reached over its own flow.
+    pub gateway_group: Option<String>,
+    /// Digest credentials this branch answers its challenges with, given by
+    /// whoever placed it: ahead of the script's and the gateway's, and in the
+    /// dialog too. Never set on a registered AoR's contact.
+    pub credentials: Option<Arc<crate::b2bua::leg_auth::LegCredentials>>,
     /// Captured inbound flow for a registered contact (RFC 5626 §5.3). The only
     /// way to reach a phone that registered over TCP, TLS or WebSocket behind
     /// NAT, which is why an AoR target resolves to one per contact.
@@ -89,6 +100,10 @@ pub struct DialTarget {
     /// a SIP domain (RFC 5922 §7). Wins over the gateway the branch routes to
     /// and over `tls.verify_server`; `None` leaves it to them.
     pub verify_server: Option<bool>,
+    /// Whether siphon may modify the session on this branch's leg: `barred`
+    /// for a peer that fails the call on any re-INVITE or UPDATE. `None` leaves
+    /// it to the gateway group the leg faces (see `session_modification_bar`).
+    pub session_modification: Option<crate::b2bua::session_modification::SessionModification>,
     /// The registered AoR this target is a contact of, when it came from an
     /// `{aor}` target ([`dial_targets_for_aor`]). What the branch's events name
     /// as the AoR it was dialled for; `None` for a URI dialled as written.
@@ -120,6 +135,52 @@ pub struct DialTarget {
     /// When this branch's INVITE carries its SDP offer, over the dial's own.
     /// Only a bridging dial places its legs itself, so only it reads this.
     pub offer: Option<DialOffer>,
+}
+
+/// Why a `dial` could not be started.
+#[derive(Debug)]
+pub enum DialError {
+    /// No target survived resolution.
+    NoTargets,
+    /// A strategy siphon does not implement.
+    UnsupportedStrategy(String),
+    /// The call is already answered, so there is no unanswered caller to hold.
+    /// `call_state` is the state the call was found in, which the control
+    /// adapter hands the controller as a typed detail.
+    AlreadyAnswered { call_state: CallState },
+    /// An AoR with no registered contact.
+    NoContacts(String),
+    /// The requested media path cannot be allocated safely.
+    Media(String),
+    /// An identity argument siphon cannot put on the wire.
+    InvalidIdentity(String),
+    /// Media arguments that cannot be honoured together.
+    InvalidMedia(String),
+    /// A target names a gateway group that is unknown, or none of whose
+    /// members can take a call now.
+    GatewayGroup(crate::gateway::group_member::GroupMemberRefusal),
+}
+
+impl std::fmt::Display for DialError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DialError::NoTargets => write!(formatter, "dial requires at least one target"),
+            DialError::UnsupportedStrategy(strategy) => {
+                write!(formatter, "unsupported dial strategy '{strategy}'")
+            }
+            DialError::AlreadyAnswered { .. } => write!(
+                formatter,
+                "the call is already answered — dial rings a caller that is still waiting"
+            ),
+            DialError::NoContacts(aor) => {
+                write!(formatter, "no registered contact for {aor}")
+            }
+            DialError::Media(reason)
+            | DialError::InvalidIdentity(reason)
+            | DialError::InvalidMedia(reason) => write!(formatter, "{reason}"),
+            DialError::GatewayGroup(refusal) => write!(formatter, "{refusal}"),
+        }
+    }
 }
 
 /// When a leg a bridging `dial` places carries its SDP offer.

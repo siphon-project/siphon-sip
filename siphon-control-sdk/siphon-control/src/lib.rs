@@ -85,9 +85,11 @@ use siphon_control_client::{ClientConfig, ControlError as ClientError, ServerCon
 
 mod args;
 mod call;
+mod credentials;
+mod replies;
 
 use args::{
-    extract_aor_ring, extract_headers, extract_privacy, extract_session_timer,
+    extract_aor_ring, extract_dial_offer, extract_privacy, extract_session_timer,
     extract_string_pairs, optional_media_flags, originate_media,
 };
 use call::Call;
@@ -178,7 +180,7 @@ pub(crate) fn json_to_py(py: Python<'_>, value: &serde_json::Value) -> PyResult<
     Ok(json.call_method1("loads", (text,))?.unbind())
 }
 
-fn py_to_json(object: &Bound<'_, PyAny>) -> PyResult<serde_json::Value> {
+pub(crate) fn py_to_json(object: &Bound<'_, PyAny>) -> PyResult<serde_json::Value> {
     if object.is_none() {
         return Ok(serde_json::Value::Null);
     }
@@ -348,8 +350,9 @@ impl ControlClient {
     ///
     /// Each contact carries `uri`, `expires`, `q`, `received` (where the
     /// REGISTER came from), `transport`, `client_transport` (only when a front
-    /// declared a different one), `instance`, `reg_id`, `path`, `call_id` and
-    /// `cseq`. Every page is fetched and merged, keeping the first page's
+    /// declared a different one), `instance`, `reg_id`, `path`, `call_id`,
+    /// `cseq`, and when it authenticated `auth_user`, `auth_username` (the
+    /// digest username, verbatim) and `auth_realm`. Every page is fetched and merged, keeping the first page's
     /// `seq`. Ask on connecting and whenever a `RegistrationChanged` `seq`
     /// skips a number: replace your copy with the reply and apply only events
     /// numbered above its `seq`.
@@ -413,12 +416,19 @@ impl ControlClient {
     ///
     /// Exactly one media plan: `media=True` (siphon anchors the leg, shaped by
     /// `profile` / `ws_uri`), `sdp=` (your own offer) or `body=` with its
-    /// `content_type`. `from_uri`, `from_display`, `to_display`, `next_hop`,
+    /// `content_type`. `offer="early"` with `media=True` has the media engine
+    /// make the INVITE's offer itself, for a peer that refuses an INVITE without
+    /// SDP (`"delayed"`, the default, sends it offerless); an engine without
+    /// `offer_local` refuses it with `ControlError` `unsupported_verb`,
+    /// `details["reason"] == "no_offer_local"`. `from_uri`, `from_display`, `to_display`, `next_hop`,
     /// `p_asserted_identity`, `privacy` (`"allowed"` / `"restricted"`), `headers`,
     /// `timeout`, `on_lost` and `vars` shape the call as on the server.
     /// `session_timer={"expires": 1800, "min_se": 90, "refresher": "b2bua"}` runs an
     /// RFC 4028 session timer on it, each key left out taking the server's
-    /// default; left out entirely, the configured timer runs.
+    /// default; left out entirely, the configured timer runs, and
+    /// `session_timer="off"` runs none. `session_modification="barred"` never
+    /// sends the callee a re-INVITE or UPDATE, for a peer that fails the call
+    /// on either (`"allowed"` permits them; left out, its gateway group decides).
     /// `contact_host="tenant-a.example.com"` presents that host in siphon's own
     /// Contact on the call (on every leg with `aor=`) in place of the address
     /// siphon advertises, for a peer that identifies the tenant or account by
@@ -428,6 +438,17 @@ impl ControlClient {
     /// of that Contact, which is otherwise userless
     /// (`<sip:trunk-7@sbc.example.net:5061;transport=tls>`), alone or beside
     /// `contact_host`; an empty or invalid RFC 3261 user is `bad_request`.
+    /// `gateway_group="trunk-b"` sends the call through a member of that
+    /// configured gateway group (lowest priority tier first, as an LCR route)
+    /// while `to` stays the Request-URI, and a 401/407 is answered with that
+    /// group's credentials alone; it goes with `to` only and never with
+    /// `next_hop` (`ValueError`). A group the server does not know is
+    /// `ControlError` `not_found`, one with every member down `unavailable`.
+    /// `credentials=Credentials("+15550100", password, realm=None)` (or a dict)
+    /// answers the callee's challenges, and those of the call's dialog, ahead
+    /// of the gateway's, with `to` only (`ValueError` with `aor`). Their
+    /// `realm` limits them to challenges naming it; the password is never
+    /// shown in a `repr()` or an error.
     ///
     /// `aor=` in place of `to` rings every phone registered at the AoR, each over
     /// its own flow and Path (RFC 5626 §5.3, RFC 3327 §5.3), as a `dial` to an
@@ -477,6 +498,10 @@ impl ControlClient {
         contact_host=None,
         contact_user=None,
         media_flags=None,
+        offer=None,
+        session_modification=None,
+        gateway_group=None,
+        credentials=None,
     ))]
     fn originate<'py>(
         &self,
@@ -506,7 +531,26 @@ impl ControlClient {
         contact_host: Option<String>,
         contact_user: Option<String>,
         media_flags: Option<Bound<'py, PyAny>>,
+        offer: Option<String>,
+        session_modification: Option<String>,
+        gateway_group: Option<String>,
+        credentials: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let credentials = crate::credentials::extract_credentials(credentials.as_ref())?;
+        if credentials.is_some() && aor.is_some() {
+            // A registered phone is not an account's trunk; the server refuses
+            // the pair.
+            return Err(PyValueError::new_err(
+                "originate credentials go with to=: aor= reaches each phone over its own flow",
+            ));
+        }
+        if gateway_group.is_some() && (aor.is_some() || next_hop.is_some()) {
+            // A trunk's group is for one URI, and says where the call goes as a
+            // next hop would; the server refuses either pair.
+            return Err(PyValueError::new_err(
+                "originate gateway_group goes with to= and without next_hop",
+            ));
+        }
         let destination = match (to, aor) {
             (Some(to), None) if strategy.is_none() && total_timeout.is_none() => {
                 Destination::To(to)
@@ -524,7 +568,17 @@ impl ControlClient {
             }
         };
         let media_flags = optional_media_flags(media_flags.as_ref())?;
-        let plan = originate_media(media, profile, ws_uri, media_flags, sdp, body, content_type)?;
+        let offer = extract_dial_offer(offer)?;
+        let plan = originate_media(
+            media,
+            profile,
+            ws_uri,
+            media_flags,
+            offer,
+            sdp,
+            body,
+            content_type,
+        )?;
         let privacy = extract_privacy("originate", privacy)?;
         let options = OriginateOptions {
             from: from_uri,
@@ -533,10 +587,7 @@ impl ControlClient {
             next_hop,
             p_asserted_identity,
             privacy,
-            headers: headers
-                .map(|headers| extract_headers(&headers))
-                .transpose()?
-                .unwrap_or_default(),
+            headers: crate::args::optional_headers(headers)?,
             timeout,
             on_lost,
             vars: vars
@@ -548,6 +599,9 @@ impl ControlClient {
                 .transpose()?,
             contact_host,
             contact_user,
+            session_modification: crate::args::session_modification_named(session_modification)?,
+            gateway_group,
+            credentials,
         };
         let inner = Arc::clone(&self.inner);
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
@@ -1185,6 +1239,7 @@ fn siphon_control(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<ControlClient>()?;
     module.add_class::<ControlServer>()?;
     module.add_class::<Call>()?;
+    module.add_class::<credentials::Credentials>()?;
     module.add("ControlError", module.py().get_type::<ControlError>())?;
     module.add_function(wrap_pyfunction!(is_transfer_final, module)?)?;
     module.add_function(wrap_pyfunction!(transfer_outcome, module)?)?;
@@ -1210,6 +1265,7 @@ fn siphon_control(module: &Bound<'_, PyModule>) -> PyResult<()> {
                 "ControlServer",
                 "Call",
                 "ControlError",
+                "Credentials",
                 "is_transfer_final",
                 "transfer_outcome",
             ],

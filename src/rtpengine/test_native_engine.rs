@@ -47,7 +47,9 @@ use tokio::net::TcpListener;
 use super::MediaBackend;
 
 mod answer_local;
+mod capture;
 mod data_channel;
+mod live_source;
 mod offer_local;
 mod recorded;
 mod renumber;
@@ -56,6 +58,7 @@ mod siprec;
 mod split;
 pub(crate) use answer_local::NATIVE_ENGINE_ANSWER;
 pub(crate) use data_channel::OPENED_STREAM_ID;
+pub(crate) use live_source::NATIVE_ENGINE_RECORD_LIVE_SOURCES;
 use offer_local::OfferLocalModel;
 pub(crate) use offer_local::{
     NATIVE_ENGINE_ANSWER_REFUSALS, NATIVE_ENGINE_DATA_OFFER, NATIVE_ENGINE_LOCAL_OFFER,
@@ -66,6 +69,10 @@ use renumber::native_engine_sdp;
 use result::accepted_result;
 use split::SplitModel;
 pub(crate) use split::NATIVE_ENGINE_WS_SPLIT;
+
+/// What `node_info` lists when the engine keeps several tees on a call, each
+/// named by its `stream_id`.
+pub(crate) const NATIVE_ENGINE_WS_TEE_STREAMS: &str = "ws_tee_streams";
 
 /// The SDP the engine returns for every `offer` and `reoffer`: the relay side
 /// it presents to the leg the offer is for, on an address of its own.
@@ -122,6 +129,8 @@ pub(crate) struct NativeCommand {
     /// The `repeat_times` a `play_media` carried, as it is on the wire: a
     /// count, or `inf`. `None` when the command named none.
     pub(crate) repeat: Option<String>,
+    /// The `label` an `add_recording_source` carried.
+    pub(crate) label: Option<String>,
     /// The profile's `transport_protocol` on an `answer_local`, `offer`,
     /// `answer` or `reoffer`.
     pub(crate) transport_protocol: Option<String>,
@@ -161,6 +170,11 @@ pub(crate) struct NativeCommand {
     pub(crate) sample_rate: Option<u32>,
     /// The app data-only call an `offer` or `answer` named (`association`).
     pub(crate) association: Option<siphon_rtp_proto::Association>,
+    /// The SDP an `offer`, `answer` or `reoffer` carried, as sent.
+    pub(crate) sdp: Option<String>,
+    /// The tee an `attach_ws_tee` or `detach_ws_tee` named (`stream_id`);
+    /// `None` is the call's default tee.
+    pub(crate) stream_id: Option<String>,
 }
 
 /// What the engine makes of a command on a call `offer_far` grew (or the
@@ -492,6 +506,20 @@ impl X3Model {
             Command::ConferenceLeave { .. } if refuse_next("conference_leave") => {
                 Some("conference_leave: refused for the test".to_string())
             }
+            // An engine that listed capture and still refuses it (its spool
+            // went away, its ceiling was lowered).
+            Command::Offer { profile, .. } | Command::Answer { profile, .. }
+                if profile.capture.is_some() && refuse_next("capture") =>
+            {
+                Some(
+                    "offer: capture: this node has no pcap spool (set pcap_spool_dir), so it \
+                     does not capture"
+                        .to_string(),
+                )
+            }
+            Command::Reoffer { .. } if refuse_next("reoffer") => {
+                Some("reoffer: refused for the test".to_string())
+            }
             Command::AttachX3 { .. } if refused_for_now() => {
                 Some(NATIVE_ENGINE_ATTACH_RETRY.to_string())
             }
@@ -736,6 +764,10 @@ fn recording_id_for(
 /// A recording on a call the engine holds: `detail` is the file it writes.
 fn recording_command(command: &Command) -> (Option<Recorded>, Option<String>, bool, bool) {
     match command {
+        // A capture verb on a call the engine holds.
+        Command::StartCapture(_) | Command::StopCapture(_) => {
+            (capture::record(command), None, false, true)
+        }
         Command::StartRecording {
             call_id,
             from_tag,
@@ -779,7 +811,12 @@ fn recording_command(command: &Command) -> (Option<Recorded>, Option<String>, bo
             false,
             true,
         ),
-        Command::DetachWsTee { call_id, from_tag } => (
+        command @ (Command::AddRecordingSource { .. } | Command::RemoveRecordingSource { .. }) => {
+            (live_source::recorded(command), None, false, true)
+        }
+        Command::DetachWsTee {
+            call_id, from_tag, ..
+        } => (
             Some(Recorded::new("detach_ws_tee", call_id, from_tag)),
             None,
             false,
@@ -794,6 +831,12 @@ fn recording_command(command: &Command) -> (Option<Recorded>, Option<String>, bo
         ),
         _ => (None, None, false, false),
     }
+}
+
+/// The engine's refusal of a command on a call or room it cannot take: a
+/// seat into a full room, a recording source it does not hold.
+fn call_refusal(command: &Command, scope: &Option<String>, live: &LiveCalls) -> Option<String> {
+    seat_refusal(command).or_else(|| live_source::refusal(command, scope, live))
 }
 
 /// The engine's refusal of a `conference_seat` into a full room: one whose id
@@ -821,7 +864,8 @@ async fn held_answer(command: &Command, gates: &mut [tokio::sync::watch::Receive
         Command::AnswerLocal { .. }
         | Command::OfferLocal { .. }
         | Command::Offer { .. }
-        | Command::Answer { .. } => answers_open,
+        | Command::Answer { .. }
+        | Command::AddRecordingSource { .. } => answers_open,
         Command::Delete { .. } => deletes_open,
         Command::AttachX3 { .. } => attaches_open,
         _ => return,
@@ -935,12 +979,29 @@ impl NativeTestEngine {
         NativeTestEngine::start_with_features(&features).await
     }
 
+    /// [`NativeTestEngine::start`] for an engine that lists `ws_tee_streams`:
+    /// it keeps several tees on a call, each named by its `stream_id`.
+    pub(crate) async fn start_with_ws_tee_streams() -> NativeTestEngine {
+        let mut features = NATIVE_ENGINE_FEATURES.to_vec();
+        features.push(NATIVE_ENGINE_WS_TEE_STREAMS);
+        NativeTestEngine::start_with_features(&features).await
+    }
+
     /// [`NativeTestEngine::start`] for a siphon-rtp 0.30.0, which lists
     /// `offer_local`: it makes its own offer for a call whose INVITE carried
     /// no SDP and waits for the caller's answer.
     pub(crate) async fn start_with_offer_local() -> NativeTestEngine {
         let mut features = NATIVE_ENGINE_FEATURES.to_vec();
         features.push(NATIVE_ENGINE_OFFER_LOCAL);
+        NativeTestEngine::start_with_features(&features).await
+    }
+
+    /// [`NativeTestEngine::start`] for a siphon-rtp 1.4.0, which lists
+    /// `record_live_sources`: it takes `add_recording_source` /
+    /// `remove_recording_source` on a recording it runs.
+    pub(crate) async fn start_with_live_sources() -> NativeTestEngine {
+        let mut features = NATIVE_ENGINE_FEATURES.to_vec();
+        features.push(NATIVE_ENGINE_RECORD_LIVE_SOURCES);
         NativeTestEngine::start_with_features(&features).await
     }
 
@@ -1014,7 +1075,7 @@ impl NativeTestEngine {
                         let refusal = grown_call
                             .as_ref()
                             .and_then(|grown| grown.refusal.clone())
-                            .or_else(|| seat_refusal(&request.command))
+                            .or_else(|| call_refusal(&request.command, &scope, &held))
                             .or_else(|| x3.refusal(&request.command, &scope, &local, &grown))
                             .or_else(|| split.refusal(&request.command, &scope))
                             .or_else(|| offer_local.refusal(&request.command, &scope));
@@ -1218,7 +1279,7 @@ impl NativeTestEngine {
                             .map(|record| format!("unknown call: {}", record.call_id));
                         if let Some(record) = record {
                             if let Ok(mut log) = recorded.lock() {
-                                log.push(record.logged(refused, scope.clone()));
+                                log.push(record.logged(&request.command, refused, scope.clone()));
                             }
                         }
                         let result = match request.command {
@@ -1329,8 +1390,8 @@ impl NativeTestEngine {
         self.gates[2].send_replace(true);
     }
 
-    /// Refuse the next `delete`, `conference_leave` or `detach_x3` (`verb`), leaving the
-    /// call or the seat as it is.
+    /// Refuse the next `delete`, `conference_leave`, `detach_x3` or `reoffer`
+    /// (`verb`), leaving the call or the seat as it is.
     pub(crate) fn refuse_next(&self, verb: &'static str) {
         if let Ok(mut verbs) = self.x3.refuse_next.lock() {
             verbs.push(verb);
@@ -1345,7 +1406,9 @@ impl NativeTestEngine {
         }
     }
 
-    /// Hold every `answer_local` answer until [`release_answers`](Self::release_answers).
+    /// Hold every answer to an `answer_local`, `offer_local`, `offer`,
+    /// `answer` or `add_recording_source` until
+    /// [`release_answers`](Self::release_answers).
     pub(crate) fn hold_answers(&self) {
         self.gates[0].send_replace(false);
     }

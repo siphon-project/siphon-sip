@@ -9,6 +9,9 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use super::call_contact::{checked_contact, set_local_contact};
+
+#[path = "call_cdr.rs"]
+mod cdr;
 use super::sip_uri::PySipUri;
 use crate::sip::message::SipMessage;
 
@@ -57,6 +60,15 @@ pub enum CallAction {
         /// `flow` is set (the flow already pins the egress listener).
         send_socket: Option<String>,
         timeout: u32,
+        /// `session_modification="barred"`: the callee fails the call on any
+        /// re-INVITE or UPDATE, so siphon sends it none and runs no session
+        /// timer toward it. `None` leaves it to the gateway the callee is in.
+        session_modification: Option<crate::b2bua::session_modification::SessionModification>,
+        /// `gateway_group=`: the gateway group the B-leg is sent through. A
+        /// member of it, selected when the leg is sent, is the next hop while
+        /// `target` stays the Request-URI, and the leg answers its challenges
+        /// as that group's account alone.
+        gateway_group: Option<String>,
     },
     /// Fork to multiple targets.
     ///
@@ -104,6 +116,9 @@ pub enum CallAction {
         /// the reshape happens on the dispatcher side, where the triggered
         /// INVITE is built.
         number_shape: Option<super::numbers::NumberShape>,
+        /// `gateway_group=`: the gateway group the transfer's new leg is sent
+        /// through, as that group's account (see `CallAction::Dial`).
+        gateway_group: Option<String>,
     },
     /// Reject a REFER with a status code.
     RejectRefer { code: u16, reason: String },
@@ -290,7 +305,7 @@ pub struct PyCall {
     /// Media anchoring handle.
     media_handle: PyMediaHandle,
     /// Per-call session timer override (set by Python script).
-    session_timer_override: Option<SessionTimerOverride>,
+    session_timer_override: Option<crate::b2bua::session_timer::SessionTimerSetting>,
     /// Refer-To URI (set when the handler is on_refer).
     refer_to_uri: Option<String>,
     /// Replaces info from Refer-To (for attended transfer).
@@ -305,6 +320,9 @@ pub struct PyCall {
     outbound_credentials: Option<(String, String)>,
     /// Whether li.record() was called for this call.
     li_record_flag: bool,
+    /// What `call.capture()` decided for the pcap spool: `Some(true)` or
+    /// `Some(false)` overrides `capture.pcap.default`, `None` leaves it.
+    capture_decision: Option<crate::pcap_spool::CaptureDecision>,
     /// When true, copy the A-leg Call-ID to B-leg instead of generating a new one.
     preserve_call_id_flag: bool,
     /// When set, pin the B-leg From URI host to this value instead of the
@@ -451,6 +469,7 @@ impl PyCall {
             refer_replaces_info: None,
             outbound_credentials: None,
             li_record_flag: false,
+            capture_decision: None,
             preserve_call_id_flag: false,
             from_host_override: None,
             to_host_override: None,
@@ -666,7 +685,9 @@ impl PyCall {
     }
 
     /// Get the per-call session timer override (if set by the script).
-    pub fn session_timer_override(&self) -> Option<&SessionTimerOverride> {
+    pub fn session_timer_override(
+        &self,
+    ) -> Option<&crate::b2bua::session_timer::SessionTimerSetting> {
         self.session_timer_override.as_ref()
     }
 
@@ -680,6 +701,11 @@ impl PyCall {
     /// Whether li.record() was called for this call.
     pub fn li_record(&self) -> bool {
         self.li_record_flag
+    }
+
+    /// What the script decided about capturing this call to the pcap spool.
+    pub fn capture_decision(&self) -> Option<crate::pcap_spool::CaptureDecision> {
+        self.capture_decision
     }
 
     /// Set the li_record flag (called by li.record(call)).
@@ -766,158 +792,6 @@ impl PyCall {
             Some(manager) => manager.source_in_group(group_name, source_ip),
             None => false,
         }
-    }
-
-    // --- CDR helper accessors (Rust-side, no PyResult) ---
-    //
-    // Mirror the `cdr_*` accessors on `PyRequest` so `cdr.write(call)` from a
-    // B2BUA handler produces the same record shape as `cdr.write(request)` from
-    // a proxy handler.  The B2BUA `Call` is always driven by the A-leg INVITE,
-    // so `cdr_method()` is INVITE and the URIs/Call-ID come off that INVITE.
-
-    /// SIP method string for CDR (always INVITE for a B2BUA call).
-    pub fn cdr_method(&self) -> String {
-        let message = match self.message.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => {
-                tracing::warn!("lock poisoned in cdr_method, using poisoned guard");
-                poisoned.into_inner()
-            }
-        };
-        match &message.start_line {
-            crate::sip::message::StartLine::Request(request_line) => {
-                request_line.method.as_str().to_string()
-            }
-            _ => "INVITE".to_string(),
-        }
-    }
-
-    /// Call-ID for CDR.
-    pub fn cdr_call_id(&self) -> String {
-        let message = match self.message.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => {
-                tracing::warn!("lock poisoned in cdr_call_id, using poisoned guard");
-                poisoned.into_inner()
-            }
-        };
-        message.headers.call_id().cloned().unwrap_or_default()
-    }
-
-    /// From URI string for CDR.
-    pub fn cdr_from_uri(&self) -> String {
-        let message = match self.message.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => {
-                tracing::warn!("lock poisoned in cdr_from_uri, using poisoned guard");
-                poisoned.into_inner()
-            }
-        };
-        message
-            .headers
-            .from()
-            .and_then(|v| crate::sip::headers::nameaddr::NameAddr::parse(v).ok())
-            .map(|na| na.uri.to_string())
-            .unwrap_or_default()
-    }
-
-    /// To URI string for CDR.
-    pub fn cdr_to_uri(&self) -> String {
-        let message = match self.message.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => {
-                tracing::warn!("lock poisoned in cdr_to_uri, using poisoned guard");
-                poisoned.into_inner()
-            }
-        };
-        message
-            .headers
-            .to()
-            .and_then(|v| crate::sip::headers::nameaddr::NameAddr::parse(v).ok())
-            .map(|na| na.uri.to_string())
-            .unwrap_or_default()
-    }
-
-    /// Request-URI string for CDR.
-    pub fn cdr_ruri(&self) -> String {
-        let message = match self.message.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => {
-                tracing::warn!("lock poisoned in cdr_ruri, using poisoned guard");
-                poisoned.into_inner()
-            }
-        };
-        match &message.start_line {
-            crate::sip::message::StartLine::Request(request_line) => {
-                request_line.request_uri.to_string()
-            }
-            _ => String::new(),
-        }
-    }
-
-    /// Source IP for CDR.
-    pub fn cdr_source_ip(&self) -> String {
-        self.source_ip.clone()
-    }
-
-    /// Transport name for CDR (the A-leg's arrival transport).
-    pub fn cdr_transport(&self) -> String {
-        self.transport_name.clone()
-    }
-
-    /// Candidate `cdr_sessions` key for this call's auto-emit CDR.
-    ///
-    /// A B2BUA call is tracked under its internal call UUID (both legs carry
-    /// different Call-IDs and resolve to one record), which is exactly what
-    /// `call.id` exposes.
-    pub fn cdr_session_key_candidates(&self) -> Vec<String> {
-        vec![self.id.clone()]
-    }
-
-    /// Candidate Rf-session storage keys for the CDR auto-stamp lookup.
-    ///
-    /// Mirrors [`PyRequest::cdr_rf_dialog_key_candidates`](super::request::PyRequest)
-    /// so a `cdr.write(call)` from a B2BUA handler is annotated with the same
-    /// `rf_session_id` / `rf_result_code` the proxy path stamps.
-    ///
-    /// The B2BUA record itself is keyed on the internal call UUID
-    /// (`rf_b2bua_key`), so that is offered first; the dialog-derived
-    /// candidates follow for a call whose Rf record was opened on the proxy
-    /// path (an AS leg, a call that changed mode mid-flight).
-    pub fn cdr_rf_dialog_key_candidates(&self) -> Vec<String> {
-        let message = match self.message.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => {
-                tracing::warn!(
-                    "lock poisoned in cdr_rf_dialog_key_candidates, using poisoned guard"
-                );
-                poisoned.into_inner()
-            }
-        };
-        let icid = message
-            .headers
-            .get("P-Charging-Vector")
-            .and_then(|v| crate::sip::headers::charging::ChargingVector::parse(v).icid);
-        let call_id = message.headers.call_id();
-        let from_tag = message
-            .headers
-            .from()
-            .and_then(|v| crate::sip::headers::nameaddr::NameAddr::parse(v).ok())
-            .and_then(|na| na.tag);
-        let to_tag = message
-            .headers
-            .to()
-            .and_then(|v| crate::sip::headers::nameaddr::NameAddr::parse(v).ok())
-            .and_then(|na| na.tag);
-
-        let mut keys = vec![crate::diameter::rf_service::rf_b2bua_key(&self.id)];
-        keys.extend(crate::diameter::rf_service::rf_lookup_candidates(
-            icid.as_deref(),
-            call_id.map(|s| s.as_str()),
-            from_tag.as_deref(),
-            to_tag.as_deref(),
-        ));
-        keys
     }
 
     /// Whether the script wants to preserve the A-leg Call-ID on the B-leg.
@@ -1847,7 +1721,23 @@ impl PyCall {
     ///         copy=["X-Operator-Tag"],
     ///         strip=["History-Info"],
     ///     )
-    #[pyo3(signature = (uri, timeout=30, max_duration=None, next_hop=None, flow=None, header_policy=None, copy=Vec::new(), strip=Vec::new(), translate=Vec::new(), route=Vec::new(), send_socket=None, auth_passthrough=false, number_policy=None, format=None))]
+    ///
+    /// `session_modification="barred"` is for a callee that fails the call on
+    /// any re-INVITE or UPDATE: siphon sends it none, asks it for no session
+    /// timer, and answers the caller's holds and re-offers itself.
+    /// `"allowed"` overrides a barring gateway; `None` (the default) leaves it
+    /// to `gateway.groups[].session_modification`. Another word is a
+    /// `ValueError`.
+    ///
+    /// `gateway_group="trunk-b"` sends the leg through that configured gateway
+    /// group: a member of it (lowest priority tier first, as an LCR route) is
+    /// the next hop while `uri` stays the Request-URI, and a 401/407 on the leg
+    /// is answered with that group's credentials alone. For two trunks on one
+    /// carrier host with different accounts, where the host cannot say which
+    /// account a call is for. A group that is not configured is a `ValueError`
+    /// and one with every member down a `RuntimeError`, each naming the group;
+    /// it does not combine with `next_hop` or `flow`.
+    #[pyo3(signature = (uri, timeout=30, max_duration=None, next_hop=None, flow=None, header_policy=None, copy=Vec::new(), strip=Vec::new(), translate=Vec::new(), route=Vec::new(), send_socket=None, auth_passthrough=false, number_policy=None, format=None, session_modification=None, gateway_group=None))]
     #[allow(clippy::too_many_arguments)]
     fn dial(
         &mut self,
@@ -1865,8 +1755,26 @@ impl PyCall {
         auth_passthrough: bool,
         number_policy: Option<&str>,
         format: Option<&str>,
+        session_modification: Option<&str>,
+        gateway_group: Option<String>,
     ) -> PyResult<()> {
         super::request::validate_send_socket(send_socket.as_deref())?;
+        if gateway_group.is_some() && flow.is_some() {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "call.dial(): gateway_group sends the leg to a member of the group, flow over a \
+                 registered phone's connection: name one",
+            ));
+        }
+        super::gateway_group::check_available(
+            "call.dial",
+            gateway_group.as_deref(),
+            next_hop,
+            super::gateway_group::running_manager(),
+        )?;
+        let session_modification = session_modification
+            .map(crate::b2bua::session_modification::SessionModification::named)
+            .transpose()
+            .map_err(pyo3::exceptions::PyValueError::new_err)?;
         super::call_media::refuse_dial_behind_early_answer(&self.id, false)?;
         let route = super::route_entries::route_set_from(&route)?;
         self.max_duration_secs = max_duration.or(self.max_duration_secs);
@@ -1891,6 +1799,8 @@ impl PyCall {
             route,
             send_socket,
             timeout,
+            session_modification,
+            gateway_group,
         };
         if auth_passthrough {
             self.auth_passthrough_flag = true;
@@ -2165,6 +2075,94 @@ impl PyCall {
         Ok(())
     }
 
+    /// Decide whether this call's SIP signalling is captured to the pcap spool
+    /// (`capture.pcap`), over the configured default and in either direction.
+    ///
+    /// Decide in `@b2bua.on_invite`: the INVITE is already held and is written
+    /// first, then every message follows, one file per leg named after its own
+    /// Call-ID, each with a JSON sidecar. The last call to `capture()` before
+    /// the handler returns wins.
+    ///
+    /// `media` left out follows `capture.pcap.default`: on `sip_and_media` the
+    /// call is captured with its media, on `sip` without. `media=False` forces
+    /// SIP only and `media=True` forces media, either way. `media=True` also
+    /// captures the call's media: the media engine writes the
+    /// RTP and RTCP of the call into a file of its own, and the two are merged
+    /// into each leg's file when the call ends (`capture.pcap.merge`). It needs
+    /// `media.backend: siphon-rtp`; on another engine it raises `RuntimeError`.
+    /// `payload` is a dict that overrides what the configured
+    /// `capture.pcap.media_payload` keeps, per kind of media:
+    /// `{"audio": "full" | "header_only", "dtmf": ..., "text": ...}`; a kind
+    /// left out keeps the configured value. Capturing with no `capture.pcap`
+    /// block configured raises `RuntimeError` too.
+    ///
+    /// Usage in Python:
+    ///   call.capture()          # capture this call, whatever the default
+    ///   call.capture(False)     # do not capture it, even with default: sip
+    ///   call.capture(media=True, payload={"audio": "full"})
+    #[pyo3(signature = (enabled=true, media=None, payload=None))]
+    fn capture(
+        &mut self,
+        enabled: bool,
+        media: Option<bool>,
+        payload: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        self.capture_decision = Some(super::pcap_capture::decide_for_call(
+            "call.capture",
+            enabled,
+            media,
+            payload,
+        )?);
+        Ok(())
+    }
+
+    /// Start capturing a call that is already up, from now on: the messages
+    /// before this call are not in the file. Takes effect at once, and may be
+    /// called from any handler of the call.
+    ///
+    /// `media` left out follows `capture.pcap.default`, as for
+    /// [`capture`](Self::capture); `media=True` starts the media capture on the
+    /// engine too (the call must
+    /// be anchored there; one that is not yet carries it on its offer), with
+    /// the same `payload` override as [`capture`](Self::capture). The media
+    /// before this call is not in the file either. It needs
+    /// `media.backend: siphon-rtp`; on another engine it raises
+    /// `RuntimeError`, and an engine that refuses the capture is logged.
+    ///
+    /// Usage in Python:
+    ///   call.capture_start()
+    ///   call.capture_start(media=True)
+    #[pyo3(signature = (media=None, payload=None))]
+    fn capture_start(
+        &mut self,
+        media: Option<bool>,
+        payload: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        let override_ = super::pcap_capture::decide_start("call.capture_start", media, payload)?;
+        let a_leg_call_id = self.li_call_id();
+        crate::pcap_spool::start_b2bua_capture(&a_leg_call_id, override_)
+            .map_err(|error| pyo3::exceptions::PyRuntimeError::new_err(error.to_string()))?;
+        if override_.is_some() {
+            crate::dispatcher::b2bua_capture_media_start(&a_leg_call_id);
+        }
+        Ok(())
+    }
+
+    /// Stop capturing this call: its file is finished (renamed to `.pcap`) a
+    /// moment later, and the media engine is told to end the media capture so
+    /// its file is closed and merged in. A no-op for a call that is not being
+    /// captured.
+    ///
+    /// Usage in Python:
+    ///   call.capture_stop()
+    fn capture_stop(&mut self) {
+        self.capture_decision = Some(crate::pcap_spool::CaptureDecision::sip(false));
+        let a_leg_call_id = self.li_call_id();
+        if crate::pcap_spool::stop_capture(&a_leg_call_id) {
+            crate::dispatcher::b2bua_capture_media_stop(&a_leg_call_id);
+        }
+    }
+
     /// Terminate the call (send BYE to both legs).
     fn terminate(&mut self) {
         self.action = CallAction::Terminate;
@@ -2196,14 +2194,24 @@ impl PyCall {
     /// itself), `"uas"` (the callee itself, siphon the caller) or `"b2bua"`
     /// (siphon both). Anything else raises `ValueError`.
     ///
+    /// `call.session_timer("off")` runs none on this call, whatever the block
+    /// says: no `Session-Expires` is asked or granted on any of its legs, so no
+    /// refresh is ever due. A leg facing a peer that bars session modification
+    /// runs none either way (`gateway.groups[].session_modification`).
+    ///
     /// Usage in Python:
     ///   call.session_timer(expires=1800, min_se=90, refresher="b2bua")
-    #[pyo3(signature = (expires=1800, min_se=90, refresher="b2bua"))]
-    pub fn session_timer(&mut self, expires: u32, min_se: u32, refresher: &str) -> PyResult<()> {
-        self.session_timer_override = Some(
-            SessionTimerOverride::named(expires, min_se, refresher)
-                .map_err(pyo3::exceptions::PyValueError::new_err)?,
-        );
+    ///   call.session_timer("off")
+    #[pyo3(signature = (expires=None, min_se=90, refresher="b2bua"))]
+    pub fn session_timer(
+        &mut self,
+        expires: Option<&Bound<'_, PyAny>>,
+        min_se: u32,
+        refresher: &str,
+    ) -> PyResult<()> {
+        self.session_timer_override = Some(super::call_session_timer::setting(
+            expires, min_se, refresher,
+        )?);
         Ok(())
     }
 
@@ -2830,12 +2838,23 @@ impl PyCall {
     /// `ValueError`; a REFER that is no longer awaiting a decision raises
     /// `RuntimeError`.
     ///
+    /// A `"terminate"` transfer whose surviving party bars session modification
+    /// on a call whose media is not anchored raises `ValueError` starting
+    /// `session_modification_barred`: that party's media could follow the
+    /// target only by a re-INVITE to it, so nothing is dialled.
+    ///
     ///   @b2bua.on_refer
     ///   async def on_refer(call):
     ///       call.accept_refer(mode="script")       # 202 + NOTIFY 100 now
     ///       code = await add_to_conference(call.refer_to)
     ///       b2bua.complete_refer(call.call_id, code)
-    #[pyo3(signature = (target=None, next_hop=None, mode=None, profile=None, number_policy=None, format=None, timeout=None))]
+    ///
+    /// `gateway_group` sends the new leg through that gateway group, as on
+    /// `call.dial()`: a member of it is the next hop, the leg answers its
+    /// challenges as that group's account, and an unknown group is a
+    /// `ValueError`, one with every member down a `RuntimeError`. Terminate
+    /// mode only, and never with `next_hop`.
+    #[pyo3(signature = (target=None, next_hop=None, mode=None, profile=None, number_policy=None, format=None, timeout=None, gateway_group=None))]
     #[allow(clippy::too_many_arguments)]
     fn accept_refer(
         &mut self,
@@ -2846,16 +2865,18 @@ impl PyCall {
         number_policy: Option<&str>,
         format: Option<&str>,
         timeout: Option<u32>,
+        gateway_group: Option<String>,
     ) -> PyResult<()> {
         if mode == Some("script") {
             if target.is_some()
                 || next_hop.is_some()
+                || gateway_group.is_some()
                 || profile.is_some()
                 || number_policy.is_some()
                 || format.is_some()
             {
                 return Err(pyo3::exceptions::PyValueError::new_err(
-                    "accept_refer(mode=\"script\") dials nothing: target, next_hop, profile, number_policy and format do not apply",
+                    "accept_refer(mode=\"script\") dials nothing: target, next_hop, gateway_group, profile, number_policy and format do not apply",
                 ));
             }
             return match crate::dispatcher::b2bua_accept_refer_script(&self.id, timeout) {
@@ -2890,12 +2911,33 @@ impl PyCall {
         // re-resolves once it has the triggered INVITE to apply it to.
         let number_shape = super::numbers::NumberShape::from_args(number_policy, format)?;
         let _ = super::numbers::resolve_dial_shape(number_shape.as_ref())?;
+        if gateway_group.is_some() && mode == Some(ReferMode::Transparent) {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "accept_refer(mode=\"transparent\") relays the REFER and dials no leg: \
+                 gateway_group applies to mode=\"terminate\"",
+            ));
+        }
+        super::gateway_group::check_available(
+            "call.accept_refer",
+            gateway_group.as_deref(),
+            next_hop.as_deref(),
+            super::gateway_group::running_manager(),
+        )?;
+        // A transfer siphon would dial toward a survivor whose media it cannot
+        // move without a re-INVITE is refused now, not after the 202.
+        if let Some(reason) = crate::dispatcher::b2bua_accept_refer_refusal(&self.id, mode) {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "{}: {reason}",
+                crate::b2bua::session_modification::SESSION_MODIFICATION_BARRED
+            )));
+        }
         self.action = CallAction::AcceptRefer {
             target,
             next_hop,
             mode,
             profile,
             number_shape,
+            gateway_group,
         };
         Ok(())
     }
@@ -2947,6 +2989,7 @@ impl PyCall {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pcap_spool::CaptureDecision;
     use crate::sip::builder::SipMessageBuilder;
     use crate::sip::message::Method;
     use crate::sip::uri::SipUri;
@@ -3731,6 +3774,8 @@ mod tests {
             false,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -3742,6 +3787,8 @@ mod tests {
                 route: vec![],
                 send_socket: None,
                 timeout: 30,
+                session_modification: None,
+                gateway_group: None,
             }
         );
         // No policy kwargs → no input captured (existing scripts pay zero cost)
@@ -3770,6 +3817,8 @@ mod tests {
             vec!["<sip:scscf.ims.mnc01.mcc001.3gppnetwork.org:6060;lr>".to_string()],
             None,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -3804,6 +3853,8 @@ mod tests {
                 route.into_iter().map(str::to_string).collect(),
                 None,
                 false,
+                None,
+                None,
                 None,
                 None,
             )
@@ -3880,6 +3931,8 @@ mod tests {
             false,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -3891,8 +3944,163 @@ mod tests {
                 route: vec![],
                 send_socket: None,
                 timeout: 30,
+                session_modification: None,
+                gateway_group: None,
             }
         );
+    }
+
+    /// `call.dial(gateway_group=…)` and `call.accept_refer(gateway_group=…)`
+    /// carry a configured group onto the action; a group that is not
+    /// configured is a `ValueError`, one with no member up a `RuntimeError`, a
+    /// group beside `next_hop` a `ValueError`. Run in its own process: the
+    /// gateway manager is process-global.
+    #[test]
+    fn call_dial_and_accept_refer_take_a_gateway_group() {
+        crate::own_process::run(
+            concat!(
+                module_path!(),
+                "::call_dial_and_accept_refer_take_a_gateway_group"
+            ),
+            dial_and_accept_refer_take_a_gateway_group,
+        );
+    }
+
+    fn dial_and_accept_refer_take_a_gateway_group() {
+        use crate::gateway::{Algorithm, Destination, DispatcherGroup, DispatcherManager};
+        let manager = DispatcherManager::new();
+        for (name, address) in [
+            ("trunk-b", "198.51.100.10:5060"),
+            ("trunk-down", "198.51.100.11:5060"),
+        ] {
+            manager.add_group(DispatcherGroup::new(
+                name.to_string(),
+                Algorithm::Weighted,
+                vec![Destination::new(
+                    format!("sip:{address}"),
+                    address.parse().expect("a literal address"),
+                    crate::transport::Transport::Udp,
+                    1,
+                    1,
+                )],
+            ));
+        }
+        manager
+            .get_group("trunk-down")
+            .expect("the group was just added")
+            .mark_down("sip:198.51.100.11:5060");
+        crate::script::api::set_gateway_manager(Arc::new(manager));
+        Python::initialize();
+
+        let new_call = || {
+            PyCall::new(
+                "test-id".to_string(),
+                Arc::new(Mutex::new(make_invite())),
+                "192.0.2.1".to_string(),
+                "udp".to_string(),
+            )
+        };
+        let dial = |call: &mut PyCall, group: &str, next_hop: Option<&str>| {
+            call.dial(
+                "sip:+15550100077@carrier.example",
+                30,
+                None,
+                next_hop,
+                None,
+                None,
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                None,
+                false,
+                None,
+                None,
+                None,
+                Some(group.to_string()),
+            )
+        };
+
+        let mut call = new_call();
+        dial(&mut call, "trunk-b", None).expect("a configured group dials");
+        assert!(matches!(
+            call.action(),
+            CallAction::Dial { gateway_group: Some(group), next_hop: None, .. } if group == "trunk-b"
+        ));
+        let mut call = new_call();
+        call.accept_refer(
+            None,
+            None,
+            Some("terminate"),
+            None,
+            None,
+            None,
+            None,
+            Some("trunk-b".to_string()),
+        )
+        .expect("a configured group accepts");
+        assert!(matches!(
+            call.action(),
+            CallAction::AcceptRefer { gateway_group: Some(group), .. } if group == "trunk-b"
+        ));
+
+        Python::attach(|python| {
+            let refusals = [
+                (
+                    dial(&mut new_call(), "trunk-z", None),
+                    "ValueError",
+                    "trunk-z",
+                ),
+                (
+                    dial(&mut new_call(), "trunk-down", None),
+                    "RuntimeError",
+                    "trunk-down",
+                ),
+                (
+                    dial(&mut new_call(), "trunk-b", Some("sip:198.51.100.9")),
+                    "ValueError",
+                    "next_hop",
+                ),
+                (
+                    new_call().accept_refer(
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some("trunk-z".to_string()),
+                    ),
+                    "ValueError",
+                    "trunk-z",
+                ),
+                (
+                    new_call().accept_refer(
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some("trunk-down".to_string()),
+                    ),
+                    "RuntimeError",
+                    "trunk-down",
+                ),
+            ];
+            for (result, kind, named) in refusals {
+                let error = result.expect_err("the group is refused");
+                let is_kind = if kind == "ValueError" {
+                    error.is_instance_of::<pyo3::exceptions::PyValueError>(python)
+                } else {
+                    error.is_instance_of::<pyo3::exceptions::PyRuntimeError>(python)
+                };
+                assert!(is_kind, "{kind} expected: {error}");
+                assert!(error.to_string().contains(named), "{error}");
+            }
+        });
     }
 
     #[test]
@@ -3917,6 +4125,8 @@ mod tests {
             vec![],
             None,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -3958,6 +4168,8 @@ mod tests {
             vec![],
             Some("udp:10.0.0.1:5060".to_string()),
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -4003,6 +4215,8 @@ mod tests {
             false,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
         assert_eq!(call.max_duration_secs(), Some(3600));
@@ -4026,6 +4240,8 @@ mod tests {
                 vec![],
                 None,
                 false,
+                None,
+                None,
                 None,
                 None,
             )
@@ -4052,6 +4268,8 @@ mod tests {
             vec![],
             None,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -4116,6 +4334,104 @@ mod tests {
     }
 
     #[test]
+    fn capture_records_the_decision_in_either_direction() {
+        crate::pcap_spool::test_support::install_global();
+        let mut call = dialing_call();
+        assert_eq!(call.capture_decision(), None);
+        call.capture(true, None, None).expect("capture on");
+        assert_eq!(
+            call.capture_decision(),
+            Some(CaptureDecision::sip(true).per_leg())
+        );
+        call.capture(false, None, None).expect("capture off");
+        assert_eq!(
+            call.capture_decision(),
+            Some(CaptureDecision::sip(false).per_leg()),
+            "the last call wins"
+        );
+    }
+
+    #[test]
+    fn capture_stop_turns_the_capture_off_for_the_call() {
+        crate::pcap_spool::test_support::install_global();
+        let mut call = dialing_call();
+        call.capture(true, None, None).expect("capture on");
+        call.capture_stop();
+        assert_eq!(call.capture_decision(), Some(CaptureDecision::sip(false)));
+    }
+
+    #[test]
+    fn capture_with_media_records_the_decision_and_its_payload() {
+        crate::pcap_spool::test_support::install_global();
+        Python::attach(|py| {
+            let call = Py::new(py, dialing_call()).expect("a call object");
+            let call = call.bind(py);
+            let payload = PyDict::new(py);
+            payload.set_item("audio", "full").expect("item");
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("media", true).expect("kwarg");
+            kwargs.set_item("payload", payload).expect("kwarg");
+            call.call_method("capture", (), Some(&kwargs))
+                .expect("media capture is available");
+            let borrowed = call.cast::<PyCall>().expect("a Call").borrow();
+            let decision = borrowed.capture_decision().expect("a decision");
+            assert!(decision.wants_media());
+            assert_eq!(
+                decision.payload.audio,
+                Some(crate::pcap_spool::CapturePayload::Full)
+            );
+        });
+    }
+
+    #[test]
+    fn capture_refuses_a_payload_without_media_and_a_bad_payload() {
+        crate::pcap_spool::test_support::install_global();
+        Python::attach(|py| {
+            let call = Py::new(py, dialing_call()).expect("a call object");
+            let call = call.bind(py);
+            for method in ["capture", "capture_start"] {
+                let named = PyDict::new(py);
+                named.set_item("audio", "full").expect("item");
+                let kwargs = PyDict::new(py);
+                kwargs.set_item("payload", named).expect("kwarg");
+                call.call_method(method, (), Some(&kwargs))
+                    .expect_err("payload needs media=True");
+
+                let bad = PyDict::new(py);
+                bad.set_item("video", "full").expect("item");
+                let kwargs = PyDict::new(py);
+                kwargs.set_item("media", true).expect("kwarg");
+                kwargs.set_item("payload", bad).expect("kwarg");
+                call.call_method(method, (), Some(&kwargs))
+                    .expect_err("video is not captured");
+            }
+            let borrowed = call.cast::<PyCall>().expect("a Call").borrow();
+            assert_eq!(
+                borrowed.capture_decision(),
+                None,
+                "a refusal decides nothing"
+            );
+        });
+    }
+
+    #[test]
+    fn capture_is_refused_loudly_when_no_spool_is_configured() {
+        // `enabled=False` never needs a spool; asking to capture does. This
+        // process has none unless a sibling test installed one, so look at the
+        // message only when it is absent.
+        let mut call = dialing_call();
+        call.capture(false, None, None)
+            .expect("opting out always works");
+        if !crate::pcap_spool::is_configured() {
+            let error = call
+                .capture(true, None, None)
+                .expect_err("nowhere to write");
+            assert!(error.to_string().contains("capture.pcap is not configured"));
+            assert_eq!(call.capture_decision(), Some(CaptureDecision::sip(false)));
+        }
+    }
+
+    #[test]
     fn call_dial_rejects_malformed_send_socket() {
         let message = Arc::new(Mutex::new(make_invite()));
         let mut call = PyCall::new(
@@ -4137,6 +4453,8 @@ mod tests {
             vec![],
             Some("not-a-socket".to_string()),
             false,
+            None,
+            None,
             None,
             None,
         );
@@ -4166,7 +4484,7 @@ mod tests {
             inbound_connection_id: None,
             params: Vec::new(),
             kind: crate::registrar::ContactKind::Ue,
-            auth_user: None,
+            auth: None,
         };
         super::super::registrar::PyContact::from_rust_contact(&contact)
     }
@@ -4409,6 +4727,8 @@ mod tests {
             true,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
         assert!(call.auth_passthrough(), "auth_passthrough flag must be set");
@@ -4452,6 +4772,8 @@ mod tests {
             vec![],
             None,
             true,
+            None,
+            None,
             None,
             None,
         )
@@ -4498,6 +4820,8 @@ mod tests {
             vec![],
             None,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -4564,24 +4888,43 @@ mod tests {
         );
         assert!(call.session_timer_override().is_none());
 
-        call.session_timer(3600, 120, "UAS")
-            .expect("a refresher siphon negotiates");
-        let override_config = call.session_timer_override().unwrap();
-        assert_eq!(override_config.session_expires, 3600);
-        assert_eq!(override_config.min_se, 120);
-        assert_eq!(
-            override_config.refresher,
-            crate::config::SessionRefresher::Uas
-        );
+        Python::initialize();
+        Python::attach(|python| {
+            let seconds = |value: u32| value.into_pyobject(python).expect("an int");
+            call.session_timer(Some(seconds(3600).as_any()), 120, "UAS")
+                .expect("a refresher siphon negotiates");
+            let override_config = call
+                .session_timer_override()
+                .and_then(|setting| setting.timer())
+                .unwrap();
+            assert_eq!(override_config.session_expires, 3600);
+            assert_eq!(override_config.min_se, 120);
+            assert_eq!(
+                override_config.refresher,
+                crate::config::SessionRefresher::Uas
+            );
 
-        // A refresher siphon cannot negotiate is refused, and the override set
-        // before it stands.
-        assert!(call.session_timer(1800, 90, "sometimes").is_err());
-        assert_eq!(
-            call.session_timer_override()
-                .map(|config| config.session_expires),
-            Some(3600)
-        );
+            // A refresher siphon cannot negotiate is refused, and the override set
+            // before it stands.
+            assert!(call
+                .session_timer(Some(seconds(1800).as_any()), 90, "sometimes")
+                .is_err());
+            assert_eq!(
+                call.session_timer_override()
+                    .and_then(|setting| setting.timer())
+                    .map(|config| config.session_expires),
+                Some(3600)
+            );
+
+            // "off" replaces it with no timer at all.
+            let off = pyo3::types::PyString::new(python, "off");
+            call.session_timer(Some(off.as_any()), 90, "b2bua")
+                .expect("off");
+            assert_eq!(
+                call.session_timer_override(),
+                Some(&crate::b2bua::session_timer::SessionTimerSetting::Off)
+            );
+        });
     }
 
     #[test]
@@ -4604,17 +4947,27 @@ mod tests {
                     None,
                     None,
                     None,
+                    None,
                 )
                 .expect_err("script mode dials nothing");
             assert!(refused.to_string().contains("dials nothing"), "{refused}");
             let refused = call
-                .accept_refer(None, None, Some("terminate"), None, None, None, Some(30))
+                .accept_refer(
+                    None,
+                    None,
+                    Some("terminate"),
+                    None,
+                    None,
+                    None,
+                    Some(30),
+                    None,
+                )
                 .expect_err("timeout is script mode's");
             assert!(refused.to_string().contains("timeout"), "{refused}");
             // No REFER awaiting a decision (no dispatcher here): never a
             // silent success.
             let refused = call
-                .accept_refer(None, None, Some("script"), None, None, None, None)
+                .accept_refer(None, None, Some("script"), None, None, None, None, None)
                 .expect_err("nothing to accept");
             assert!(refused.is_instance_of::<pyo3::exceptions::PyRuntimeError>(_py));
             assert_eq!(call.action(), &CallAction::None);
@@ -4630,7 +4983,7 @@ mod tests {
             "10.0.0.1".to_string(),
             "udp".to_string(),
         );
-        call.accept_refer(None, None, None, None, None, None, None)
+        call.accept_refer(None, None, None, None, None, None, None, None)
             .unwrap();
         assert_eq!(
             call.action(),
@@ -4640,6 +4993,7 @@ mod tests {
                 mode: None,
                 profile: None,
                 number_shape: None,
+                gateway_group: None,
             }
         );
     }
@@ -4661,6 +5015,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -4671,6 +5026,7 @@ mod tests {
                 mode: Some(ReferMode::Transparent),
                 profile: None,
                 number_shape: None,
+                gateway_group: None,
             }
         );
     }
@@ -4684,7 +5040,7 @@ mod tests {
             "10.0.0.1".to_string(),
             "udp".to_string(),
         );
-        call.accept_refer(None, None, Some("terminate"), None, None, None, None)
+        call.accept_refer(None, None, Some("terminate"), None, None, None, None, None)
             .unwrap();
         assert_eq!(
             call.action(),
@@ -4694,6 +5050,7 @@ mod tests {
                 mode: Some(ReferMode::Terminate),
                 profile: None,
                 number_shape: None,
+                gateway_group: None,
             }
         );
     }
@@ -4743,6 +5100,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -4753,6 +5111,7 @@ mod tests {
                 mode: Some(ReferMode::Terminate),
                 profile: Some("rtp_passthrough".to_string()),
                 number_shape: None,
+                gateway_group: None,
             }
         );
     }
@@ -4766,7 +5125,7 @@ mod tests {
             "10.0.0.1".to_string(),
             "udp".to_string(),
         );
-        let result = call.accept_refer(None, None, Some("bridge"), None, None, None, None);
+        let result = call.accept_refer(None, None, Some("bridge"), None, None, None, None, None);
         assert!(result.is_err());
         // The invalid call must not have mutated the action.
         assert_eq!(call.action(), &CallAction::None);
@@ -4785,7 +5144,7 @@ mod tests {
             "10.0.0.1".to_string(),
             "udp".to_string(),
         );
-        let result = call.accept_refer(None, None, None, None, Some("nope@2026"), None, None);
+        let result = call.accept_refer(None, None, None, None, Some("nope@2026"), None, None, None);
         assert!(result.is_err());
         assert_eq!(call.action(), &CallAction::None);
     }
@@ -4812,6 +5171,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -4822,6 +5182,7 @@ mod tests {
                 mode: Some(ReferMode::Terminate),
                 profile: None,
                 number_shape: None,
+                gateway_group: None,
             }
         );
     }

@@ -10,20 +10,8 @@ use crate::dispatcher::*;
 /// pools). `None` when the group is unknown or entirely down — the caller skips
 /// that carrier. The transport is baked into the URI so a TLS/TCP carrier pool
 /// routes over the right protocol even if the configured URI omitted it.
-pub fn b2bua_resolve_gateway_member(group: &str) -> Option<String> {
-    let manager = crate::script::api::gateway_manager()?;
-    let destination = manager.select(group, None, None)?;
-    let uri = destination.uri.clone();
-    if destination.transport == crate::transport::Transport::Udp
-        || uri.to_ascii_lowercase().contains("transport=")
-    {
-        Some(uri)
-    } else {
-        Some(format!(
-            "{uri};transport={}",
-            destination.transport.to_string().to_ascii_lowercase()
-        ))
-    }
+pub fn b2bua_resolve_gateway_member(group: &str, state: &DispatcherState) -> Option<String> {
+    state.gateway.as_ref()?.member_next_hop(group).ok()
 }
 
 /// Whether a carrier's failure `status` should trigger LCR failover to the next
@@ -38,7 +26,7 @@ pub fn b2bua_status_reroutes(call_id: &str, status: u16, state: &DispatcherState
             return route.reroute_causes.contains(&status);
         }
         if let Some(group) = route.gateway_group.as_deref() {
-            if let Some(manager) = crate::script::api::gateway_manager() {
+            if let Some(manager) = state.gateway.as_ref() {
                 let group_causes = manager.group_reroute_causes(group);
                 if !group_causes.is_empty() {
                     return group_causes.contains(&status);
@@ -431,7 +419,21 @@ pub fn b2bua_advance_route_with_numbers(
         let group_member = route
             .gateway_group
             .as_deref()
-            .and_then(b2bua_resolve_gateway_member);
+            .and_then(|group| b2bua_resolve_gateway_member(group, state));
+        // A `dial` target that named its group goes through that group or not
+        // at all: its URI is a number at the carrier, not a host to fall back
+        // to, and a leg sent there would answer no challenge as the group's
+        // account. The attempt is burned like a carrier with nothing to dial.
+        if route.gateway_group_required && group_member.is_none() {
+            warn!(
+                call_id = %call_id,
+                carrier = %route.carrier_id,
+                group = route.gateway_group.as_deref().unwrap_or_default(),
+                "dial: gateway group unknown or all members down — target skipped",
+            );
+            b2bua_record_undialed_carrier(call_id, &route, &mut burned, state);
+            continue;
+        }
         if route.gateway_group.is_some() && group_member.is_none() {
             warn!(
                 call_id = %call_id,
@@ -440,6 +442,14 @@ pub fn b2bua_advance_route_with_numbers(
                 "LCR: gateway group unknown or all members down — falling back to next_hop / skipping carrier",
             );
         }
+        // A leg sent to a group member answers challenges with that group's
+        // credentials alone; a leg on an explicit next_hop names no group. A
+        // target's own credentials outrank either.
+        let group = route
+            .gateway_group
+            .as_deref()
+            .filter(|_| group_member.is_some());
+        let leg_auth = crate::b2bua::leg_auth::LegAuth::new(group, route.credentials.clone());
         let next_hop = group_member.or_else(|| route.next_hop.clone());
         if next_hop.is_none() && route.ruri.is_none() {
             debug!(
@@ -530,8 +540,10 @@ pub fn b2bua_advance_route_with_numbers(
             route.contact_host.as_deref(),
             route.contact_user.as_deref(),
             route.verify_server,
+            route.session_modification,
             &extra_headers,
             !route.route.is_empty() && !route.named_route,
+            &leg_auth,
             state,
         );
         if !sent {
@@ -704,7 +716,7 @@ mod tests {
             inbound_connection_id: Some(connection_id),
             params: Vec::new(),
             kind: ContactKind::Ue,
-            auth_user: None,
+            auth: None,
         };
         let binding_flow = PyContact::from_rust_contact(&contact)
             .flow()

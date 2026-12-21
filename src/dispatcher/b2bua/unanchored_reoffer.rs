@@ -37,7 +37,7 @@ use crate::b2bua::reoffer::ReofferDecision;
 use crate::dispatcher::*;
 
 /// The `o=` line of `sdp`, which names a session description and its version.
-fn origin_line(sdp: &[u8]) -> Option<&[u8]> {
+pub(super) fn origin_line(sdp: &[u8]) -> Option<&[u8]> {
     sdp.split(|byte| *byte == b'\n')
         .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
         .find(|line| line.starts_with(b"o="))

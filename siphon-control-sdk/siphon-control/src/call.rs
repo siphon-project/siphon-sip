@@ -8,82 +8,20 @@
 use pyo3::prelude::*;
 
 use siphon_control_client::sip::{
-    Call as RustCall, CallerContact, DialOptions, Dialing, DtmfOptions, PlayOptions, RecordOptions,
-    ResponseOptions, Ringback, StreamOptions, TransferDial, TransferTarget,
+    Call as RustCall, CallerContact, DialOptions, DtmfOptions, PlayOptions, RecordOptions,
+    ResponseOptions, StreamMode, StreamOptions, TransferDial,
 };
 
 use crate::args::{
     build_play_source, extract_dial_offer, extract_dial_on_answer, extract_dial_strategy,
     extract_dial_targets, extract_headers, extract_play_repeat, extract_privacy,
     extract_record_channels, extract_record_direction, extract_record_format, extract_route_target,
-    extract_stream_channels, extract_stream_direction, extract_stream_mode, optional_media_flags,
-    parse_peer_hangup,
+    extract_source_options, extract_stream_channels, extract_stream_direction,
+    extract_stream_metadata, extract_stream_mode, optional_media_flags, parse_peer_hangup,
+    transfer_target,
 };
+use crate::replies::dialing_to_json;
 use crate::{attach_if_running, interpreter_gone, json_to_py, optional_json, to_pyerr};
-
-/// The target of a transfer verb: a URI, or a registered AoR — never both.
-/// `route` is the route set of a URI target's INVITE: an AoR follows its own
-/// binding's Path, and with no target the Refer-To is dialled as the referrer
-/// wrote it, so a route set beside either is refused rather than dropped.
-fn transfer_target(
-    verb: &str,
-    target: Option<String>,
-    aor: Option<String>,
-    route: Option<Vec<String>>,
-) -> PyResult<Option<TransferTarget>> {
-    let route = route.unwrap_or_default();
-    match (target, aor) {
-        (Some(_), Some(_)) => Err(pyo3::exceptions::PyValueError::new_err(format!(
-            "{verb} takes a target URI or aor=, not both"
-        ))),
-        (Some(uri), None) if route.is_empty() => Ok(Some(TransferTarget::Uri(uri))),
-        (Some(uri), None) => Ok(Some(TransferTarget::uri_routed(uri, route))),
-        (None, Some(_)) if !route.is_empty() => {
-            Err(pyo3::exceptions::PyValueError::new_err(format!(
-                "{verb} route= applies to a target URI: an aor= routes each contact over its \
-                 own binding's Path"
-            )))
-        }
-        (None, Some(aor)) => Ok(Some(TransferTarget::Aor(aor))),
-        (None, None) if !route.is_empty() => Err(pyo3::exceptions::PyValueError::new_err(format!(
-            "{verb} route= needs the target URI it is the route set of"
-        ))),
-        (None, None) => Ok(None),
-    }
-}
-
-/// The dict `dial` resolves to. The bridge fields are added only for a bridge
-/// dial, so a connecting dial's dict keeps the four keys it always had.
-fn dialing_to_json(dialing: &Dialing) -> serde_json::Value {
-    let mut value = serde_json::json!({
-        "channel": dialing.channel,
-        "targets": dialing.targets,
-        "strategy": dialing.strategy,
-        "timeout": dialing.timeout_secs,
-    });
-    if let (Some(on_answer), Some(fields)) = (&dialing.on_answer, value.as_object_mut()) {
-        fields.insert("on_answer".into(), serde_json::json!(on_answer));
-        fields.insert("group_id".into(), serde_json::json!(dialing.group_id));
-        fields.insert(
-            "total_timeout".into(),
-            serde_json::json!(dialing.total_timeout_secs),
-        );
-        let ringback = match &dialing.ringback {
-            Some(Ringback::Default) => serde_json::json!(true),
-            Some(Ringback::Silent) => serde_json::json!(false),
-            Some(Ringback::Tone(tone)) => serde_json::json!(tone),
-            None => serde_json::Value::Null,
-        };
-        fields.insert("ringback".into(), ringback);
-        // Only when the server named one, so an older server's reply keeps the
-        // keys it always had.
-        if let Some(offer) = dialing.offer {
-            fields.insert("offer".into(), serde_json::json!(offer.as_str()));
-        }
-        fields.insert("branches".into(), serde_json::json!(dialing.branches));
-    }
-    value
-}
 
 /// A handed-over SIP call. Async methods return awaitables.
 #[pyclass(module = "siphon_control", name = "Call")]
@@ -471,8 +409,13 @@ impl Call {
     /// `number_policy` names a number policy configured on the server for the
     /// numbers in that leg's identity headers, and `format` gives one format
     /// instead (`"e164"`, `"plain"`, `"international"`, `"national"`); the
-    /// server refuses the two together. All of these
-    /// and `aor` apply to `mode="terminate"`; `"transparent"` dials no leg.
+    /// server refuses the two together. `contact_host` / `contact_user` name
+    /// siphon's Contact on that leg, as on a `dial` target. `gateway_group`
+    /// sends that leg through a member of the configured gateway group, as its
+    /// account, and `credentials` answers its challenges, as on a `dial`
+    /// target (neither with `aor`, nor a group with `next_hop`). All of
+    /// these and `aor` apply to `mode="terminate"`; `"transparent"` dials no
+    /// leg.
     ///
     /// `mode="controller"` is the transfer this app carries out itself: the
     /// server answers `202`, sends the first sipfrag NOTIFY and dials nothing.
@@ -486,7 +429,8 @@ impl Call {
     #[pyo3(signature = (
         target=None, next_hop=None, mode=None, profile=None, *, aor=None, from_uri=None,
         from_display=None, p_asserted_identity=None, privacy=None, headers=None, timeout=None,
-        number_policy=None, format=None, route=None,
+        number_policy=None, format=None, route=None, contact_host=None, contact_user=None,
+        session_modification=None, gateway_group=None, credentials=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn accept_refer<'py>(
@@ -506,11 +450,18 @@ impl Call {
         number_policy: Option<String>,
         format: Option<String>,
         route: Option<Vec<String>>,
+        contact_host: Option<String>,
+        contact_user: Option<String>,
+        session_modification: Option<String>,
+        gateway_group: Option<String>,
+        credentials: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         if mode.as_deref() == Some("controller") {
             let dials_a_leg = target.is_some()
                 || aor.is_some()
                 || next_hop.is_some()
+                || gateway_group.is_some()
+                || credentials.is_some()
                 || profile.is_some()
                 || from_uri.is_some()
                 || from_display.is_some()
@@ -519,7 +470,9 @@ impl Call {
                 || headers.is_some()
                 || number_policy.is_some()
                 || format.is_some()
-                || route.is_some();
+                || route.is_some()
+                || contact_host.is_some()
+                || contact_user.is_some();
             if dials_a_leg {
                 return Err(pyo3::exceptions::PyValueError::new_err(
                     "accept_refer mode \"controller\" dials no leg: it takes timeout only",
@@ -546,10 +499,12 @@ impl Call {
             privacy: extract_privacy("accept_refer", privacy)?,
             number_policy,
             format,
-            headers: headers
-                .map(|headers| extract_headers(&headers))
-                .transpose()?
-                .unwrap_or_default(),
+            headers: crate::args::optional_headers(headers)?,
+            contact_host,
+            contact_user,
+            session_modification: crate::args::session_modification_named(session_modification)?,
+            gateway_group,
+            credentials: crate::credentials::extract_credentials(credentials.as_ref())?,
         };
         let call = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
@@ -713,15 +668,21 @@ impl Call {
     /// the leg's own route set is the 2xx's Record-Route. It needs `target` and
     /// refuses `aor=` (`ValueError`). `from_uri`,
     /// `from_display`, `p_asserted_identity`, `privacy` and `headers` are the
-    /// identity arguments `dial` takes, for the new leg. `number_policy` names
+    /// identity arguments `dial` takes, for the new leg, and
+    /// `session_modification="barred"` never sends it a re-INVITE or UPDATE.
+    /// `number_policy` names
     /// a number policy configured on the server for the numbers in its
     /// identity headers, and `format` gives one format instead (`"e164"`,
     /// `"plain"`, `"international"`, `"national"`); the server refuses the two
-    /// together.
+    /// together. `contact_host` / `contact_user` name siphon's Contact on the
+    /// new leg, as on a `dial` target, and `gateway_group` sends it through a
+    /// member of that configured gateway group, as its account (not with
+    /// `next_hop` or `aor`).
     #[pyo3(signature = (
         target=None, next_hop=None, replace_a_leg=None, profile=None, timeout=None, *, aor=None,
         from_uri=None, from_display=None, p_asserted_identity=None, privacy=None, headers=None,
-        number_policy=None, format=None, route=None,
+        number_policy=None, format=None, route=None, contact_host=None, contact_user=None,
+        session_modification=None, gateway_group=None, credentials=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn replace_peer<'py>(
@@ -741,6 +702,11 @@ impl Call {
         number_policy: Option<String>,
         format: Option<String>,
         route: Option<Vec<String>>,
+        contact_host: Option<String>,
+        contact_user: Option<String>,
+        session_modification: Option<String>,
+        gateway_group: Option<String>,
+        credentials: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let Some(target) = transfer_target("replace_peer", target, aor, route)? else {
             return Err(pyo3::exceptions::PyValueError::new_err(
@@ -755,10 +721,12 @@ impl Call {
             privacy: extract_privacy("replace_peer", privacy)?,
             number_policy,
             format,
-            headers: headers
-                .map(|headers| extract_headers(&headers))
-                .transpose()?
-                .unwrap_or_default(),
+            headers: crate::args::optional_headers(headers)?,
+            contact_host,
+            contact_user,
+            session_modification: crate::args::session_modification_named(session_modification)?,
+            gateway_group,
+            credentials: crate::credentials::extract_credentials(credentials.as_ref())?,
         };
         let call = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
@@ -1089,6 +1057,13 @@ impl Call {
     /// an ``answer`` with ``ws_uri`` would. Without it the bridge runs at the
     /// leg's own rate with uplink processing off.
     ///
+    /// ``metadata`` is for a **bridge** only (refused on a tee or a split): a
+    /// ``dict`` of at most 4096 bytes as compact JSON, handed unchanged to the
+    /// bot the takeover connects, in its start frame. A re-pointed bridge sends
+    /// its own. Anything that is not a ``dict``, or is over the bound, raises
+    /// ``ValueError`` before anything is sent. The server refuses it with
+    /// ``unsupported_verb`` on an engine that cannot carry it.
+    ///
     /// ``ws_uri`` may use ``{call_id}`` / ``{from_tag}`` / ``{from_user}`` /
     /// ``{to_user}``, which siphon expands before the engine sees it:
     /// ``{call_id}`` expands to the call's SIP Call-ID (``call.sip_call_id``),
@@ -1101,9 +1076,21 @@ impl Call {
     ///                             direction="caller", sample_rate=16000)
     ///     await call.stream_start("wss://ai.example/agent", mode="bridge",
     ///                             profile="voice_ai")
+    ///     await call.stream_start("wss://ai.example/agent", mode="bridge",
+    ///                             metadata={"reason": "breakout"})
     ///     await call.stream_start("wss://translate.example/call", mode="split",
     ///                             sample_rate=16000, offerer_profile="denoise")
-    #[pyo3(signature = (ws_uri, direction=None, channels=None, *, mode="tee", sample_rate=None, profile=None, media_flags=None, offerer_profile=None, answerer_profile=None))]
+    ///     await call.stream_start("wss://asr.example/t", stream_id="transcript")
+    ///
+    /// ``stream_id`` names a **tee** (refused on a bridge or a split), so one
+    /// call can carry several, up to 4: 1 to 64 characters of
+    /// ``[A-Za-z0-9._:-]``. Unset is the call's default tee, as before.
+    /// Starting a name that is already running re-points only that tee. An
+    /// engine that cannot keep several tees raises ``ControlError``
+    /// (``unsupported_verb``) rather than replacing the default tee, and a
+    /// fifth tee ``invalid_state`` (``details["token"] == "ws-tee-limit"``).
+    /// The tee's ``WsTeeStarted`` / ``WsTeeEnded`` carry it as ``stream_id``.
+    #[pyo3(signature = (ws_uri, direction=None, channels=None, *, mode="tee", sample_rate=None, profile=None, media_flags=None, offerer_profile=None, answerer_profile=None, metadata=None, stream_id=None))]
     #[allow(clippy::too_many_arguments)]
     fn stream_start<'py>(
         &self,
@@ -1117,6 +1104,8 @@ impl Call {
         media_flags: Option<Bound<'py, PyAny>>,
         offerer_profile: Option<String>,
         answerer_profile: Option<String>,
+        metadata: Option<Bound<'py, PyAny>>,
+        stream_id: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let options = StreamOptions {
             mode: extract_stream_mode(mode)?,
@@ -1127,6 +1116,8 @@ impl Call {
             media_flags: optional_media_flags(media_flags.as_ref())?,
             offerer_profile,
             answerer_profile,
+            metadata: extract_stream_metadata(metadata.as_ref())?,
+            stream_id,
         };
         let call = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
@@ -1145,12 +1136,31 @@ impl Call {
     /// split detach puts the direct path back between the parties without a
     /// re-INVITE and is idempotent; it is also how a split that ended on its own
     /// (``WsSplitEnded`` with ``isolated`` true) is released.
-    #[pyo3(signature = (*, mode="tee"))]
-    fn stream_stop<'py>(&self, py: Python<'py>, mode: &str) -> PyResult<Bound<'py, PyAny>> {
+    ///
+    /// ``stream_id`` detaches the tee of that name and leaves every other tee
+    /// running; unset, ``mode="tee"`` detaches the call's default tee. A
+    /// ``stream_id`` with another mode raises ``ValueError`` before anything
+    /// is sent.
+    #[pyo3(signature = (*, mode="tee", stream_id=None))]
+    fn stream_stop<'py>(
+        &self,
+        py: Python<'py>,
+        mode: &str,
+        stream_id: Option<String>,
+    ) -> PyResult<Bound<'py, PyAny>> {
         let mode = extract_stream_mode(mode)?;
+        if stream_id.is_some() && mode != StreamMode::Tee {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "stream_id names a tee: it applies to mode=\"tee\" only",
+            ));
+        }
         let call = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            call.stream_stop_with(mode).await.map_err(to_pyerr)
+            match stream_id {
+                Some(stream_id) => call.stream_stop_tee(&stream_id).await,
+                None => call.stream_stop_with(mode).await,
+            }
+            .map_err(to_pyerr)
         })
     }
 
@@ -1255,6 +1265,16 @@ impl Call {
     /// (``<sip:trunk-7@sbc.example.net:5061;transport=tls>``); an empty or
     /// invalid RFC 3261 user raises ``bad_request``.
     ///
+    /// A ``{"uri": ...}`` target may carry ``"gateway_group"``, a configured
+    /// gateway group the branch is sent through: a member of it (lowest
+    /// priority tier first, as an LCR route's) is the next hop while ``uri``
+    /// stays the Request-URI, and a 401/407 on the branch is answered with that
+    /// group's credentials alone. ``gateway_group`` on the dial is the group of
+    /// every ``{"uri": ...}`` target naming neither a group nor a ``next_hop``.
+    /// Beside ``next_hop`` or on an ``{"aor": ...}`` it raises ``ValueError``;
+    /// an unknown group is ``not_found``, one with no member up ``unavailable``.
+    /// ``"credentials"`` answer its challenges first; ``credentials=`` is every target's.
+    ///
     /// Either form may carry ``"reroute_after_progress"``, a ``bool`` (anything
     /// else raises ``TypeError``), sent only when given. The server's default
     /// is ``True``: a sequential dial moves on when a phone rings out or is
@@ -1346,6 +1366,8 @@ impl Call {
         caller_contact_host=None,
         caller_contact_user=None,
         offer=None,
+        gateway_group=None,
+        credentials=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn dial<'py>(
@@ -1367,14 +1389,13 @@ impl Call {
         caller_contact_host: Option<String>,
         caller_contact_user: Option<String>,
         offer: Option<String>,
+        gateway_group: Option<String>,
+        credentials: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let options = DialOptions {
             strategy: extract_dial_strategy(strategy)?,
             timeout_secs: timeout,
-            headers: headers
-                .map(|headers| extract_headers(&headers))
-                .transpose()?
-                .unwrap_or_default(),
+            headers: crate::args::optional_headers(headers)?,
             profile,
             from: from_uri,
             from_display,
@@ -1384,6 +1405,8 @@ impl Call {
             caller_contact_host,
             caller_contact_user,
             offer: extract_dial_offer(offer)?,
+            gateway_group,
+            credentials: crate::credentials::extract_credentials(credentials.as_ref())?,
         };
         let dial_targets = extract_dial_targets(&targets)?;
         let call = self.inner.clone();
@@ -1469,6 +1492,58 @@ impl Call {
         let call = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
             call.record_stop(recording_id.as_deref())
+                .await
+                .map_err(to_pyerr)
+        })
+    }
+
+    /// Sum another channel this app owns into ``recording_id``, a recording
+    /// running on this call: a warm transfer's consult, on the caller's
+    /// timeline, inside the hold.
+    ///
+    /// ``ingress`` is where what the source's party says goes, ``egress`` where
+    /// what it is sent goes: ``"left"``, ``"right"`` or ``"none"`` (the
+    /// default). At least one must be recorded. ``owner_egress="mute"`` records
+    /// silence in place of what this call is sent while the source is on, so
+    /// the consult replaces the hold music in the file.
+    ///
+    /// The recording never ends because of the source.
+    /// ``RecordingSourceRemoved`` fires on this channel when it comes off, with
+    /// ``reason`` ``requested``, ``source_ended`` or ``source_released`` (its
+    /// media moved where the recording cannot follow, as a bridge does).
+    /// A channel of another app raises ``"forbidden"``; a backend that is not
+    /// siphon-rtp 1.4.0+ raises ``"unsupported_verb"``.
+    #[pyo3(signature = (recording_id, source_channel, ingress=None, egress=None, owner_egress=None))]
+    fn record_add_source<'py>(
+        &self,
+        py: Python<'py>,
+        recording_id: String,
+        source_channel: String,
+        ingress: Option<String>,
+        egress: Option<String>,
+        owner_egress: Option<String>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let options = extract_source_options(ingress, egress, owner_egress)?;
+        let call = self.inner.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            call.record_add_source(&recording_id, &source_channel, options)
+                .await
+                .map_err(to_pyerr)
+        })
+    }
+
+    /// Take ``source_channel`` off ``recording_id``; the recording goes on.
+    /// Resolves on the accept, and ``RecordingSourceRemoved`` with reason
+    /// ``requested`` follows.
+    fn record_remove_source<'py>(
+        &self,
+        py: Python<'py>,
+        recording_id: String,
+        source_channel: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let call = self.inner.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            call.record_remove_source(&recording_id, &source_channel)
                 .await
                 .map_err(to_pyerr)
         })

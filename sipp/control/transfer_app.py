@@ -27,6 +27,9 @@ wire; this asserts what only the rail shows, the replies and the events:
                         contacts: one `PeerReplaced`, no `ReplaceFailed`.
   replace-aor-refused — both contacts refuse: one `ReplaceFailed` with the
                         call kept, and both parties still on it afterwards.
+  replace-contact-host — `replace_peer` to a URI naming `contact_host` and
+                        `contact_user` for the new leg: one `PeerReplaced`; the
+                        party asserts its INVITE's Contact presented them.
   media               — `hold` refused on a call the engine only relays, and
                         `play`'s `repeat` argument.
 
@@ -573,6 +576,50 @@ async def case_replace_aor(app: App, session: Session, event: dict, verdict: Ver
     verdict.check("exactly_one_peer_replaced", not extra, json.dumps(extra))
 
 
+# The party the `replace-contact-host` case brings in, and the Contact it must
+# be presented (sipp/control_transfer_contact_target.xml checks the INVITE).
+CONTACT_TARGET_URI = os.environ.get(
+    "TRANSFER_CONTACT_TARGET", "sip:target@172.20.0.246:5060"
+)
+NAMED_CONTACT_HOST = "tenant-a.example.com"
+NAMED_CONTACT_USER = "trunk-7"
+
+
+async def case_replace_contact_host(
+    app: App, session: Session, event: dict, verdict: Verdict
+) -> None:
+    """Replace the callee with a URI, naming the new leg's Contact host and user."""
+    channel = event.get("channel") or ""
+    await connect_phone(session, channel, verdict)
+    replaced = await session.command(
+        "replace_peer",
+        {
+            "target": {"uri": CONTACT_TARGET_URI, "contact_host": NAMED_CONTACT_HOST},
+            "contact_user": NAMED_CONTACT_USER,
+            "timeout": 20,
+        },
+        target={"channel": channel},
+    )
+    verdict.check(
+        "replace_peer_takes_a_contact_host_and_user",
+        replaced.get("status") == "ok"
+        and (replaced.get("result") or {}).get("replacement") == "dialing",
+        json.dumps(replaced),
+    )
+    outcome = await session.wait_event(
+        on_channel(channel, "PeerReplaced", "ReplaceFailed"), EVENT_TIMEOUT
+    )
+    payload = outcome.get("payload") or {}
+    verdict.check(
+        "peer_replaced",
+        outcome.get("event") == "PeerReplaced" and bool(payload.get("target_sip_call_id")),
+        json.dumps(outcome),
+    )
+    fact("replace-contact-host", "target_sip_call_id", payload.get("target_sip_call_id"))
+    # The party hangs up to its Contact's dialog, which ends the caller.
+    await session.wait_event(is_end(channel), EVENT_TIMEOUT)
+
+
 async def case_replace_aor_refused(
     app: App, session: Session, event: dict, verdict: Verdict
 ) -> None:
@@ -693,6 +740,7 @@ CASES = {
     "refer-controller": case_refer_controller,
     "replace-aor": case_replace_aor,
     "replace-aor-refused": case_replace_aor_refused,
+    "replace-contact-host": case_replace_contact_host,
     "media": case_media,
 }
 

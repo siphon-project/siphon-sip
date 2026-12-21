@@ -71,6 +71,9 @@ pub struct PendingRefreshAnswer {
     /// Set by the ACK that takes the answer, so a copy of it completes nothing
     /// twice.
     pub claimed: bool,
+    /// Whether the re-INVITE came in on the caller's dialog (`true`) or the
+    /// winning callee's: the dialog whose ACK carries the answer.
+    pub on_a_leg: bool,
 }
 
 impl PendingRefreshAnswer {
@@ -81,6 +84,13 @@ impl PendingRefreshAnswer {
             branch,
             response,
             claimed: false,
+            on_a_leg: true,
         }
+    }
+
+    /// The same exchange on the caller's dialog (`on_a_leg`) or the winning
+    /// callee's.
+    pub fn on_leg(self, on_a_leg: bool) -> Self {
+        Self { on_a_leg, ..self }
     }
 }

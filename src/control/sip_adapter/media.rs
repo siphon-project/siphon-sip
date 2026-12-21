@@ -1,5 +1,6 @@
 //! Media verbs — `play`, `stop`, `dtmf`, `hold` / `unhold`, `stream_start` /
-//! `stream_stop` and `record_start` / `record_stop` — dispatched asynchronously
+//! `stream_stop`, `record_start` / `record_stop` and `record_add_source` /
+//! `record_remove_source` (in `record_source.rs`) — dispatched asynchronously
 //! against the configured media backend.
 
 use crate::control::protocol::{ControlErrorCode, ControlResult};
@@ -43,6 +44,10 @@ pub(super) async fn apply_media_verb(command: AdapterCommand) -> ControlResult {
         "stop" => stop(&channel).await,
         "record_start" => record_start(&channel, &command.args).await,
         "record_stop" => record_stop(&channel, &command.args).await,
+        "record_add_source" => super::record_source::record_add_source(&channel, &command).await,
+        "record_remove_source" => {
+            super::record_source::record_remove_source(&channel, &command).await
+        }
         "dtmf" => dtmf(&channel, &command.args).await,
         "hold" => hold(&channel, true).await,
         "unhold" => hold(&channel, false).await,
@@ -57,7 +62,7 @@ pub(super) async fn apply_media_verb(command: AdapterCommand) -> ControlResult {
 
 /// Resolve the MediaBackend + media `(call_id, from_tag)` for a controlled call,
 /// or the typed `not_found` result to return when no media session is anchored.
-fn media_target(
+pub(super) fn media_target(
     channel: &ChannelRef,
 ) -> Result<
     (
@@ -755,6 +760,17 @@ pub(super) async fn stream_start(channel: &ChannelRef, args: &serde_json::Value)
         Ok(mode) => mode,
         Err(result) => return result,
     };
+    // A tee's name, refused on the other modes before anything else is read.
+    let stream_id = match super::tee_stream::parse_stream_id(args, "stream_start", mode) {
+        Ok(stream_id) => stream_id,
+        Err(result) => return result,
+    };
+    // A takeover's `start` frame is the only place `metadata` goes.
+    if mode != StreamMode::Bridge {
+        if let Some(refused) = super::stream_metadata::out_of_place(args) {
+            return refused;
+        }
+    }
 
     if mode == StreamMode::Split {
         let request = match super::split::parse_split_request(&ws_uri, args) {
@@ -815,6 +831,11 @@ pub(super) async fn stream_start(channel: &ChannelRef, args: &serde_json::Value)
             Ok(profile) => profile,
             Err(result) => return result,
         };
+        // Handed to the bot in its `start` frame; checked before the call is.
+        let metadata = match super::stream_metadata::parse(args) {
+            Ok(metadata) => metadata,
+            Err(result) => return result,
+        };
         let (backend, call_id, from_tag) = match media_target(channel) {
             Ok(target) => target,
             Err(result) => return result,
@@ -831,7 +852,13 @@ pub(super) async fn stream_start(channel: &ChannelRef, args: &serde_json::Value)
             Err(result) => return result,
         };
         return match backend
-            .attach_ws_bridge(&call_id, &from_tag, &ws_uri, profile.as_ref())
+            .attach_ws_bridge_carrying(
+                &call_id,
+                &from_tag,
+                &ws_uri,
+                profile.as_ref(),
+                metadata.as_ref(),
+            )
             .await
         {
             Ok(()) => {
@@ -841,7 +868,7 @@ pub(super) async fn stream_start(channel: &ChannelRef, args: &serde_json::Value)
                     "state": "bridged",
                 }))
             }
-            Err(error) => media_error(error),
+            Err(error) => super::stream_metadata::attach_error(error),
         };
     }
     // A tee's processing is shaped by `direction` / `channels` / `sample_rate`;
@@ -914,27 +941,14 @@ pub(super) async fn stream_start(channel: &ChannelRef, args: &serde_json::Value)
         Ok(ws_uri) => ws_uri,
         Err(result) => return result,
     };
-    match backend
-        .attach_ws_tee(
-            &call_id,
-            &from_tag,
-            &ws_uri,
-            direction,
-            channels,
-            sample_rate,
-        )
-        .await
-    {
-        Ok(()) => {
-            // Recorded only on acceptance, so a refused attach never leaves a
-            // later bridge plan detaching a tee that is not there.
-            crate::dispatcher::b2bua_media_set_ws_tee(&channel.sip_call_id, Some(ws_uri));
-            ControlResult::Ok(
-                serde_json::json!({ "channel": channel.channel_id, "state": "streaming" }),
-            )
-        }
-        Err(error) => media_error(error),
-    }
+    let request = super::tee_stream::TeeRequest {
+        ws_uri,
+        direction,
+        channels,
+        sample_rate,
+        stream_id,
+    };
+    super::tee_stream::attach_tee(&backend, &call_id, &from_tag, channel, &request).await
 }
 
 /// `stream_start` on a recording session (#891): a tee of every live stream,
@@ -967,6 +981,9 @@ pub(crate) async fn recording_stream_start_on(
         None | Some("tee")
     ) {
         return bad("a recording session can only be streamed as a tee (mode tee)");
+    }
+    if args.get("stream_id").is_some_and(|value| !value.is_null()) {
+        return bad("a recording session carries one tee: args.stream_id does not apply");
     }
     let direction = match args.get("direction").and_then(|value| value.as_str()) {
         None | Some("both") => crate::rtpengine::profile::WsTeeDirection::Both,
@@ -1061,6 +1078,12 @@ pub(crate) async fn recording_stream_stop_on(
             "a recording session is only ever streamed as a tee (mode tee)",
         );
     }
+    if args.get("stream_id").is_some_and(|value| !value.is_null()) {
+        return ControlResult::error(
+            ControlErrorCode::BadRequest,
+            "a recording session carries one tee: args.stream_id does not apply",
+        );
+    }
     let (backend, sources) = match target {
         Ok(target) => target,
         Err(reason) => return ControlResult::error(ControlErrorCode::NotFound, reason),
@@ -1127,9 +1150,13 @@ fn channel_stream_uri(
 
 /// `stream_stop` — detach the WebSocket audio tee (idempotent on siphon-rtp;
 /// `unsupported_verb` on the other backends, same reason as `stream_start`).
-async fn stream_stop(channel: &ChannelRef, args: &serde_json::Value) -> ControlResult {
+pub(super) async fn stream_stop(channel: &ChannelRef, args: &serde_json::Value) -> ControlResult {
     let mode = match parse_stream_mode(args.get("mode"), "stream_stop") {
         Ok(mode) => mode,
+        Err(result) => return result,
+    };
+    let stream_id = match super::tee_stream::parse_stream_id(args, "stream_stop", mode) {
+        Ok(stream_id) => stream_id,
         Err(result) => return result,
     };
     let (backend, call_id, from_tag) = match media_target(channel) {
@@ -1142,7 +1169,17 @@ async fn stream_stop(channel: &ChannelRef, args: &serde_json::Value) -> ControlR
     // surfaced rather than smoothed into an ok, because the alternative is a
     // live call with no audio path at all.
     let outcome = match mode {
-        StreamMode::Tee => backend.detach_ws_tee(&call_id, &from_tag).await,
+        // The named tee, or the default one; every other tee keeps running.
+        StreamMode::Tee => {
+            return super::tee_stream::detach_tee(
+                &backend,
+                &call_id,
+                &from_tag,
+                channel,
+                stream_id.as_deref(),
+            )
+            .await
+        }
         StreamMode::Bridge => backend.detach_ws_bridge(&call_id, &from_tag).await,
         // Idempotent like a tee's, and its own reply: the engine's refusal
         // carries a token a controller branches on.
@@ -1153,15 +1190,12 @@ async fn stream_stop(channel: &ChannelRef, args: &serde_json::Value) -> ControlR
     match outcome {
         Ok(()) => {
             match mode {
-                StreamMode::Tee => {
-                    crate::dispatcher::b2bua_media_set_ws_tee(&channel.sip_call_id, None)
-                }
                 StreamMode::Bridge => crate::dispatcher::b2bua_media_set_ws_bridge_attached(
                     &channel.sip_call_id,
                     false,
                 ),
-                // Answered above, with its own reply.
-                StreamMode::Split => {}
+                // Answered above, each with its own reply.
+                StreamMode::Tee | StreamMode::Split => {}
             }
             ControlResult::Ok(
                 serde_json::json!({ "channel": channel.channel_id, "state": "detached" }),

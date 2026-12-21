@@ -150,6 +150,8 @@ mod b_leg_asserted_identity_tests;
 #[cfg(test)]
 mod b_leg_capability_tests;
 #[cfg(test)]
+mod b_leg_challenge_race_tests;
+#[cfg(test)]
 mod b_leg_non_sip_target_tests;
 #[cfg(test)]
 mod b_leg_position_tests;
@@ -159,6 +161,8 @@ mod b_leg_request_uri_tests;
 mod b_leg_route_entry_tests;
 #[cfg(test)]
 mod bad_extension_tests;
+#[cfg(test)]
+mod bridge_glare_tests;
 #[cfg(test)]
 mod bridged_pair_media_events_tests;
 #[cfg(test)]
@@ -228,6 +232,8 @@ mod control_inbound_cancel_tests;
 #[cfg(test)]
 mod control_originate_aor_tests;
 #[cfg(test)]
+mod control_originate_engine_offer_tests;
+#[cfg(test)]
 mod control_originate_tests;
 #[cfg(test)]
 mod control_rebridge_tests;
@@ -262,6 +268,8 @@ mod early_update_bridge_tests;
 #[cfg(test)]
 mod early_update_tests;
 #[cfg(test)]
+mod failed_leg_capture_tests;
+#[cfg(test)]
 mod failure_response_tests;
 #[cfg(test)]
 mod fork_cancel_reason_tests;
@@ -270,7 +278,13 @@ mod gateway_allow_methods_tests;
 #[cfg(test)]
 mod gateway_call_listener_tests;
 #[cfg(test)]
+mod gateway_credentials_by_route_tests;
+#[cfg(test)]
+mod gateway_group_dial_tests;
+#[cfg(test)]
 mod gateway_proxy_listener_tests;
+#[cfg(test)]
+mod gateway_shared_host_tests;
 #[cfg(test)]
 mod handover_no_controller_tests;
 #[cfg(test)]
@@ -295,6 +309,8 @@ mod lcr_number_policy_tests;
 mod lcr_ring_timeout_tests;
 #[cfg(test)]
 mod lcr_route_bookkeeping_tests;
+#[cfg(test)]
+mod leg_credentials_tests;
 #[cfg(test)]
 mod li_conference_tests;
 #[cfg(test)]
@@ -330,6 +346,8 @@ mod originate_ack_retransmit_tests;
 #[cfg(test)]
 mod originate_auth_tests;
 #[cfg(test)]
+mod originate_engine_offer_tests;
+#[cfg(test)]
 mod originate_group_tests;
 #[cfg(test)]
 mod originate_media_source_tests;
@@ -351,6 +369,8 @@ mod originated_reoffer_tests;
 mod originated_terminate_tests;
 #[cfg(test)]
 mod own_process_test;
+#[cfg(test)]
+mod pcap_spool_paths_tests;
 #[cfg(test)]
 mod prack_offer_answer_tests;
 #[cfg(test)]
@@ -400,11 +420,15 @@ mod proxy_timer_c_tests;
 #[cfg(test)]
 mod public_api_surface;
 #[cfg(test)]
+mod reanchor_answer_tests;
+#[cfg(test)]
 mod receiver_formats_bridge_tests;
 #[cfg(test)]
 mod receiver_formats_site_tests;
 #[cfg(test)]
 mod recording_finished_event_tests;
+#[cfg(test)]
+mod recording_source_removed_tests;
 #[cfg(test)]
 mod refer_answer_tests;
 #[cfg(test)]
@@ -465,6 +489,10 @@ mod seat_reoffer_tests;
 mod sec_agree_tests;
 #[cfg(test)]
 mod send_order_hook;
+#[cfg(test)]
+mod session_modification_refresh_tests;
+#[cfg(test)]
+mod session_modification_tests;
 #[cfg(test)]
 mod session_refresh_tests;
 #[cfg(test)]
@@ -530,6 +558,8 @@ mod tls_verify_server_tests;
 #[cfg(test)]
 mod transfer_bye_tests;
 #[cfg(test)]
+mod transfer_contact_tests;
+#[cfg(test)]
 mod transfer_ingress_tests;
 #[cfg(test)]
 mod transfer_route_tests;
@@ -547,6 +577,8 @@ mod unacked_answer_tests;
 mod undialled_replacement_tests;
 #[cfg(test)]
 mod ws_split_events_tests;
+#[cfg(test)]
+mod ws_tee_streams_tests;
 #[cfg(test)]
 mod ws_uri_expansion_tests;
 
@@ -570,10 +602,10 @@ pub use b2bua::{
 // does not grow a surface by accident, published or not.
 pub(crate) use b2bua::{
     any_early_offer, b2bua_accept_refer_call_dialling, b2bua_accept_refer_controller_with_state,
-    b2bua_accept_refer_script, b2bua_adopt_peer_with_state, b2bua_adopt_replaced,
-    b2bua_answer_call_anchored_with_flags, b2bua_cancel_dial_with_state, b2bua_complete_refer,
-    b2bua_complete_refer_with_state, b2bua_dial_call, b2bua_drop_call, b2bua_media_profile,
-    b2bua_originate_group_create, b2bua_originate_group_start,
+    b2bua_accept_refer_refusal, b2bua_accept_refer_script, b2bua_adopt_peer_with_state,
+    b2bua_adopt_replaced, b2bua_answer_call_anchored_with_flags, b2bua_cancel_dial_with_state,
+    b2bua_complete_refer, b2bua_complete_refer_with_state, b2bua_dial_call, b2bua_drop_call,
+    b2bua_media_profile, b2bua_originate_group_create, b2bua_originate_group_start,
     b2bua_originate_prepare_with_contact_host, b2bua_originate_with_route,
     b2bua_reject_call_with_headers, b2bua_reoffer, b2bua_replace_peer_dialling, b2bua_send_info,
     b2bua_session_sdp, b2bua_set_local_contact, b2bua_set_session_timer,
@@ -581,15 +613,16 @@ pub(crate) use b2bua::{
     checked_contact_host, checked_contact_user, dial_answered_payload, dial_branch_identity,
     dial_branch_summary, dial_bridge_caller, dial_bridge_join, dial_bridge_refuse_phone,
     dial_bridge_spec, dial_bridge_start, dial_targets_for_aor, forget_sent_info,
-    set_caller_contact_host, set_caller_contact_user, AdoptPeerRequest, AdoptRequest,
-    CallerContactHostRefusal, ControllerReferRefusal, DialBridgeCaller, DialBridgeListener,
-    DialBridgePlan, DialBridgeRefusal, DialBridgeSender, DialBridgeSignal, DialBridgeStartError,
-    DialCancelRefusal, DialError, DialOffer, DialShaping, DialTarget, DispatcherHandle,
-    DropOutcome, OriginateGroupAnswers, OriginateGroupFailure, OriginateGroupSink,
-    OriginateGroupSpec, OriginateGroupStrategy, OriginateGroupWinner, OriginateLegProgress,
-    PeerAdoptionRefusal, ReplacementDial, RunningDispatcher, DIAL_BRIDGE_CALLER_GONE,
-    DIAL_CANCELLED, DIAL_RINGBACK_ORIGIN,
+    set_caller_contact_host, set_caller_contact_user, AcceptReferRefusal, AdoptPeerRequest,
+    AdoptRequest, CallerContactHostRefusal, ControllerReferRefusal, DialBridgeCaller,
+    DialBridgeListener, DialBridgePlan, DialBridgeRefusal, DialBridgeSender, DialBridgeSignal,
+    DialBridgeStartError, DialCancelRefusal, DialError, DialOffer, DialShaping, DialTarget,
+    DispatcherHandle, DropOutcome, OriginateGroupAnswers, OriginateGroupFailure,
+    OriginateGroupSink, OriginateGroupSpec, OriginateGroupStrategy, OriginateGroupWinner,
+    OriginateLegProgress, PeerAdoptionRefusal, ReplacementDial, RunningDispatcher,
+    DIAL_BRIDGE_CALLER_GONE, DIAL_CANCELLED, DIAL_RINGBACK_ORIGIN,
 };
+pub(crate) use b2bua::{b2bua_capture_media_start, b2bua_capture_media_stop};
 pub(crate) use b2bua::{
     b2bua_dial_refusal, b2bua_progress_call_anchored_from, b2bua_progress_call_anchored_with_flags,
 };

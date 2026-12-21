@@ -25,9 +25,10 @@
 #   * OPUS is the only WhatsApp audio codec — the internal leg must also speak
 #     OPUS (this gateway anchors/relays, it does not transcode). telephone-event
 #     (RFC 4733 DTMF) rides through.
-#   * No re-INVITE may be sent toward Meta — so there is deliberately NO
-#     `session_timer:` block (a UAC session-timer refresh would re-INVITE Meta
-#     and fail the call). Do not enable it for the WhatsApp leg.
+#   * No re-INVITE or UPDATE may be sent toward Meta, so the "whatsapp" group
+#     sets `session_modification: barred`: siphon runs no session timer toward
+#     that leg, answers the internal side's hold and re-offers itself, and moves
+#     a transfer target onto the leg's engine call without touching Meta.
 #   * Meta forbids bridging WhatsApp calls to the PSTN — the "internal" leg must
 #     stay on-net VoIP/SIP, not a PSTN breakout.
 # ---------------------------------------------------------------------------
@@ -111,6 +112,8 @@ gateway:
     # current list and automate updates. The placeholder below matches nothing.
     - name: "whatsapp"
       algorithm: weighted
+      # Meta fails the call on any re-INVITE or UPDATE.
+      session_modification: barred
       probe:
         enabled: false
       source_networks:

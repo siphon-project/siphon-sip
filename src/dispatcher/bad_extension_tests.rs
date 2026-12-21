@@ -14,7 +14,7 @@ const CALLEE: &str = "198.51.100.7:5060";
 const CALLER: &str = "192.0.2.10:5060";
 
 /// A caller's INVITE carrying `require` as its `Require`.
-fn caller_invite(require: &str) -> String {
+pub(super) fn caller_invite(require: &str) -> String {
     format!(
         concat!(
             "INVITE sip:15550100042@siphon.example.com SIP/2.0\r\n",
@@ -35,7 +35,7 @@ fn caller_invite(require: &str) -> String {
 }
 
 /// A script whose `@b2bua.on_invite` runs `routing` on the call.
-fn routing_script(routing: &str) -> String {
+pub(super) fn routing_script(routing: &str) -> String {
     format!(
         concat!(
             "from siphon import b2bua\n",
@@ -48,7 +48,7 @@ fn routing_script(routing: &str) -> String {
     )
 }
 
-fn wire(dispatcher: &TestDispatcher) -> Vec<Sent> {
+pub(super) fn wire(dispatcher: &TestDispatcher) -> Vec<Sent> {
     let mut sent = Vec::new();
     while let Ok(outbound) = dispatcher.udp.try_recv() {
         sent.push(Sent {

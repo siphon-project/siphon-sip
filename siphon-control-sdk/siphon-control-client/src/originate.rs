@@ -38,6 +38,12 @@ pub enum OriginateMedia {
         /// Overrides of the profile's processing settings for this call,
         /// merged over its answer half when siphon answers the callee.
         media_flags: Option<siphon_control_proto::media_flags::MediaFlags>,
+        /// [`DialOffer::Early`] has the media engine make the INVITE's offer
+        /// itself, for a peer that refuses an INVITE without SDP; the callee
+        /// answers it in its 2xx. `None` or [`DialOffer::Delayed`] sends the
+        /// INVITE offerless. An engine without `offer_local` refuses it with
+        /// `unsupported_verb`, `details.reason == "no_offer_local"`.
+        offer: Option<crate::DialOffer>,
     },
     /// Your own SDP offer. `application/sdp` by definition — pass
     /// [`OriginateMedia::Body`] for anything else.
@@ -58,6 +64,7 @@ impl OriginateMedia {
             profile: None,
             ws_uri: None,
             media_flags: None,
+            offer: None,
         }
     }
 
@@ -67,6 +74,7 @@ impl OriginateMedia {
             profile: Some(profile.into()),
             ws_uri: None,
             media_flags: None,
+            offer: None,
         }
     }
 
@@ -82,6 +90,18 @@ impl OriginateMedia {
             profile,
             ws_uri: None,
             media_flags: Some(media_flags),
+            offer: None,
+        }
+    }
+
+    /// Anchor on `profile` (the server's default when `None`) with the media
+    /// engine's own offer in the INVITE ([`DialOffer::Early`]).
+    pub fn anchor_early_offer(profile: Option<String>) -> Self {
+        Self::Anchor {
+            profile,
+            ws_uri: None,
+            media_flags: None,
+            offer: Some(crate::DialOffer::Early),
         }
     }
 
@@ -96,8 +116,12 @@ impl OriginateMedia {
                 profile,
                 ws_uri,
                 media_flags,
+                offer,
             } => {
                 args.insert("media".to_string(), json!(true));
+                if let Some(offer) = offer {
+                    args.insert("offer".to_string(), json!(offer.as_str()));
+                }
                 if let Some(profile) = profile {
                     args.insert("profile".to_string(), json!(profile));
                 }
@@ -188,9 +212,23 @@ pub struct SessionTimer {
     pub min_se: Option<u32>,
     /// Who refreshes where the negotiation leaves siphon the choice.
     pub refresher: Option<SessionRefresher>,
+    /// Run no session timer at all ([`SessionTimer::off`]): the other fields
+    /// are not sent.
+    pub off: bool,
 }
 
 impl SessionTimer {
+    /// No session timer on the call, whatever the server's `session_timer:`
+    /// block says (`session_timer: "off"`): no `Session-Expires` is asked, so
+    /// no refresh is ever sent. For a peer that fails the call on a re-INVITE
+    /// or UPDATE.
+    pub fn off() -> Self {
+        Self {
+            off: true,
+            ..Self::default()
+        }
+    }
+
     /// Ask for this session interval, in seconds.
     pub fn expires(mut self, seconds: u32) -> Self {
         self.expires = Some(seconds);
@@ -211,6 +249,9 @@ impl SessionTimer {
 
     /// The `session_timer` object the server parses, with only the fields set.
     pub(crate) fn to_json(self) -> serde_json::Value {
+        if self.off {
+            return json!("off");
+        }
         let mut timer = serde_json::Map::new();
         if let Some(expires) = self.expires {
             timer.insert("expires".to_string(), json!(expires));
@@ -261,6 +302,16 @@ pub struct OriginateOptions {
     /// [`SipClient::originate_aor`]), which is otherwise userless. See
     /// [`OriginateOptions::contact_user`].
     pub contact_user: Option<String>,
+    /// Whether siphon may send the callee (every leg of an
+    /// [`SipClient::originate_aor`]) a re-INVITE or UPDATE. See
+    /// [`OriginateOptions::session_modification`].
+    pub session_modification: Option<crate::SessionModification>,
+    /// The gateway group the call is sent through. See
+    /// [`OriginateOptions::gateway_group`].
+    pub gateway_group: Option<String>,
+    /// Digest credentials the call answers its challenges with. See
+    /// [`OriginateOptions::credentials`].
+    pub credentials: Option<crate::Credentials>,
 }
 
 impl OriginateOptions {
@@ -341,7 +392,43 @@ impl OriginateOptions {
         self
     }
 
+    /// Whether siphon may send the callee a re-INVITE or UPDATE.
+    /// [`SessionModification::Barred`](crate::SessionModification::Barred) is
+    /// for a peer that fails the call on either; left unset, the gateway group
+    /// the call routes to decides.
+    pub fn session_modification(mut self, setting: crate::SessionModification) -> Self {
+        self.session_modification = Some(setting);
+        self
+    }
+
+    /// Send the call through this configured gateway group: a member of it
+    /// (lowest priority tier first, as an LCR route's) is the next hop while
+    /// `to` stays the Request-URI, and a 401/407 is answered with that group's
+    /// credentials alone.
+    ///
+    /// For one URI only: the server refuses it on
+    /// [`SipClient::originate_aor`], whose phones are reached over their own
+    /// flows, and beside [`OriginateOptions::next_hop`], with `bad_request`. A
+    /// group it does not know is `not_found`, one with every member down
+    /// `unavailable`, before anything is sent.
+    pub fn gateway_group(mut self, group: impl Into<String>) -> Self {
+        self.gateway_group = Some(group.into());
+        self
+    }
+
+    /// Answer the callee's 401/407 challenges, and those of the call's dialog,
+    /// with `credentials`: ahead of the credentials of the gateway the call
+    /// goes to. For one URI only: the server refuses them on
+    /// [`SipClient::originate_aor`] with `bad_request`.
+    pub fn credentials(mut self, credentials: crate::Credentials) -> Self {
+        self.credentials = Some(credentials);
+        self
+    }
+
     pub(crate) fn insert_into(&self, args: &mut serde_json::Map<String, serde_json::Value>) {
+        if let Some(setting) = self.session_modification {
+            args.insert("session_modification".to_string(), json!(setting.as_str()));
+        }
         let mut put = |name: &str, value: &Option<String>| {
             if let Some(value) = value {
                 args.insert(name.to_string(), json!(value));
@@ -355,6 +442,10 @@ impl OriginateOptions {
         put("on_lost", &self.on_lost);
         put("contact_host", &self.contact_host);
         put("contact_user", &self.contact_user);
+        put("gateway_group", &self.gateway_group);
+        if let Some(credentials) = &self.credentials {
+            args.insert("credentials".to_string(), credentials.to_json());
+        }
         if let Some(privacy) = self.privacy {
             args.insert("privacy".to_string(), json!(privacy.as_str()));
         }
@@ -1124,6 +1215,67 @@ mod tests {
         assert!(sent[2].3.get("contact_user").is_none());
     }
 
+    /// The gateway group an originate is sent through rides its arguments, and
+    /// stays off the wire when it was not asked for.
+    #[tokio::test]
+    async fn originate_sends_the_gateway_group_it_was_given() {
+        let recorder = Arc::new(Recorder {
+            sent: Mutex::new(Vec::new()),
+            result: json!({}),
+        });
+        let transport: Arc<dyn CommandTransport> = recorder.clone();
+        for options in [
+            OriginateOptions::default().gateway_group("trunk-b"),
+            OriginateOptions::default(),
+        ] {
+            originate_on(
+                &transport,
+                "cb-1",
+                "sip:+15550100@trunk.example",
+                OriginateMedia::sdp("v=0\r\n"),
+                options,
+            )
+            .await
+            .expect("originate");
+        }
+        let sent = recorder.sent.lock().unwrap().clone();
+        assert_eq!(sent[0].3["gateway_group"], json!("trunk-b"));
+        assert!(sent[0].3.get("next_hop").is_none());
+        assert!(sent[1].3.get("gateway_group").is_none());
+    }
+
+    /// An originate's credentials ride its arguments as the object the server
+    /// reads, stay off the wire when not given, and `Debug` never prints the
+    /// password.
+    #[tokio::test]
+    async fn originate_sends_the_credentials_it_was_given() {
+        let recorder = Arc::new(Recorder {
+            sent: Mutex::new(Vec::new()),
+            result: json!({}),
+        });
+        let transport: Arc<dyn CommandTransport> = recorder.clone();
+        let with = OriginateOptions::default()
+            .credentials(crate::Credentials::new("org-7", "leg-secret").realm("carrier.example"));
+        assert!(!format!("{with:?}").contains("leg-secret"));
+        for options in [with, OriginateOptions::default()] {
+            originate_on(
+                &transport,
+                "cb-2",
+                "sip:+15550100@carrier.example",
+                OriginateMedia::sdp("v=0\r\n"),
+                options,
+            )
+            .await
+            .expect("originate");
+        }
+        let sent = recorder.sent.lock().unwrap().clone();
+        assert_eq!(
+            sent[0].3["credentials"],
+            json!({"username": "org-7", "password": "leg-secret", "realm": "carrier.example"})
+        );
+        assert!(sent[1].3.get("credentials").is_none());
+    }
+
     /// An AoR originate carries the Contact user on the wire like a single one.
     #[tokio::test]
     async fn originate_aor_sends_the_contact_user() {
@@ -1175,5 +1327,19 @@ mod tests {
         // The id asked for stands in when the reply does not echo one.
         assert_eq!(group.channel, "wake-201");
         assert!(group.branches.is_empty());
+    }
+
+    #[test]
+    fn a_session_timer_off_and_a_barred_callee_go_out_as_the_server_reads_them() {
+        let mut args = serde_json::Map::new();
+        OriginateOptions::default()
+            .session_timer(SessionTimer::off())
+            .session_modification(crate::SessionModification::Barred)
+            .insert_into(&mut args);
+        assert_eq!(args.get("session_timer"), Some(&json!("off")));
+        assert_eq!(args.get("session_modification"), Some(&json!("barred")));
+        let mut args = serde_json::Map::new();
+        OriginateOptions::default().insert_into(&mut args);
+        assert!(args.get("session_modification").is_none());
     }
 }

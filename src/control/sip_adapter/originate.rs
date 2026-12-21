@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::b2bua::actor::DialBranch;
-use crate::b2bua::session_timer::{SessionTimerField, SessionTimerFields, SessionTimerOverride};
+use crate::b2bua::session_timer::{SessionTimerField, SessionTimerFields, SessionTimerSetting};
 use crate::control::protocol::{ControlErrorCode, ControlResult};
 use crate::control::registry::ControlBus;
 use crate::control::AdapterCommand;
@@ -25,12 +25,19 @@ pub(super) trait OriginatePlacer {
     /// Stage a call to one URI (`args.to`), presenting `contact_host` as the
     /// host and `contact_user` as the user part of siphon's own Contact when
     /// they name one, and anchoring it with `media_flags` over its profile.
+    /// `session_modification` bars or allows re-INVITE and UPDATE toward the
+    /// callee; `None` takes its gateway group's default. `auth` sends the call
+    /// through a member of its gateway group, as its account, and carries any
+    /// credentials of the leg's own, which answer the callee's challenges
+    /// instead.
     fn prepare(
         &self,
         params: OriginateParams,
         contact_host: Option<String>,
         contact_user: Option<String>,
         media_flags: Option<MediaFlags>,
+        session_modification: Option<crate::b2bua::session_modification::SessionModification>,
+        auth: crate::b2bua::leg_auth::LegAuth,
     ) -> Result<PreparedOriginate, OriginateError>;
     /// Send a staged call's INVITE.
     fn dial(&self, prepared: &PreparedOriginate) -> bool;
@@ -54,12 +61,16 @@ impl OriginatePlacer for RunningB2bua {
         contact_host: Option<String>,
         contact_user: Option<String>,
         media_flags: Option<MediaFlags>,
+        session_modification: Option<crate::b2bua::session_modification::SessionModification>,
+        auth: crate::b2bua::leg_auth::LegAuth,
     ) -> Result<PreparedOriginate, OriginateError> {
         crate::dispatcher::b2bua_originate_prepare_with_contact_host(
             params,
             contact_host,
             contact_user,
             media_flags,
+            session_modification,
+            auth,
         )
     }
 
@@ -159,22 +170,27 @@ pub(super) fn originate_on(
         Err(message) => return ControlResult::error(ControlErrorCode::BadRequest, message),
     };
 
-    // An early offer is made from a caller's media, and an originate has no
-    // caller: the engine has no verb to offer from nothing. Refused rather
-    // than ignored, so a controller is never left with an offerless INVITE it
-    // asked not to send. A controller that needs an offer supplies `sdp`.
-    if args.get("offer").is_some_and(|offer| !offer.is_null()) {
-        return ControlResult::error_with_details(
-            ControlErrorCode::BadRequest,
-            "originate takes no offer argument: an early offer is made from a caller's media, \
-             which only a bridging dial has — supply args.sdp to send an offer",
-            serde_json::json!({ "verb": "originate", "argument": "offer", "reason": "no_caller" }),
-        );
-    }
-    let media = match parse_originate_media(args) {
+    let mut media = match parse_originate_media(args) {
         Ok(media) => media,
         Err(message) => return ControlResult::error(ControlErrorCode::BadRequest, message),
     };
+    // `offer: "early"`: the engine makes the INVITE's offer itself, so it
+    // needs the leg anchored, not an offer of the controller's own.
+    match super::routing::parse_offer("originate", args.get("offer")) {
+        Err(message) => return ControlResult::error(ControlErrorCode::BadRequest, message),
+        Ok(Some(crate::dispatcher::DialOffer::Early)) => match &mut media {
+            crate::dispatcher::OriginateMedia::Anchor { engine_offer, .. } => *engine_offer = true,
+            crate::dispatcher::OriginateMedia::Offer { .. } => {
+                return ControlResult::error_with_details(
+                    ControlErrorCode::BadRequest,
+                    "originate offer \"early\" has the media engine make the offer, so it takes \
+                     args.media=true, not an offer of your own (args.sdp / args.body)",
+                    serde_json::json!({ "verb": "originate", "argument": "offer", "reason": "own_offer" }),
+                )
+            }
+        },
+        Ok(_) => {}
+    }
     let media_flags = match originate_media_flags(args, &media) {
         Ok(media_flags) => media_flags,
         Err(refusal) => return refusal,
@@ -186,6 +202,19 @@ pub(super) fn originate_on(
     let session_timer = match parse_session_timer(args.get("session_timer")) {
         Ok(session_timer) => session_timer,
         Err(message) => return ControlResult::error(ControlErrorCode::BadRequest, message),
+    };
+    let session_modification = match args
+        .as_object()
+        .map(super::session_modification::parse_session_modification)
+        .transpose()
+    {
+        Ok(setting) => setting.flatten(),
+        Err(error) => {
+            return ControlResult::error(
+                ControlErrorCode::BadRequest,
+                format!("originate args.{error}"),
+            )
+        }
     };
     // The host and user part of siphon's own Contact on the call, or on every
     // leg of an `{aor}` group: refused here, before anything is placed, when
@@ -205,6 +234,61 @@ pub(super) fn originate_on(
             )
         }
     };
+    // The gateway group the call goes through, as its account: a member of it
+    // is the next hop. For one URI only, and never beside a next hop.
+    let gateway_group = match args
+        .as_object()
+        .map(super::routing::parse_gateway_group)
+        .transpose()
+    {
+        Ok(group) => group.flatten(),
+        Err(error) => {
+            return ControlResult::error(
+                ControlErrorCode::BadRequest,
+                format!("originate args.{error}"),
+            )
+        }
+    };
+    // Digest credentials of the leg's own, which answer the callee's
+    // challenges ahead of the gateway's. For one URI only, as a group is.
+    let credentials = match args
+        .as_object()
+        .map(super::credentials::parse_credentials)
+        .transpose()
+    {
+        Ok(credentials) => credentials.flatten(),
+        Err(error) => {
+            return ControlResult::error(
+                ControlErrorCode::BadRequest,
+                format!("originate args.{error}"),
+            )
+        }
+    };
+    if credentials.is_some() && matches!(target, OriginateTarget::Aor { .. }) {
+        return ControlResult::error(
+            ControlErrorCode::BadRequest,
+            "originate args.credentials applies to args.to: args.aor reaches each phone over \
+             the flow it registered on",
+        );
+    }
+    if gateway_group.is_some() {
+        if matches!(target, OriginateTarget::Aor { .. }) {
+            return ControlResult::error(
+                ControlErrorCode::BadRequest,
+                "originate args.gateway_group applies to args.to: args.aor reaches each phone \
+                 over the flow it registered on",
+            );
+        }
+        if string_arg(args, "next_hop").is_some() {
+            return ControlResult::error(
+                ControlErrorCode::BadRequest,
+                format!(
+                    "originate args.{}",
+                    super::routing::GATEWAY_GROUP_WITH_NEXT_HOP
+                ),
+            );
+        }
+    }
     let headers = parse_extra_headers(args.get("headers"));
     let timeout_secs = args
         .get("timeout")
@@ -290,12 +374,20 @@ pub(super) fn originate_on(
                 contact_host,
                 contact_user,
                 media_flags,
+                session_modification,
             },
         );
     }
     let params = OriginateParams { to, ..params };
 
-    let prepared = match placer.prepare(params, contact_host, contact_user, media_flags) {
+    let prepared = match placer.prepare(
+        params,
+        contact_host,
+        contact_user,
+        media_flags,
+        session_modification,
+        crate::b2bua::leg_auth::LegAuth::new(gateway_group.as_deref(), credentials),
+    ) {
         Ok(prepared) => prepared,
         Err(error) => return originate_error(error),
     };
@@ -420,6 +512,9 @@ struct AorOriginate<'a> {
     contact_user: Option<String>,
     /// Every leg's overrides of the anchor profile (`args.media_flags`).
     media_flags: Option<MediaFlags>,
+    /// Every leg's `args.session_modification`; `None` takes each leg's
+    /// gateway default.
+    session_modification: Option<crate::b2bua::session_modification::SessionModification>,
 }
 
 /// The deadline of a whole group when the controller names none: one ring
@@ -467,6 +562,7 @@ fn originate_aor(
     for target in &mut targets {
         target.contact_host.clone_from(&request.contact_host);
         target.contact_user.clone_from(&request.contact_user);
+        target.session_modification = request.session_modification;
     }
     // Every leg's To is the AoR as it is registered, however the controller
     // spelled it; each leg's Request-URI is its own contact.
@@ -693,6 +789,7 @@ pub(super) fn parse_originate_media(
                 .get("ws_uri")
                 .and_then(|value| value.as_str())
                 .map(|value| value.to_string()),
+            engine_offer: false,
         }),
         (None, false) => Err(
             "originate requires a media plan: args.sdp / args.body (your own offer) or args.media=true (siphon anchors the leg)"
@@ -759,16 +856,19 @@ pub(super) fn parse_privacy(
 /// `b2bua.originate(session_timer=...)` use ([`SessionTimerFields`]): a key no
 /// timer has, a refresher that is not `uac`, `uas` or `b2bua`, or an interval
 /// that is not a whole number of seconds is refused. Absent or `null` runs the
-/// configured timer, if any.
+/// configured timer, if any; `"off"` runs none, whatever the block says.
 pub(super) fn parse_session_timer(
     value: Option<&serde_json::Value>,
-) -> Result<Option<SessionTimerOverride>, String> {
+) -> Result<Option<SessionTimerSetting>, String> {
     let object = match value {
         None | Some(serde_json::Value::Null) => return Ok(None),
+        Some(serde_json::Value::String(name)) if name == SessionTimerSetting::OFF => {
+            return Ok(Some(SessionTimerSetting::Off))
+        }
         Some(serde_json::Value::Object(object)) => object,
         Some(_) => {
             return Err(
-                "originate args.session_timer must be an object: {expires, min_se, refresher}"
+                "originate args.session_timer must be \"off\" or an object: {expires, min_se, refresher}"
                     .to_string(),
             )
         }
@@ -800,7 +900,7 @@ pub(super) fn parse_session_timer(
     }
     fields
         .build()
-        .map(Some)
+        .map(|timer| Some(SessionTimerSetting::Run(timer)))
         .map_err(|message| format!("originate args.session_timer.{message}"))
 }
 
@@ -821,6 +921,13 @@ pub(super) fn originate_error(error: crate::dispatcher::OriginateError) -> Contr
         OriginateError::Unsupported(_) => {
             ControlResult::error(ControlErrorCode::UnsupportedVerb, message)
         }
+        // `offer: "early"` with nothing that can make the offer: typed, so a
+        // controller can tell it from an unknown profile.
+        OriginateError::OfferLocalUnsupported(_) => ControlResult::error_with_details(
+            ControlErrorCode::UnsupportedVerb,
+            message,
+            serde_json::json!({ "verb": "originate", "argument": "offer", "reason": "no_offer_local" }),
+        ),
         OriginateError::Unavailable(_) | OriginateError::BuildFailed(_) => {
             ControlResult::error(ControlErrorCode::Unavailable, message)
         }
@@ -854,6 +961,8 @@ pub(crate) mod staged {
                 Option<String>,
                 Option<String>,
                 Option<crate::rtpengine::media_flags::MediaFlags>,
+                Option<crate::b2bua::session_modification::SessionModification>,
+                crate::b2bua::leg_auth::LegAuth,
             ) -> Result<PreparedOriginate, OriginateError>
             + Send
             + Sync,
@@ -889,8 +998,17 @@ pub(crate) mod staged {
             contact_host: Option<String>,
             contact_user: Option<String>,
             media_flags: Option<crate::rtpengine::media_flags::MediaFlags>,
+            session_modification: Option<crate::b2bua::session_modification::SessionModification>,
+            auth: crate::b2bua::leg_auth::LegAuth,
         ) -> Result<PreparedOriginate, OriginateError> {
-            (self.prepare)(params, contact_host, contact_user, media_flags)
+            (self.prepare)(
+                params,
+                contact_host,
+                contact_user,
+                media_flags,
+                session_modification,
+                auth,
+            )
         }
 
         fn dial(&self, prepared: &PreparedOriginate) -> bool {

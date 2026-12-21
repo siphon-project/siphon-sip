@@ -64,6 +64,10 @@ pub struct RouteTarget {
     /// [`DialTarget::verify_server`](crate::DialTarget::verify_server). `None`
     /// (the default) leaves it to the server.
     pub verify_server: Option<bool>,
+    /// Whether siphon may send this attempt's party a re-INVITE or UPDATE;
+    /// see [`DialTarget::session_modification`](crate::DialTarget::session_modification).
+    /// `None` (the default) leaves it to the gateway group it routes to.
+    pub session_modification: Option<crate::SessionModification>,
 }
 
 impl RouteTarget {
@@ -85,6 +89,7 @@ impl RouteTarget {
             && self.contact_host.is_none()
             && self.contact_user.is_none()
             && self.verify_server.is_none()
+            && self.session_modification.is_none()
     }
 
     pub(crate) fn to_json(&self) -> serde_json::Value {
@@ -117,6 +122,9 @@ impl RouteTarget {
         }
         if let Some(verify_server) = self.verify_server {
             object.insert("verify_server".to_string(), json!(verify_server));
+        }
+        if let Some(setting) = self.session_modification {
+            object.insert("session_modification".to_string(), json!(setting.as_str()));
         }
         serde_json::Value::Object(object)
     }

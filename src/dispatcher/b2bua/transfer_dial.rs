@@ -32,6 +32,23 @@ pub struct ReplacementDial {
     pub shaping: DialShaping,
     /// Headers for the leg, injected after the header policy.
     pub headers: Vec<(String, String)>,
+    /// Host siphon presents in its own `Contact` on the leg, in place of the
+    /// address it advertises ([`DialTarget::contact_host`]): kept as the leg's
+    /// dialog Contact, so every request and response on the leg presents it.
+    pub contact_host: Option<String>,
+    /// User part of that `Contact` ([`DialTarget::contact_user`]).
+    pub contact_user: Option<String>,
+    /// Whether the new party may be sent a re-INVITE or UPDATE
+    /// ([`DialTarget::session_modification`]); `None` takes its gateway
+    /// group's default.
+    pub session_modification: Option<crate::b2bua::session_modification::SessionModification>,
+    /// The gateway group the leg is sent through ([`DialTarget::gateway_group`]):
+    /// a member of it is the next hop, chosen when the transfer is accepted,
+    /// and the leg answers its challenges as that group's account alone.
+    pub gateway_group: Option<String>,
+    /// Digest credentials the leg answers its challenges with
+    /// ([`DialTarget::credentials`]).
+    pub credentials: Option<Arc<crate::b2bua::leg_auth::LegCredentials>>,
     /// The further contacts of the same AoR, each rung alongside the target on
     /// an INVITE of its own. The first to answer is kept and the rest are
     /// CANCELled (RFC 3261 §16.7), and they share the identity and headers
@@ -92,6 +109,11 @@ impl ReplacementDial {
                 aor: contact.aor,
                 shaping,
                 headers,
+                contact_host: None,
+                contact_user: None,
+                session_modification: None,
+                gateway_group: None,
+                credentials: None,
                 also: Vec::new(),
             },
         )
@@ -131,6 +153,11 @@ impl ReplacementDial {
                     aor: contact.aor,
                     shaping: self.shaping.clone(),
                     headers: self.headers.clone(),
+                    contact_host: self.contact_host.clone(),
+                    contact_user: self.contact_user.clone(),
+                    session_modification: self.session_modification,
+                    gateway_group: self.gateway_group.clone(),
+                    credentials: self.credentials.clone(),
                     also: Vec::new(),
                 },
             )
@@ -139,8 +166,8 @@ impl ReplacementDial {
     }
 
     /// Whether this names anything only a transfer that dials a leg can use: a
-    /// registered AoR to dial over its flow, a route set, headers, or an
-    /// identity to present. A transfer siphon relays instead of dialling would
+    /// registered AoR to dial over its flow, a route set, headers, an identity
+    /// or a Contact to present. A transfer siphon relays instead of dialling would
     /// have to ignore it.
     pub(crate) fn names_a_dial(&self) -> bool {
         self.aor.is_some()
@@ -150,6 +177,11 @@ impl ReplacementDial {
             || self.shaping.from_display.is_some()
             || self.shaping.p_asserted_identity.is_some()
             || self.shaping.privacy.is_some()
+            || self.contact_host.is_some()
+            || self.contact_user.is_some()
+            || self.session_modification.is_some()
+            || self.gateway_group.is_some()
+            || self.credentials.is_some()
     }
 
     /// Whether the target is a registered contact, dialled exactly as it

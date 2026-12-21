@@ -11,7 +11,9 @@ use super::originate::{
     default_total_timeout, originate, originate_error, originate_with_bus, parse_originate_media,
     parse_originate_target, parse_privacy, parse_session_timer, OriginateTarget,
 };
-use super::routing::{dial_error, parse_dial_target, parse_route_target, route};
+use super::routing::{
+    apply_dial_gateway_group, dial_error, parse_dial_target, parse_route_target, route,
+};
 use super::transfer::{
     accept_refer, controller_refer_refused, parse_accept_refer_mode, parse_refer_mode,
     parse_replaces_arg, parse_transfer_dial, refer, reject_refer, replace_error, replace_peer,
@@ -616,9 +618,15 @@ async fn originate_dispatches_through_apply_as_a_module_level_verb() {
 
 #[test]
 fn parse_session_timer_reads_absent_as_none_and_defaults_each_key_left_out() {
-    use crate::b2bua::session_timer::SessionTimerOverride;
+    use crate::b2bua::session_timer::{SessionTimerOverride, SessionTimerSetting};
     use crate::config::SessionRefresher;
 
+    // "off" runs no timer at all; another word is refused.
+    assert_eq!(
+        parse_session_timer(Some(&serde_json::json!("off"))),
+        Ok(Some(SessionTimerSetting::Off))
+    );
+    assert!(parse_session_timer(Some(&serde_json::json!("never"))).is_err());
     // Absent or null runs the configured timer, if any: no override.
     assert_eq!(parse_session_timer(None), Ok(None));
     assert_eq!(
@@ -628,21 +636,21 @@ fn parse_session_timer_reads_absent_as_none_and_defaults_each_key_left_out() {
     // Keys left out default as in call.session_timer().
     assert_eq!(
         parse_session_timer(Some(&serde_json::json!({}))),
-        Ok(Some(SessionTimerOverride {
+        Ok(Some(SessionTimerSetting::Run(SessionTimerOverride {
             session_expires: 1800,
             min_se: 90,
             refresher: SessionRefresher::B2bua,
-        }))
+        })))
     );
     assert_eq!(
         parse_session_timer(Some(&serde_json::json!({
             "expires": 900, "min_se": 120, "refresher": "UAS"
         }))),
-        Ok(Some(SessionTimerOverride {
+        Ok(Some(SessionTimerSetting::Run(SessionTimerOverride {
             session_expires: 900,
             min_se: 120,
             refresher: SessionRefresher::Uas,
-        }))
+        })))
     );
 }
 
@@ -661,6 +669,7 @@ fn parse_originate_media_variants() {
         Ok(OriginateMedia::Anchor {
             profile: "rtp_passthrough".to_string(),
             ws_uri: None,
+            engine_offer: false,
         })
     );
     assert_eq!(
@@ -670,6 +679,7 @@ fn parse_originate_media_variants() {
         Ok(OriginateMedia::Anchor {
             profile: "voice_ai".to_string(),
             ws_uri: Some("ws://ai.invalid/{call_id}".to_string()),
+            engine_offer: false,
         })
     );
     assert!(parse_originate_media(&serde_json::json!({})).is_err());
@@ -1689,6 +1699,8 @@ fn is_media_verb_splits_media_from_sip() {
         "stream_stop",
         "record_start",
         "record_stop",
+        "record_add_source",
+        "record_remove_source",
     ] {
         assert!(
             is_media_verb(verb),
@@ -2872,30 +2884,97 @@ fn dial_and_route_refuse_an_unusable_contact_host_as_bad_request() {
     }
 }
 
-/// A transfer's new leg presents the advertised Contact host, so a
-/// `contact_host` on `replace_peer` or `accept_refer`, on the verb or its
-/// target, is refused rather than ignored. The positive control is the same
-/// target without one.
+/// `replace_peer` and `accept_refer` take a `contact_host` and `contact_user`
+/// for the new leg, on the verb or its target (the target's wins), as a `dial`
+/// target does: a peer that assigns calls to a tenant by the Contact host
+/// otherwise serves the new party as nobody's.
 #[test]
-fn a_transfer_refuses_a_contact_host() {
+fn a_transfer_carries_a_contact_host_and_user_for_the_new_leg() {
+    for verb in ["replace_peer", "accept_refer"] {
+        let on_target = parse_transfer_dial(
+            verb,
+            &serde_json::json!({
+                "target": {
+                    "uri": "sip:204@198.51.100.7",
+                    "contact_host": "tenant-a.example.com",
+                    "contact_user": "trunk-7",
+                },
+            }),
+        )
+        .unwrap_or_else(|refusal| panic!("{verb}: {refusal:?}"));
+        assert_eq!(
+            on_target.dial.contact_host.as_deref(),
+            Some("tenant-a.example.com"),
+            "{verb}"
+        );
+        assert_eq!(
+            on_target.dial.contact_user.as_deref(),
+            Some("trunk-7"),
+            "{verb}"
+        );
+
+        let on_verb = parse_transfer_dial(
+            verb,
+            &serde_json::json!({
+                "target": "sip:204@198.51.100.7",
+                "contact_host": "2001:db8::5",
+                "contact_user": "trunk-8",
+            }),
+        )
+        .unwrap_or_else(|refusal| panic!("{verb}: {refusal:?}"));
+        assert_eq!(
+            on_verb.dial.contact_host.as_deref(),
+            Some("[2001:db8::5]"),
+            "{verb}"
+        );
+        assert_eq!(
+            on_verb.dial.contact_user.as_deref(),
+            Some("trunk-8"),
+            "{verb}"
+        );
+
+        let target_wins = parse_transfer_dial(
+            verb,
+            &serde_json::json!({
+                "target": { "uri": "sip:204@198.51.100.7", "contact_host": "tenant-b.example.com" },
+                "contact_host": "tenant-a.example.com",
+            }),
+        )
+        .unwrap_or_else(|refusal| panic!("{verb}: {refusal:?}"));
+        assert_eq!(
+            target_wins.dial.contact_host.as_deref(),
+            Some("tenant-b.example.com"),
+            "{verb}"
+        );
+
+        let none = parse_transfer_dial(
+            verb,
+            &serde_json::json!({ "target": { "uri": "sip:204@198.51.100.7" } }),
+        )
+        .unwrap_or_else(|refusal| panic!("{verb}: {refusal:?}"));
+        assert_eq!(none.dial.contact_host, None, "{verb}");
+        assert_eq!(none.dial.contact_user, None, "{verb}");
+    }
+}
+
+/// A host or user siphon cannot put in its Contact is refused before anything
+/// is dialled, as on a `dial` target.
+#[test]
+fn a_transfer_refuses_a_contact_host_or_user_it_cannot_present() {
     for verb in ["replace_peer", "accept_refer"] {
         for args in [
             serde_json::json!({
-                "target": { "uri": "sip:204@198.51.100.7", "contact_host": "tenant-a.example.com" },
+                "target": { "uri": "sip:204@198.51.100.7", "contact_host": "tenant a.example.com" },
             }),
+            serde_json::json!({ "target": "sip:204@198.51.100.7", "contact_host": 7 }),
             serde_json::json!({
-                "target": "sip:204@198.51.100.7",
-                "contact_host": "tenant-a.example.com",
+                "target": { "uri": "sip:204@198.51.100.7", "contact_user": "trunk@sbc.example.net" },
             }),
+            serde_json::json!({ "target": "sip:204@198.51.100.7", "contact_user": "a b" }),
         ] {
             let (code, _) = transfer_refusal(verb, args.clone());
             assert_eq!(code, ControlErrorCode::BadRequest, "{verb}: {args}");
         }
-        assert!(parse_transfer_dial(
-            verb,
-            &serde_json::json!({ "target": { "uri": "sip:204@198.51.100.7" } }),
-        )
-        .is_ok());
     }
 }
 
@@ -4037,31 +4116,6 @@ fn dial_and_route_refuse_an_unusable_contact_user_as_bad_request() {
     }
 }
 
-/// A transfer's new leg presents siphon's userless Contact, so a
-/// `contact_user` on `replace_peer` or `accept_refer`, on the verb or its
-/// target, is refused rather than ignored.
-#[test]
-fn a_transfer_refuses_a_contact_user() {
-    for verb in ["replace_peer", "accept_refer"] {
-        for args in [
-            serde_json::json!({
-                "target": { "uri": "sip:204@198.51.100.7", "contact_user": "trunk-7" },
-            }),
-            serde_json::json!({
-                "target": "sip:204@198.51.100.7",
-                "contact_user": "trunk-7",
-            }),
-        ] {
-            let Err(ControlResult::Error { code, message, .. }) = parse_transfer_dial(verb, &args)
-            else {
-                panic!("{verb} accepted {args}");
-            };
-            assert_eq!(code, ControlErrorCode::BadRequest, "{verb}: {args}");
-            assert!(message.contains("contact_user"), "{verb}: {message}");
-        }
-    }
-}
-
 /// The caller's Contact user is checked through the adapter's dispatch before
 /// any verb sends anything: on `answer`, `ring` and `progress` as
 /// `contact_user`, on `dial` and `route` as `caller_contact_user`.
@@ -4180,4 +4234,309 @@ fn adopt_peer_requires_from_with_call_actor_id_and_leg() {
             "{result:?}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// gateway_group: the configured gateway group a leg goes through
+// ---------------------------------------------------------------------------
+
+/// A `{uri}` target carries the `gateway_group` it names to the dispatcher.
+#[test]
+fn dial_target_carries_its_gateway_group() {
+    let parsed = parse_dial_target(&serde_json::json!({
+        "uri": "sip:+15550100077@carrier.example",
+        "gateway_group": "trunk-b",
+    }))
+    .expect("the object form is a target");
+    assert_eq!(parsed[0].gateway_group.as_deref(), Some("trunk-b"));
+    assert_eq!(parsed[0].next_hop, None);
+    for bare in [
+        serde_json::json!("sip:201@198.51.100.7"),
+        serde_json::json!({"uri": "sip:201@198.51.100.7"}),
+        serde_json::json!({"uri": "sip:201@198.51.100.7", "gateway_group": null}),
+    ] {
+        let parsed = parse_dial_target(&bare).expect("a target");
+        assert_eq!(parsed[0].gateway_group, None, "{bare}");
+    }
+}
+
+/// A group beside a `next_hop`, on an `{aor}` target, or that is not a
+/// non-empty string is refused before anything is dialled, naming the argument.
+#[test]
+fn a_dial_target_refuses_a_gateway_group_it_cannot_use() {
+    for object in [
+        serde_json::json!({
+            "uri": "sip:+15550100077@carrier.example",
+            "gateway_group": "trunk-b",
+            "next_hop": "sip:198.51.100.9",
+        }),
+        serde_json::json!({"aor": "sip:3207@siphon.example.com", "gateway_group": "trunk-b"}),
+        serde_json::json!({"uri": "sip:+15550100077@carrier.example", "gateway_group": ""}),
+        serde_json::json!({"uri": "sip:+15550100077@carrier.example", "gateway_group": 7}),
+    ] {
+        let error = parse_dial_target(&object).expect_err("a dial target must refuse it");
+        assert!(error.contains("gateway_group"), "{object}: {error}");
+    }
+}
+
+/// The dial-level `gateway_group` reaches every URI target that names neither a
+/// group nor a next hop of its own; a target's own routing wins, and an `{aor}`
+/// target's phones take none.
+#[test]
+fn the_dial_gateway_group_is_the_default_a_targets_own_routing_overrides() {
+    let target = |uri: &str| crate::dispatcher::DialTarget {
+        uri: uri.to_string(),
+        ..Default::default()
+    };
+    let mut targets = vec![
+        target("sip:+15550100001@carrier.example"),
+        crate::dispatcher::DialTarget {
+            gateway_group: Some("trunk-b".to_string()),
+            ..target("sip:+15550100002@carrier.example")
+        },
+        crate::dispatcher::DialTarget {
+            next_hop: Some("sip:198.51.100.9".to_string()),
+            ..target("sip:+15550100003@carrier.example")
+        },
+        crate::dispatcher::DialTarget {
+            aor: Some("sip:3207@siphon.example.com".to_string()),
+            ..target("sip:3207@198.51.100.133")
+        },
+    ];
+    apply_dial_gateway_group(&mut targets, Some("trunk-a"));
+    let groups: Vec<Option<&str>> = targets
+        .iter()
+        .map(|target| target.gateway_group.as_deref())
+        .collect();
+    assert_eq!(groups, [Some("trunk-a"), Some("trunk-b"), None, None]);
+
+    let mut untouched = vec![target("sip:+15550100001@carrier.example")];
+    apply_dial_gateway_group(&mut untouched, None);
+    assert_eq!(untouched[0].gateway_group, None);
+}
+
+/// A dial through a group that is not configured is `not_found`, one whose
+/// every group is down `unavailable`, each naming the group.
+#[test]
+fn a_dial_gateway_group_refusal_maps_to_its_code() {
+    use crate::gateway::group_member::GroupMemberRefusal;
+    for (refusal, code) in [
+        (
+            GroupMemberRefusal::Unknown("trunk-z".to_string()),
+            ControlErrorCode::NotFound,
+        ),
+        (
+            GroupMemberRefusal::Unavailable("trunk-z".to_string()),
+            ControlErrorCode::Unavailable,
+        ),
+    ] {
+        match dial_error(crate::dispatcher::DialError::GatewayGroup(refusal)) {
+            ControlResult::Error {
+                code: got, message, ..
+            } => {
+                assert_eq!(got, code);
+                assert!(message.contains("trunk-z"), "{message}");
+            }
+            ControlResult::Ok(reply) => panic!("a refusal that is ok: {reply}"),
+        }
+    }
+}
+
+/// `replace_peer` and `accept_refer` take a `gateway_group` on the verb or its
+/// target (the target's wins), and refuse it beside a `next_hop` or on an
+/// `{aor}` target.
+#[test]
+fn a_transfer_carries_a_gateway_group_for_the_new_leg() {
+    for verb in ["replace_peer", "accept_refer"] {
+        let on_target = parse_transfer_dial(
+            verb,
+            &serde_json::json!({
+                "target": { "uri": "sip:+15550100077@carrier.example", "gateway_group": "trunk-b" },
+                "gateway_group": "trunk-a",
+            }),
+        )
+        .unwrap_or_else(|refusal| panic!("{verb}: {refusal:?}"));
+        assert_eq!(
+            on_target.dial.gateway_group.as_deref(),
+            Some("trunk-b"),
+            "{verb}"
+        );
+
+        let on_verb = parse_transfer_dial(
+            verb,
+            &serde_json::json!({
+                "target": "sip:+15550100077@carrier.example",
+                "gateway_group": "trunk-a",
+            }),
+        )
+        .unwrap_or_else(|refusal| panic!("{verb}: {refusal:?}"));
+        assert_eq!(
+            on_verb.dial.gateway_group.as_deref(),
+            Some("trunk-a"),
+            "{verb}"
+        );
+
+        for args in [
+            serde_json::json!({
+                "target": "sip:+15550100077@carrier.example",
+                "gateway_group": "trunk-a",
+                "next_hop": "sip:198.51.100.9",
+            }),
+            serde_json::json!({
+                "target": { "aor": "sip:3207@siphon.example.com" },
+                "gateway_group": "trunk-a",
+            }),
+            serde_json::json!({ "target": "sip:+15550100077@carrier.example", "gateway_group": "" }),
+        ] {
+            match parse_transfer_dial(verb, &args) {
+                Err(ControlResult::Error { code, message, .. }) => {
+                    assert_eq!(code, ControlErrorCode::BadRequest, "{verb}: {args}");
+                    assert!(message.contains("gateway_group"), "{verb}: {message}");
+                }
+                Err(ControlResult::Ok(reply)) => panic!("a refusal that is ok: {reply}"),
+                Ok(_) => panic!("{verb}: {args} was accepted"),
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// credentials: a digest account a controller gives one leg
+// ---------------------------------------------------------------------------
+
+/// The password a frame below carries: quoted by no refusal.
+const FRAME_PASSWORD: &str = "frame-password";
+
+fn refusal_message(refusal: ControlResult) -> String {
+    match refusal {
+        ControlResult::Error { code, message, .. } => {
+            assert_eq!(code, ControlErrorCode::BadRequest, "{message}");
+            assert!(!message.contains(FRAME_PASSWORD), "{message}");
+            message
+        }
+        ControlResult::Ok(reply) => panic!("a refusal that is ok: {reply}"),
+    }
+}
+
+/// A `{uri}` target carries the credentials it names to the dispatcher, a
+/// `next_hop` beside them included; an `{aor}` target or a malformed object is
+/// refused naming the field, never the password.
+#[test]
+fn a_dial_target_carries_its_credentials() {
+    let parsed = parse_dial_target(&serde_json::json!({
+        "uri": "sip:+15550100077@carrier.example",
+        "next_hop": "sip:198.51.100.9",
+        "credentials": {"username": "org-7", "password": FRAME_PASSWORD, "realm": "carrier.example"},
+    }))
+    .expect("a valid target");
+    let credentials = parsed[0].credentials.as_ref().expect("its credentials");
+    assert_eq!(credentials.credentials.username, "org-7");
+    assert_eq!(credentials.realm.as_deref(), Some("carrier.example"));
+    assert_eq!(parsed[0].next_hop.as_deref(), Some("sip:198.51.100.9"));
+
+    for object in [
+        serde_json::json!({
+            "aor": "sip:3207@siphon.example.com",
+            "credentials": {"username": "org-7", "password": FRAME_PASSWORD},
+        }),
+        serde_json::json!({
+            "uri": "sip:+15550100077@carrier.example",
+            "credentials": {"username": "org-7", "password": ""},
+        }),
+        serde_json::json!({
+            "uri": "sip:+15550100077@carrier.example",
+            "credentials": FRAME_PASSWORD,
+        }),
+    ] {
+        let error = parse_dial_target(&object).expect_err("refused");
+        assert!(error.contains("credentials"), "{object}: {error}");
+        assert!(!error.contains(FRAME_PASSWORD), "{object}: {error}");
+    }
+}
+
+/// `replace_peer` and `accept_refer` take credentials on the verb or its target
+/// (the target's wins), and refuse them on an `{aor}` target or malformed,
+/// naming the field, never the password.
+#[test]
+fn a_transfer_carries_credentials_for_the_new_leg() {
+    for verb in ["replace_peer", "accept_refer"] {
+        let on_target = parse_transfer_dial(
+            verb,
+            &serde_json::json!({
+                "target": {
+                    "uri": "sip:+15550100077@carrier.example",
+                    "credentials": {"username": "target-account", "password": FRAME_PASSWORD},
+                },
+                "credentials": {"username": "verb-account", "password": FRAME_PASSWORD},
+            }),
+        )
+        .unwrap_or_else(|refusal| panic!("{verb}: {refusal:?}"));
+        let username = |dial: &crate::dispatcher::ReplacementDial| {
+            dial.credentials
+                .as_ref()
+                .map(|own| own.credentials.username.clone())
+        };
+        assert_eq!(
+            username(&on_target.dial).as_deref(),
+            Some("target-account"),
+            "{verb}"
+        );
+
+        let on_verb = parse_transfer_dial(
+            verb,
+            &serde_json::json!({
+                "target": "sip:+15550100077@carrier.example",
+                "credentials": {"username": "verb-account", "password": FRAME_PASSWORD},
+            }),
+        )
+        .unwrap_or_else(|refusal| panic!("{verb}: {refusal:?}"));
+        assert_eq!(
+            username(&on_verb.dial).as_deref(),
+            Some("verb-account"),
+            "{verb}"
+        );
+
+        for args in [
+            serde_json::json!({
+                "target": { "aor": "sip:3207@siphon.example.com" },
+                "credentials": {"username": "verb-account", "password": FRAME_PASSWORD},
+            }),
+            serde_json::json!({
+                "target": "sip:+15550100077@carrier.example",
+                "credentials": {"username": "verb-account"},
+            }),
+            serde_json::json!({
+                "target": {
+                    "uri": "sip:+15550100077@carrier.example",
+                    "credentials": {"password": FRAME_PASSWORD},
+                },
+            }),
+        ] {
+            let refused = parse_transfer_dial(verb, &args)
+                .err()
+                .unwrap_or_else(|| panic!("{verb}: {args} was accepted"));
+            let message = refusal_message(refused);
+            assert!(message.contains("credentials"), "{verb}: {message}");
+        }
+    }
+}
+
+/// A controller-mode `accept_refer` dials no leg, so credentials have nothing
+/// to apply to and are refused, naming the argument.
+#[test]
+fn a_controller_mode_accept_refer_refuses_credentials() {
+    let command = AdapterCommand {
+        verb: "accept_refer".to_string(),
+        args: serde_json::json!({
+            "mode": "controller",
+            "credentials": {"username": "org-7", "password": FRAME_PASSWORD},
+        }),
+        target: ResolvedTarget::Channel(channel()),
+        origin: test_origin(),
+    };
+    let message = refusal_message(super::transfer::accept_refer_controller(
+        &channel(),
+        &command,
+    ));
+    assert!(message.contains("args.credentials"), "{message}");
 }

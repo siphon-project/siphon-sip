@@ -24,13 +24,17 @@ use ipnet::IpNet;
 use tracing::{debug, error, info, warn};
 
 mod allow_methods;
+pub mod group_member;
 mod inbound_limit;
 #[cfg(test)]
 mod inbound_limit_tests;
 mod lookup;
 #[cfg(test)]
 mod lookup_tests;
+mod next_hop;
 pub mod outbound_proxy;
+mod session_modification;
+mod shared_hosts;
 pub mod source;
 pub mod view;
 
@@ -395,6 +399,8 @@ pub struct DispatcherGroup {
     /// `gateway.groups[].allow_methods` as an `Allow` value. `None` = every
     /// method siphon implements — see [`allow_methods`].
     allow_methods: Option<Arc<str>>,
+    /// `gateway.groups[].session_modification` — see [`session_modification`].
+    session_modification: crate::b2bua::session_modification::SessionModification,
 }
 
 /// Who created a [`DispatcherGroup`].
@@ -426,6 +432,7 @@ impl DispatcherGroup {
             inbound_limits: None,
             inbound_state: None,
             allow_methods: None,
+            session_modification: Default::default(),
         };
         // Startup resolution — sync context, `to_socket_addrs` is fine here.
         group.refresh_member_ips();
@@ -458,6 +465,7 @@ impl DispatcherGroup {
             inbound_limits: None,
             inbound_state: None,
             allow_methods: None,
+            session_modification: Default::default(),
         };
         group.refresh_member_ips();
         group
@@ -775,9 +783,14 @@ pub struct DispatcherManager {
     inbound: inbound_limit::InboundLimitRegistry,
     /// `Allow` sets of the groups that narrow it.
     allow: allow_methods::AllowMethodsRegistry,
+    /// The groups that bar session modification toward their peers.
+    barring: session_modification::BarringGroups,
     /// Every group's `listener`, once each: read on every relay and B2BUA
     /// dial, so a node where no group sets one answers from one atomic load.
     call_listeners: lookup::CallListeners,
+    /// The hosts several groups share with different settings, warned about
+    /// once each when the configuration that creates them is loaded.
+    shared_hosts: shared_hosts::SharedHostWarnings,
 }
 
 /// What [`spawn_health_probers`] installs so later groups can start probing.
@@ -795,7 +808,9 @@ impl DispatcherManager {
             prober_runtime: std::sync::OnceLock::new(),
             inbound: inbound_limit::InboundLimitRegistry::new(),
             allow: allow_methods::AllowMethodsRegistry::new(),
+            barring: session_modification::BarringGroups::new(),
             call_listeners: lookup::CallListeners::default(),
+            shared_hosts: shared_hosts::SharedHostWarnings::default(),
         }
     }
 
@@ -811,7 +826,9 @@ impl DispatcherManager {
         self.groups.insert(name.clone(), Arc::clone(&group));
         self.inbound.rebuild(&self.groups);
         self.allow.rebuild(&self.groups);
+        self.barring.rebuild(&self.groups);
         self.call_listeners.rebuild(&self.groups);
+        self.shared_hosts.check(&self.groups);
         self.republish_view();
         self.start_prober(name, &group);
     }
@@ -829,6 +846,7 @@ impl DispatcherManager {
             self.inbound.rebuild(&self.groups);
             self.allow.forget(name);
             self.allow.rebuild(&self.groups);
+            self.barring.rebuild(&self.groups);
             self.call_listeners.rebuild(&self.groups);
             self.republish_view();
         }

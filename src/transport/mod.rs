@@ -1118,6 +1118,33 @@ impl OutboundRouter {
             }
         }
 
+        // Per-call pcap spool: one relaxed load while no call is captured. The
+        // source is the socket the message is pinned to, else the transport's
+        // listener (resolved by the spool), so an outbound frame always has a
+        // local address even when `source_local_addr` is `None`.
+        // Stream frames are tapped where they enter their connection's queue
+        // (`send_queue`), under the connection's real 4-tuple; only the
+        // connectionless transports are tapped here.
+        if crate::pcap_spool::is_live()
+            && !matches!(
+                message.transport,
+                Transport::Tcp
+                    | Transport::Tls
+                    | Transport::WebSocket
+                    | Transport::WebSocketSecure
+                    | Transport::Sctp
+            )
+        {
+            let wire = crate::pcap_spool::Wire {
+                peer: message.destination,
+                local: message.source_local_addr,
+                transport: message.transport,
+            };
+            for frame in message.frames() {
+                crate::pcap_spool::tap_outbound(frame, wire);
+            }
+        }
+
         // Lawful intercept X2 for what siphon sends to a target. One relaxed
         // load per frame while nothing is intercepted; see
         // `dispatcher::x2_outbound`.

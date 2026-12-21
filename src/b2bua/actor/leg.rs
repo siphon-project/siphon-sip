@@ -523,6 +523,24 @@ pub struct Leg {
     /// `@b2bua.on_reoffer_answered` is shown it with its final response. Set
     /// only while a script has that hook, and taken by the final response.
     pub reoffer: Option<std::sync::Arc<crate::b2bua::reoffer::ReofferFacts>>,
+    /// Whether siphon may send this leg's party a re-INVITE or an UPDATE, as a
+    /// controller set it (`session_modification` on `dial`, `originate`,
+    /// `accept_refer`, `replace_peer`). `None` leaves it to
+    /// the gateway group that admits the party
+    /// (`gateway.groups[].session_modification`), and allows it without one.
+    /// See `dispatcher::b2bua::session_modification_bar`.
+    pub session_modification: Option<crate::b2bua::session_modification::SessionModification>,
+    /// The credentials this leg answers a digest challenge with, decided when
+    /// the leg was placed (`crate::b2bua::leg_auth`). Only this leg's: a
+    /// challenge on another leg of the call never gets them.
+    pub credentials: Option<std::sync::Arc<crate::b2bua::leg_auth::LegCredentials>>,
+    /// The gateway group this leg was routed through, when it is known. A
+    /// gateway lookup for this leg considers that group's destinations alone.
+    pub gateway_group: Option<std::sync::Arc<str>>,
+    /// How many credentialed INVITEs this leg has sent after a challenge,
+    /// against `MAX_B2BUA_AUTH_RETRIES`: per leg, so one branch's failures
+    /// leave another branch its own.
+    pub auth_retries: u32,
 }
 impl Leg {
     /// Create a new A-leg from an inbound INVITE.
@@ -562,6 +580,10 @@ impl Leg {
             reoffer: None,
             session_refresh_request: None,
             request_source: None,
+            session_modification: None,
+            credentials: None,
+            gateway_group: None,
+            auth_retries: 0,
         }
     }
 
@@ -625,6 +647,10 @@ impl Leg {
             reoffer: None,
             session_refresh_request: None,
             request_source: None,
+            session_modification: None,
+            credentials: None,
+            gateway_group: None,
+            auth_retries: 0,
         }
     }
 

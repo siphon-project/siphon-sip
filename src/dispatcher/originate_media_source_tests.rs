@@ -29,6 +29,7 @@ async fn anchor_answered_from(
     params.media = OriginateMedia::Anchor {
         profile: profile.to_string(),
         ws_uri: None,
+        engine_offer: false,
     };
     let prepared = prepare_originate(&dispatcher.state, params).expect("the originate stages");
     assert!(dial_originate(&dispatcher.state, &prepared));

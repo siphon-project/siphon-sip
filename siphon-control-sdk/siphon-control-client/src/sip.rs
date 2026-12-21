@@ -43,7 +43,8 @@ pub use crate::dial::{
     TargetIdentity,
 };
 pub use crate::recording::{
-    RecordChannels, RecordDirection, RecordFormat, RecordOptions, Recording,
+    RecordChannels, RecordDirection, RecordFormat, RecordOptions, Recording, SourceInput,
+    SourceOptions,
 };
 pub use crate::route_target::RouteTarget;
 use crate::server::{ControlServer, ServerConfig};
@@ -1625,6 +1626,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_early_offer_originate_sends_offer_early_with_media_true() {
+        let recorder = recorder(originate_result());
+        let transport: Arc<dyn CommandTransport> = recorder.clone();
+        originate_on(
+            &transport,
+            "out-1",
+            "sip:1001@pbx.example",
+            OriginateMedia::anchor_early_offer(None),
+            OriginateOptions::default(),
+        )
+        .await
+        .expect("originate");
+        let args = lock(&recorder.calls)[0].args.clone();
+        assert_eq!(args["media"], true);
+        assert_eq!(args["offer"], "early");
+        // An anchor with no offer named sends none: the server's delayed default.
+        let recorder = recorder_with_no_offer().await;
+        assert!(recorder.get("offer").is_none(), "{recorder:?}");
+    }
+
+    async fn recorder_with_no_offer() -> serde_json::Map<String, serde_json::Value> {
+        let recorder = recorder(originate_result());
+        let transport: Arc<dyn CommandTransport> = recorder.clone();
+        originate_on(
+            &transport,
+            "out-2",
+            "sip:1001@pbx.example",
+            OriginateMedia::anchor(),
+            OriginateOptions::default(),
+        )
+        .await
+        .expect("originate");
+        let args = lock(&recorder.calls)[0].args.clone();
+        args.as_object().cloned().expect("an args object")
+    }
+
+    #[tokio::test]
     async fn an_sdp_originate_sends_the_offer_and_never_media_true() {
         let recorder = recorder(originate_result());
         let transport: Arc<dyn CommandTransport> = recorder.clone();
@@ -1930,6 +1968,7 @@ mod tests {
                         contact_host: None,
                         contact_user: None,
                         verify_server: None,
+                        session_modification: None,
                     },
                 ],
                 Some("sequential"),
@@ -2720,6 +2759,58 @@ mod tests {
         assert_eq!(calls[1].args, json!({}));
     }
 
+    #[tokio::test]
+    async fn record_add_source_names_the_source_and_only_the_directions_asked_for() {
+        let recorder = recorder(json!({ "channel": "ch1", "state": "added" }));
+        let transport: Arc<dyn CommandTransport> = recorder.clone();
+        let call = make_call(transport);
+        call.record_add_source(
+            "rec-1",
+            "consult",
+            SourceOptions::default()
+                .ingress(SourceInput::Right)
+                .egress(SourceInput::Left)
+                .mute_owner_egress(),
+        )
+        .await
+        .expect("record_add_source");
+        call.record_add_source(
+            "rec-1",
+            "consult",
+            SourceOptions::default().ingress(SourceInput::Left),
+        )
+        .await
+        .expect("record_add_source");
+        call.record_remove_source("rec-1", "consult")
+            .await
+            .expect("record_remove_source");
+
+        let calls = lock(&recorder.calls).clone();
+        assert_eq!(calls[0].verb, "record_add_source");
+        assert_eq!(calls[0].target, json!({ "channel": "ch1" }));
+        assert_eq!(
+            calls[0].args,
+            json!({
+                "recording_id": "rec-1",
+                "source_channel": "consult",
+                "ingress": "right",
+                "egress": "left",
+                "owner_egress": "mute",
+            })
+        );
+        // An unrecorded direction and the default owner egress stay absent:
+        // the server's defaults, not this SDK's copy of them.
+        assert_eq!(
+            calls[1].args,
+            json!({ "recording_id": "rec-1", "source_channel": "consult", "ingress": "left" })
+        );
+        assert_eq!(calls[2].verb, "record_remove_source");
+        assert_eq!(
+            calls[2].args,
+            json!({ "recording_id": "rec-1", "source_channel": "consult" })
+        );
+    }
+
     fn streaming_result() -> serde_json::Value {
         json!({ "channel": "ch1", "state": "streaming" })
     }
@@ -2751,6 +2842,62 @@ mod tests {
                 "direction": "caller",
                 "channels": 1,
                 "sample_rate": 16_000,
+            })
+        );
+    }
+
+    /// A named tee carries its `stream_id` on start and on its own stop; the
+    /// default tee's stop names none.
+    #[tokio::test]
+    async fn a_named_tee_sends_its_stream_id_on_start_and_stop() {
+        let recorder = recorder(streaming_result());
+        let transport: Arc<dyn CommandTransport> = recorder.clone();
+        let call = make_call(transport);
+        call.stream_start_with(
+            "wss://asr.example/t",
+            StreamOptions::tee().stream_id("transcript"),
+        )
+        .await
+        .expect("stream_start");
+        call.stream_stop_tee("transcript")
+            .await
+            .expect("stream_stop");
+        call.stream_stop().await.expect("stream_stop");
+
+        let calls = lock(&recorder.calls).clone();
+        assert_eq!(
+            calls[0].args,
+            json!({ "ws_uri": "wss://asr.example/t", "mode": "tee", "stream_id": "transcript" })
+        );
+        assert_eq!(calls[1].verb, "stream_stop");
+        assert_eq!(
+            calls[1].args,
+            json!({ "mode": "tee", "stream_id": "transcript" })
+        );
+        assert_eq!(calls[2].args, json!({ "mode": "tee" }));
+    }
+
+    /// A bridge's metadata goes on the wire as the object itself.
+    #[tokio::test]
+    async fn stream_start_with_a_bridge_carries_its_metadata() {
+        let recorder = recorder(json!({ "channel": "ch1", "state": "bridged" }));
+        let transport: Arc<dyn CommandTransport> = recorder.clone();
+        let call = make_call(transport);
+        let metadata =
+            crate::StreamMetadata::try_from(json!({ "reason": "breakout", "queue": "q1" }))
+                .expect("object");
+        call.stream_start_with(
+            "wss://ai.example/agent",
+            StreamOptions::bridge().metadata(metadata),
+        )
+        .await
+        .expect("stream_start");
+        assert_eq!(
+            lock(&recorder.calls)[0].args,
+            json!({
+                "ws_uri": "wss://ai.example/agent",
+                "mode": "bridge",
+                "metadata": { "reason": "breakout", "queue": "q1" },
             })
         );
     }

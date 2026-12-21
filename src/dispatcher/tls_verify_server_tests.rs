@@ -229,8 +229,10 @@ async fn a_dial_branch_verify_server_reaches_the_pool() {
             None,
             None,
             verify_server,
+            None,
             &[],
             false,
+            &crate::b2bua::leg_auth::LegAuth::default(),
             &dispatcher.state,
         )
     };
