@@ -868,6 +868,49 @@ impl ListenerRegistry {
     }
 }
 
+/// Why [`OutboundRouter::send_guarded`] did not take a message, with the
+/// message.
+#[derive(Debug)]
+pub(crate) enum OutboundError {
+    /// Nothing reads the transport's channel any more (or nothing serves the
+    /// transport at all): the message cannot be sent by anyone.
+    Closed(OutboundMessage),
+    /// Refused at egress by policy, the channel being fine: a request that
+    /// would reach a UE's protected port in clear because its security
+    /// association pair is gone (3GPP TS 33.203 clause 7.1). A transport
+    /// error for the transaction that sent it (RFC 3261 §17.1.4), logged and
+    /// counted where it was refused.
+    Refused(OutboundMessage),
+}
+
+impl OutboundError {
+    /// The message that was not sent.
+    pub(crate) fn into_message(self) -> OutboundMessage {
+        match self {
+            Self::Closed(message) | Self::Refused(message) => message,
+        }
+    }
+
+    /// Whether egress policy refused the message ([`Self::Refused`]).
+    pub(crate) fn is_refused(&self) -> bool {
+        matches!(self, Self::Refused(_))
+    }
+}
+
+impl std::fmt::Display for OutboundError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Closed(_) => formatter.write_str("sending on a closed channel"),
+            Self::Refused(_) => formatter.write_str(
+                "refused at egress: a request in clear to a UE protected port whose \
+                 security association pair is gone (TS 33.203 clause 7.1)",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for OutboundError {}
+
 /// A message to be sent outbound on a specific connection.
 #[derive(Debug)]
 pub struct OutboundMessage {
@@ -991,6 +1034,7 @@ impl OutboundRouter {
     #[allow(clippy::result_large_err)]
     pub fn send(&self, message: OutboundMessage) -> Result<(), flume::SendError<OutboundMessage>> {
         self.send_guarded(message, crate::ipsec::restore::egress_guard())
+            .map_err(|error| flume::SendError(error.into_message()))
     }
 
     /// [`send`](Self::send), with `ipsec` as the manager whose barred UE
@@ -1003,7 +1047,7 @@ impl OutboundRouter {
         &self,
         message: OutboundMessage,
         ipsec: Option<&crate::ipsec::IpsecManager>,
-    ) -> Result<(), flume::SendError<OutboundMessage>> {
+    ) -> Result<(), OutboundError> {
         // A P-CSCF's TCP request to a UE leaves on the connection the P-CSCF
         // opens to the UE's protected server port, not on the UE's own (TS
         // 24.229 clause 5.2.2.2 1A b). Done here, before the counters and the
@@ -1016,7 +1060,7 @@ impl OutboundRouter {
             message
         };
         if ipsec.is_some_and(|manager| manager.refuses_unprotected_send(&message)) {
-            return Err(flume::SendError(message));
+            return Err(OutboundError::Refused(message));
         }
         // Held while a pending pair of the UE is taken into use, and sent by
         // the switch once it is over ([`crate::ipsec::switch`]).
@@ -1024,6 +1068,7 @@ impl OutboundRouter {
             return Ok(());
         };
         self.deliver(message)
+            .map_err(|flume::SendError(message)| OutboundError::Closed(message))
     }
 
     /// Put `message` on its transport's channel, past the IPsec checks of

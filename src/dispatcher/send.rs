@@ -18,7 +18,7 @@ pub(super) fn send_outbound_from(
     connection_id: ConnectionId,
     source_local_addr: Option<SocketAddr>,
     state: &DispatcherState,
-) {
+) -> bool {
     send_outbound_marked(
         data,
         transport,
@@ -27,7 +27,7 @@ pub(super) fn send_outbound_from(
         source_local_addr,
         false,
         state,
-    );
+    )
 }
 
 /// [`send_outbound_from`] for a message a proxy passes on as it received it.
@@ -39,7 +39,7 @@ pub(super) fn send_relayed_from(
     connection_id: ConnectionId,
     source_local_addr: Option<SocketAddr>,
     state: &DispatcherState,
-) {
+) -> bool {
     send_outbound_marked(
         data,
         transport,
@@ -48,7 +48,7 @@ pub(super) fn send_relayed_from(
         source_local_addr,
         true,
         state,
-    );
+    )
 }
 
 fn send_outbound_marked(
@@ -59,19 +59,13 @@ fn send_outbound_marked(
     source_local_addr: Option<SocketAddr>,
     relayed: bool,
     state: &DispatcherState,
-) {
+) -> bool {
     let (destination, source_local_addr) =
         protected_udp_egress(&data, transport, destination, source_local_addr, state);
 
-    // HEP capture — outbound (sent to network)
-    if let Some(ref hep) = state.hep_sender {
-        hep.capture_outbound(
-            hep_capture_local(state, transport, source_local_addr),
-            destination,
-            transport,
-            &data,
-        );
-    }
+    // HEP capture — outbound, of what egress took: a request refused there
+    // never reaches the network, and a capture that showed it would say it did.
+    let captured = state.hep_sender.as_ref().map(|_| data.clone());
 
     let outbound_message = OutboundMessage {
         relayed,
@@ -85,8 +79,66 @@ fn send_outbound_marked(
         followups: None,
     };
 
-    if let Err(error) = state.outbound.send(outbound_message) {
-        error!("failed to enqueue outbound message: {error}");
+    let sent = egress(outbound_message, state);
+    if let (true, Some(hep), Some(data)) = (sent, state.hep_sender.as_ref(), captured) {
+        hep.capture_outbound(
+            hep_capture_local(state, transport, source_local_addr),
+            destination,
+            transport,
+            &data,
+        );
+    }
+    sent
+}
+
+/// Hand `message` to the transport through the IPsec egress guard of this
+/// dispatcher's manager (the process-wide one where the dispatcher has none),
+/// and say why it was not taken. Callers that log the reason themselves use
+/// this; the rest go through [`egress`].
+#[allow(clippy::result_large_err)]
+pub(super) fn egress_result(
+    message: OutboundMessage,
+    state: &DispatcherState,
+) -> Result<(), crate::transport::OutboundError> {
+    let guard = state
+        .ipsec_manager
+        .as_deref()
+        .or_else(|| crate::ipsec::restore::egress_guard());
+    state.outbound.send_guarded(message, guard)
+}
+
+/// Log a flow send that failed. A refusal was logged at WARN and counted where
+/// it was refused, so it is DEBUG here; anything else is an ERROR.
+pub(super) fn log_flow_send_failure(
+    error: &crate::transport::OutboundError,
+    context: &str,
+    branch: Option<&dyn std::fmt::Display>,
+    destination: &dyn std::fmt::Display,
+    transport: &dyn std::fmt::Display,
+) {
+    let branch = branch.map(tracing::field::display);
+    if error.is_refused() {
+        debug!(branch, destination = %destination, transport = %transport, "{context}: {error}");
+    } else {
+        error!(branch, destination = %destination, transport = %transport, "{context}: {error}");
+    }
+}
+
+/// Hand `message` to the transport through the IPsec egress guard of this
+/// dispatcher's manager (the process-wide one where the dispatcher has none).
+/// Whether it was taken. A message refused at egress was logged and counted
+/// where it was refused; a closed channel is logged here.
+fn egress(message: OutboundMessage, state: &DispatcherState) -> bool {
+    match egress_result(message, state) {
+        Ok(()) => true,
+        Err(error @ crate::transport::OutboundError::Refused(_)) => {
+            debug!("outbound message not sent: {error}");
+            false
+        }
+        Err(error) => {
+            error!("failed to enqueue outbound message: {error}");
+            false
+        }
     }
 }
 
@@ -246,7 +298,7 @@ pub(super) fn send_messages_in_order_from(
         connection_id,
         source_local_addr,
         state,
-    )
+    );
 }
 
 /// [`send_messages_in_order_from`] for callers that already hold serialized
@@ -260,20 +312,18 @@ pub(super) fn send_frames_in_order_from(
     connection_id: ConnectionId,
     source_local_addr: Option<SocketAddr>,
     state: &DispatcherState,
-) {
+) -> bool {
     // The frames travel as one unit to one destination, so the first decides.
     let (destination, source_local_addr) =
         protected_udp_egress(&first, transport, destination, source_local_addr, state);
 
     // HEP sees each frame individually — they are distinct SIP messages on the
-    // wire, and a capture that merged them would not decode.
-    if let Some(ref hep) = state.hep_sender {
-        let local = hep_capture_local(state, transport, source_local_addr);
-        hep.capture_outbound(local, destination, transport, &first);
-        for frame in &followups {
-            hep.capture_outbound(local, destination, transport, frame);
-        }
-    }
+    // wire, and a capture that merged them would not decode. Captured once
+    // egress took them, as in `send_outbound_marked`.
+    let captured = state
+        .hep_sender
+        .as_ref()
+        .map(|_| (first.clone(), followups.clone()));
 
     debug!(
         destination = %destination,
@@ -297,9 +347,16 @@ pub(super) fn send_frames_in_order_from(
         },
     };
 
-    if let Err(error) = state.outbound.send(outbound_message) {
-        error!("failed to enqueue ordered outbound group: {error}");
+    let sent = egress(outbound_message, state);
+    if let (true, Some(hep), Some((first, followups))) = (sent, state.hep_sender.as_ref(), captured)
+    {
+        let local = hep_capture_local(state, transport, source_local_addr);
+        hep.capture_outbound(local, destination, transport, &first);
+        for frame in &followups {
+            hep.capture_outbound(local, destination, transport, frame);
+        }
     }
+    sent
 }
 
 /// Serialize a SIP message and send it to a specific destination, pinning the
@@ -357,7 +414,7 @@ pub(super) fn send_message_marked(
     source_local_addr: Option<SocketAddr>,
     relayed: bool,
     state: &DispatcherState,
-) {
+) -> bool {
     let data = Bytes::from(message.to_bytes());
     remember_invite_final(&message, &data, state);
 
@@ -375,7 +432,7 @@ pub(super) fn send_message_marked(
         source_local_addr,
         relayed,
         state,
-    );
+    )
 }
 
 /// Drain deferred messages queued by presence.notify() etc. during the handler

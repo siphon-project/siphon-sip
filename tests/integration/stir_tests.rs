@@ -21,7 +21,7 @@ struct GeneratedChain {
 fn generate_chain() -> GeneratedChain {
     use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
 
-    let ca_key = KeyPair::generate().expect("ca keygen");
+    let ca_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("ca keygen");
     let mut ca_params = CertificateParams::new(Vec::new()).expect("ca params");
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     ca_params
@@ -31,7 +31,7 @@ fn generate_chain() -> GeneratedChain {
     let anchor_pem = ca_cert.pem();
     let issuer = Issuer::new(ca_params, ca_key);
 
-    let leaf_key = KeyPair::generate().expect("leaf keygen");
+    let leaf_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("leaf keygen");
     let mut leaf_params =
         CertificateParams::new(vec!["sti.example.com".to_string()]).expect("leaf params");
     leaf_params
