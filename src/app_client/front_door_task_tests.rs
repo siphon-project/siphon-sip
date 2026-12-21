@@ -257,11 +257,25 @@ mod driven {
         status(&next(door).await)
     }
 
-    /// A stand-in device session on `connection`.
+    /// A stand-in device session on `connection`, as a woken app sets one
+    /// up once the call it was woken for has reached the door.
     fn device(door: &Door, connection: u64) -> flume::Receiver<session::Input> {
+        session_with(door, connection, &format!("woken-{connection}"))
+    }
+
+    /// A stand-in session on `connection` whose `sessionId` is `session_id`.
+    fn session_with(
+        door: &Door,
+        connection: u64,
+        session_id: &str,
+    ) -> flume::Receiver<session::Input> {
         let (inputs, received) = flume::unbounded();
-        door.connections
-            .insert(ConnectionId(connection), inputs, "h:aaaa".to_owned());
+        door.connections.insert(
+            ConnectionId(connection),
+            inputs,
+            "h:aaaa".to_owned(),
+            session_id.to_owned(),
+        );
         received
     }
 
@@ -489,6 +503,68 @@ mod driven {
             Some("SIP;cause=480;text=\"App Not Reached\"")
         );
         assert_eq!((door.door.calls(), door.door.tokens()), (0, 0));
+    }
+
+    /// An app with a channel up to the caller is present: it is rung there,
+    /// and the webhook is never posted to, even when there is one.
+    #[tokio::test]
+    async fn a_session_up_with_the_caller_is_rung_without_a_wake() {
+        let (webhook, address) = webhook().await;
+        let door = open(Some((address, Duration::from_secs(30)))).await;
+        let phone = session_with(&door, 21, "+15550100|h:aaaa");
+        door.door.send(DoorInput::Sip(invite("call-21")));
+        assert_eq!(status_of_next(&door).await.0, 100);
+        let (sip_call_id, offer, token) = rung(&phone).await;
+        assert_eq!((sip_call_id.as_str(), offer.as_str()), ("call-21", OFFER));
+        assert_eq!(token.len(), 32, "the app's id for the call");
+        assert_eq!(status_of_next(&door).await.0, 180);
+        door.door.send(DoorInput::Device {
+            sip_call_id: "call-21".to_owned(),
+            device: ConnectionId(21),
+            event: DeviceEvent::Answered {
+                sdp: ANSWER.to_owned(),
+            },
+        });
+        assert_eq!(status_of_next(&door).await.0, 200);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(webhook.posted("wake").is_empty(), "no push");
+        assert!(webhook.posted("cancel").is_empty(), "no wake to cancel");
+    }
+
+    /// A channel the app has up to someone else names another party: the
+    /// app is woken for this caller, as before.
+    #[tokio::test]
+    async fn a_session_with_another_party_does_not_take_the_call() {
+        let (webhook, address) = webhook().await;
+        let door = open(Some((address, Duration::from_secs(30)))).await;
+        let other = session_with(&door, 22, "+15550199|h:aaaa");
+        door.door.send(DoorInput::Sip(invite("call-22")));
+        assert_eq!(status_of_next(&door).await.0, 100);
+        assert_eq!(woken(&webhook, 1).await.len(), 1);
+        assert!(other.try_recv().is_err(), "the other session is not rung");
+    }
+
+    /// With no webhook, a session up with the caller still takes the call.
+    #[tokio::test]
+    async fn a_door_with_no_webhook_rings_a_session_up_with_the_caller() {
+        let door = open(None).await;
+        let phone = session_with(&door, 23, "+15550100|h:aaaa");
+        door.door.send(DoorInput::Sip(invite("call-23")));
+        assert_eq!(status_of_next(&door).await.0, 100);
+        assert_eq!(rung(&phone).await.0, "call-23");
+        // Busy after all: with nothing to wake, the call fails.
+        door.door.send(DoorInput::Device {
+            sip_call_id: "call-23".to_owned(),
+            device: ConnectionId(23),
+            event: DeviceEvent::Lost,
+        });
+        let next_status = status_of_next(&door).await;
+        let refused = if next_status.0 == 180 {
+            status_of_next(&door).await
+        } else {
+            next_status
+        };
+        assert_eq!(refused, (480, "Channel Lost".to_owned()));
     }
 
     /// An app is rung with the caller's media: an INVITE with no offer is

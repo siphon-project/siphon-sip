@@ -55,6 +55,7 @@ pub(crate) fn cancel_originated_call(
             "Request Terminated",
             crate::b2bua::actor::DialBranchCause::Cancelled,
         ),
+        &[],
     )
 }
 
@@ -67,6 +68,7 @@ pub(crate) fn abandon_originated_call(
     sip_call_id: &str,
     reason: Option<&str>,
     outcome: crate::b2bua::actor::DialBranchOutcome,
+    cancel_reasons: &'static [String],
 ) -> bool {
     let internal_call_id = internal_call_id.to_string();
     let branch = match state.call_actors.get_call(&internal_call_id) {
@@ -84,7 +86,10 @@ pub(crate) fn abandon_originated_call(
     // confirm the dialog, a rejection being concluded and another hangup or
     // the ring timeout arriving together: one of them ends the call. A call
     // answered first is not this path's to end (RFC 3261 §15: a BYE).
-    let Some(kept) = state.call_actors.give_up_on_pending(&internal_call_id) else {
+    let Some(kept) = state
+        .call_actors
+        .give_up_on_pending_because(&internal_call_id, cancel_reasons)
+    else {
         return false;
     };
     if kept.is_empty() {

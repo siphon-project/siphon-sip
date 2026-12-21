@@ -310,7 +310,15 @@ impl Session {
     /// Act on `input`.
     pub fn handle(&mut self, input: Input) -> Vec<Effect> {
         if self.is_closed() {
-            return Vec::new();
+            // A ring that reached a session as it closed is lost, not left to
+            // ring forever.
+            return match input {
+                Input::Rung { sip_call_id, .. } => vec![Effect::ToFrontDoor {
+                    sip_call_id,
+                    event: DeviceEvent::Lost,
+                }],
+                _ => Vec::new(),
+            };
         }
         match input {
             Input::App(inbound) => self.on_app(inbound),

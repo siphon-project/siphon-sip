@@ -325,24 +325,36 @@ impl SiphonRtpClientSet {
         self.associations.len()
     }
 
-    /// The association an `offer` or `answer` on `call_id` carries, with the
-    /// phone call's engine affinity set to the data-only call's instance: the
-    /// association lives there, and only there.
+    /// How many engine calls minted under an id of their own (a controller's
+    /// dial, a bridge, an early leg offer) carry an app's binding.
+    pub fn app_engine_calls(&self) -> usize {
+        self.associations.aliases()
+    }
+
+    /// The association an `offer` or `answer` on `call_id` carries, and the
+    /// binding it came from, with the phone call's engine affinity set to the
+    /// data-only call's instance: the association lives there, and only there.
+    /// An engine call minted under an id of its own is followed through the
+    /// SIP dialog its command is stamped with (`flags.sip_call_id`).
     fn follow_association(
         &self,
         scope: Option<&CallScope>,
         key: &str,
         call_id: &str,
         from_tag: &str,
-    ) -> Option<Association> {
-        let association = self.associations.for_command(call_id, from_tag)?;
-        if let Some(data_call) = self.associations.data_call(call_id) {
+        flags: &NgFlags,
+    ) -> Option<(Association, String)> {
+        let bound = self
+            .associations
+            .resolve(call_id, flags.sip_call_id.as_deref())?;
+        let association = self.associations.for_command(&bound, from_tag)?;
+        if let Some(data_call) = self.associations.data_call(&bound) {
             let data_key = scoped_key(&data_call, scope);
             if let Some(index) = self.affinity.get(data_key.as_ref()).map(|index| *index) {
                 self.affinity.insert(key.to_owned(), index);
             }
         }
-        Some(association)
+        Some((association, bound))
     }
 
     /// Send an `offer` under `scope`, binding the engine call's affinity to the
@@ -359,7 +371,9 @@ impl SiphonRtpClientSet {
         let framed = framed(scope);
         let scope = framed.as_ref();
         let key = scoped_key(call_id, scope);
-        let association = self.follow_association(scope, &key, call_id, from_tag);
+        let (association, bound) = self
+            .follow_association(scope, &key, call_id, from_tag, flags)
+            .unzip();
         // An `offer` on an id the engine already holds replaces that call.
         let ending = self.calls.ending(scope, call_id, from_tag);
         let index = self.pick_key(&key);
@@ -372,6 +386,9 @@ impl SiphonRtpClientSet {
             Err(_) => EngineCallChange::EndFailed,
         });
         let result = result?;
+        if let Some(bound) = bound {
+            self.associations.hold(&bound, call_id);
+        }
         self.bind_affinity_key(&key, index);
         // The one place every offer leaves from. The dialog it is stamped
         // with is what an engine call under an id siphon minted belongs to.
@@ -452,11 +469,16 @@ impl SiphonRtpClientSet {
         let framed = framed(scope);
         let scope = framed.as_ref();
         let key = scoped_key(call_id, scope);
-        let association = self.follow_association(scope, &key, call_id, from_tag);
+        let (association, bound) = self
+            .follow_association(scope, &key, call_id, from_tag, flags)
+            .unzip();
         let answered = self
             .select_key(&key)
             .answer_associated(scope, call_id, from_tag, to_tag, sdp, flags, association)
             .await?;
+        if let Some(bound) = bound {
+            self.associations.hold(&bound, call_id);
+        }
         let dialog = flags.sip_call_id.as_deref();
         self.calls
             .notify_for(EngineCallChange::Answered, scope, call_id, from_tag, dialog);
@@ -480,8 +502,9 @@ impl SiphonRtpClientSet {
             .await;
         ending.settle(EngineCallChange::end_outcome(&result));
         self.affinity.remove(key.as_ref());
-        // A deleted phone call is over, and its binding with it.
-        self.associations.unbind(call_id);
+        // A deleted phone call is over, and its binding with it once no other
+        // engine call carries it.
+        self.associations.release_engine_call(call_id);
         result
     }
 
@@ -499,7 +522,7 @@ impl SiphonRtpClientSet {
         let scope = framed.as_ref();
         let key = scoped_key(call_id, scope);
         let ending = self.calls.ending(scope, call_id, "");
-        self.associations.unbind(call_id);
+        self.associations.release_engine_call(call_id);
         let mut last: Option<RtpEngineError> = None;
         for client in &self.clients {
             match client.delete_in(scope, call_id, "").await {

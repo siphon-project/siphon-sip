@@ -3105,7 +3105,9 @@ log:
 # ring is checked first: siphon posts {listener, identity, recheck: true,
 # received_at} to auth.url, and anything but 200 {ok: true} refuses it
 # ({ok: false, status, close: true} ends the channel too). While a channel is
-# up the app counts as present. POST /admin/app_clients/revoke {identity}
+# up the app counts as present: a call to it from the party the channel is
+# with rings over that channel, with no wake; a call from anyone else still
+# wakes it. POST /admin/app_clients/revoke {identity}
 # ends every session of an identity at once.
 #
 # Calls to an app: a dial, originate or script call to sip:<identity>@<domain>

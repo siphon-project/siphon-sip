@@ -33,6 +33,7 @@ use std::time::Instant;
 
 use crate::b2bua::actor::{DialBranch, DialBranchCause, DialBranchOutcome};
 use crate::dispatcher::*;
+use crate::transaction::cancel::answered_elsewhere;
 
 mod hunt_stop;
 
@@ -1043,7 +1044,7 @@ pub fn cancel_originate_group(
         "B2BUA: originate group ended before an answer was kept"
     );
     for leg in &ended.live {
-        abandon_leg(state, leg, &reason);
+        abandon_leg(state, leg, &reason, &[]);
         state.originate_groups.forget_leg(&leg.internal_call_id);
         ended.sink.branch_ended(group_id, &leg.branch);
     }
@@ -1089,7 +1090,7 @@ pub fn confirm_originate_group_answer(
         "B2BUA: originate group answer kept"
     );
     for leg in &confirmed.live {
-        abandon_leg(state, leg, "answered elsewhere");
+        abandon_leg(state, leg, "answered elsewhere", answered_elsewhere());
         state.originate_groups.forget_leg(&leg.internal_call_id);
         confirmed.sink.branch_ended(group_id, &leg.branch);
     }
@@ -1130,7 +1131,14 @@ pub fn reject_originate_group_answer(
 
 /// CANCEL one leg of a group, keeping it answerable for a 2xx that races the
 /// CANCEL.
-fn abandon_leg(state: &DispatcherState, leg: &GroupLeg, reason: &str) {
+/// Give up on a group's `leg` for `reason`, its CANCEL carrying
+/// `cancel_reasons` (RFC 3326): the call answered elsewhere for a loser.
+fn abandon_leg(
+    state: &DispatcherState,
+    leg: &GroupLeg,
+    reason: &str,
+    cancel_reasons: &'static [String],
+) {
     if let Some(outcome) = leg.branch.outcome.clone() {
         abandon_originated_call(
             state,
@@ -1138,6 +1146,7 @@ fn abandon_leg(state: &DispatcherState, leg: &GroupLeg, reason: &str) {
             &leg.branch.leg_sip_call_id,
             Some(reason),
             outcome,
+            cancel_reasons,
         );
     }
 }
@@ -1448,7 +1457,7 @@ pub fn originate_group_claim_answer(
         "B2BUA: originate group answered"
     );
     for loser in &claimed.losers {
-        abandon_leg(state, loser, "answered elsewhere");
+        abandon_leg(state, loser, "answered elsewhere", answered_elsewhere());
         state.originate_groups.forget_leg(&loser.internal_call_id);
         claimed.sink.branch_ended(&claimed.group_id, &loser.branch);
     }

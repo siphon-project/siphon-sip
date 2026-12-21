@@ -98,7 +98,33 @@ fn call() -> (IncomingCall, Vec<Effect>) {
             caller_display: Some("Front Desk".to_owned()),
         },
         TOKEN.to_owned(),
-        TIMEOUT,
+        Some(TIMEOUT),
+        Vec::new(),
+    )
+}
+
+/// A call to an app that already has `live` sessions with the caller, woken
+/// only when `can_wake`.
+fn call_live(live: Vec<Device>, can_wake: bool) -> (IncomingCall, Vec<Effect>) {
+    let callee = AppCallee::take(
+        Endpoint {
+            domain: "app.example.invalid".to_owned(),
+            sent_by: "192.0.2.1:9443".to_owned(),
+        },
+        "h:aaaa",
+        &invite(),
+    )
+    .expect("taken");
+    IncomingCall::new(
+        callee,
+        Parties {
+            identity: "h:aaaa".to_owned(),
+            caller: "+15550100".to_owned(),
+            caller_display: Some("Front Desk".to_owned()),
+        },
+        TOKEN.to_owned(),
+        can_wake.then_some(TIMEOUT),
+        live,
     )
 }
 
@@ -467,4 +493,82 @@ fn the_answering_devices_channel_going_mid_call_hangs_up_for_it() {
     let to = header(sent(&effects, 200), "To");
     call.handle(Input::Sip(request("ACK", "", &to)));
     assert_eq!(describe(&call.handle(Input::DeviceLost(A))), ["send BYE"]);
+}
+
+#[test]
+fn a_live_session_with_the_caller_is_rung_on_its_channel_without_a_wake() {
+    let (mut call, effects) = call_live(vec![A], true);
+    assert_eq!(
+        describe(&effects),
+        ["send 100 INVITE", "ring 11", "send 180 INVITE"],
+        "no push for an app whose channel is up"
+    );
+    let effects = call.handle(Input::DeviceAnswered {
+        device: A,
+        sdp: ANSWER.to_owned(),
+    });
+    assert_eq!(
+        describe(&effects),
+        ["send 200 INVITE"],
+        "no wake to cancel: none was posted"
+    );
+}
+
+#[test]
+fn a_live_session_that_cannot_take_the_call_falls_back_to_the_wake() {
+    let (mut call, _) = call_live(vec![A], true);
+    let effects = call.handle(Input::DeviceLost(A));
+    assert_eq!(describe(&effects), ["wake"]);
+    let effects = call.handle(Input::Woken(Woken::Pushed { devices: Some(1) }));
+    assert_eq!(describe(&effects), ["answer after 30s"]);
+    let effects = call.handle(Input::DeviceArrived(B));
+    assert_eq!(
+        describe(&effects),
+        ["ring 12"],
+        "180 went with the first ring"
+    );
+    let effects = call.handle(Input::DeviceAnswered {
+        device: B,
+        sdp: ANSWER.to_owned(),
+    });
+    assert_eq!(
+        describe(&effects),
+        ["send 200 INVITE", "cancel wake AnsweredElsewhere"]
+    );
+}
+
+#[test]
+fn a_live_session_lost_with_no_wake_configured_is_480_channel_lost() {
+    let (mut call, _) = call_live(vec![A], false);
+    let effects = call.handle(Input::DeviceLost(A));
+    assert_eq!(describe(&effects), ["send 480 INVITE", "over"]);
+    assert_eq!(
+        header(sent(&effects, 480), "Reason"),
+        "SIP;cause=480;text=\"Channel Lost\""
+    );
+}
+
+#[test]
+fn a_caller_cancelling_a_directly_rung_call_posts_no_wake_cancel() {
+    let (mut call, _) = call_live(vec![A, B], true);
+    let effects = call.handle(Input::Sip(request(
+        "CANCEL",
+        "",
+        "<sip:h%3Aaaaa@app.example.invalid>",
+    )));
+    let described = describe(&effects);
+    assert!(
+        !described
+            .iter()
+            .any(|effect| effect.starts_with("cancel wake")),
+        "{described:?}"
+    );
+    assert!(
+        described.contains(&"cancel 11 CallerCancelled".to_owned()),
+        "{described:?}"
+    );
+    assert!(
+        described.contains(&"cancel 12 CallerCancelled".to_owned()),
+        "{described:?}"
+    );
 }
