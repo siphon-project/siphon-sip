@@ -3313,7 +3313,7 @@ dependencies = [
 [[package]]
 name = "siphon-sip"
 version = "1.25.0"
-source = "git+https://github.com/siphon-project/siphon-sip?branch=main#209354f447bd86b8f1817e8b4d2cd7549763a159"
+source = "git+https://github.com/siphon-project/siphon-sip?branch=main#17a5e3a042dda4a79a3afbadc81420850a67427b"
 dependencies = [
  "aes",
  "arc-swap",
