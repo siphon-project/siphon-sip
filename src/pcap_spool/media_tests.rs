@@ -206,6 +206,17 @@ fn leftovers(directory: &Path, suffix: &str) -> Vec<PathBuf> {
     found
 }
 
+/// No `.part` is left. A sidecar is written as a `.json.part` after its pcap
+/// is renamed into place, so the pcap can be seen while that part is still
+/// there: wait (bounded) for it rather than read the directory once.
+fn assert_no_parts_left(directory: &Path) {
+    assert!(
+        wait_until(|| leftovers(directory, ".part").is_empty()),
+        "parts left: {:?}",
+        leftovers(directory, ".part")
+    );
+}
+
 fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
     for _ in 0..500 {
         if condition() {
@@ -265,7 +276,7 @@ fn media_reported_after_the_call_ends_is_merged_into_the_sip_file() {
     sorted.sort();
     assert_eq!(times, sorted, "frames are in time order");
     assert!(!path.exists(), "the media file is folded in and removed");
-    assert!(leftovers(directory.path(), ".part").is_empty());
+    assert_no_parts_left(directory.path());
     let sidecar = sidecar_of(&merged[0]);
     assert_eq!(sidecar["media"], "merged");
     assert_eq!(sidecar["engine_node"], NODE);
@@ -438,7 +449,7 @@ fn multi_leg_media_calls_drain_the_pending_state_whether_reported_or_not() {
         spool.open_calls()
     );
     assert_eq!(published(directory.path()).len(), 20 * 3);
-    assert!(leftovers(directory.path(), ".part").is_empty());
+    assert_no_parts_left(directory.path());
     spool.shutdown();
 }
 
@@ -591,7 +602,7 @@ fn a_corrupt_media_file_publishes_the_sip_alone_and_is_left_in_place() {
     assert!(wait_until(|| published(directory.path()).len() == 1));
     assert_eq!(records(&published(directory.path())[0]).len(), 1);
     assert!(path.exists(), "an unreadable media file is not deleted");
-    assert!(leftovers(directory.path(), ".part").is_empty());
+    assert_no_parts_left(directory.path());
     assert!(wait_until(|| spool.pending_media() == 0));
     let sidecar = sidecar_of(&published(directory.path())[0]);
     assert_eq!(sidecar["media"], "left_separate");
@@ -702,7 +713,7 @@ fn a_report_that_never_comes_publishes_the_sip_alone_and_a_late_one_changes_noth
         "a late media file is left as the engine wrote it"
     );
     assert_eq!(spool.pending_media(), 0);
-    assert!(leftovers(directory.path(), ".part").is_empty());
+    assert_no_parts_left(directory.path());
     spool.shutdown();
 }
 
@@ -801,7 +812,7 @@ fn completed_cancelled_and_timed_out_media_calls_all_drain_the_pending_state() {
     assert_eq!(spool.open_calls(), 0);
     assert_eq!(spool.mapped_call_ids(), 0);
     assert!(wait_until(|| published(directory.path()).len() == count * 2));
-    assert!(leftovers(directory.path(), ".part").is_empty());
+    assert_no_parts_left(directory.path());
     spool.shutdown();
 }
 
