@@ -699,20 +699,8 @@ pub(super) fn relay_request(
         };
         let cid = outbound_message.connection_id;
         if let Err(error) = egress_result(outbound_message, state) {
-            // A refusal was logged at WARN and counted where it was refused.
-            if error.is_refused() {
-                debug!(
-                    destination = %destination,
-                    transport = %outbound_transport,
-                    "flow-relay outbound send failed: {error}"
-                );
-            } else {
-                error!(
-                    destination = %destination,
-                    transport = %outbound_transport,
-                    "flow-relay outbound send failed: {error}"
-                );
-            }
+            let context = "flow-relay outbound send failed";
+            log_flow_send_failure(&error, context, None, &destination, &outbound_transport);
             SendOutcome::failed()
         } else {
             debug!(
@@ -1320,12 +1308,8 @@ pub(super) fn relay_fork_branch(
         };
         let cid = outbound_message.connection_id;
         if let Err(error) = egress_result(outbound_message, state) {
-            // A refusal was logged at WARN and counted where it was refused.
-            if error.is_refused() {
-                debug!(branch = %branch, destination = %destination, transport = %outbound_transport, "fork: flow send failed: {error}");
-            } else {
-                error!(branch = %branch, destination = %destination, transport = %outbound_transport, "fork: flow send failed: {error}");
-            }
+            let (context, branch) = ("fork: flow send failed", Some(&branch as _));
+            log_flow_send_failure(&error, context, branch, &destination, &outbound_transport);
             SendOutcome::failed()
         } else {
             SendOutcome::sent(cid)

@@ -107,6 +107,23 @@ pub(super) fn egress_result(
     state.outbound.send_guarded(message, guard)
 }
 
+/// Log a flow send that failed. A refusal was logged at WARN and counted where
+/// it was refused, so it is DEBUG here; anything else is an ERROR.
+pub(super) fn log_flow_send_failure(
+    error: &crate::transport::OutboundError,
+    context: &str,
+    branch: Option<&dyn std::fmt::Display>,
+    destination: &dyn std::fmt::Display,
+    transport: &dyn std::fmt::Display,
+) {
+    let branch = branch.map(tracing::field::display);
+    if error.is_refused() {
+        debug!(branch, destination = %destination, transport = %transport, "{context}: {error}");
+    } else {
+        error!(branch, destination = %destination, transport = %transport, "{context}: {error}");
+    }
+}
+
 /// Hand `message` to the transport through the IPsec egress guard of this
 /// dispatcher's manager (the process-wide one where the dispatcher has none).
 /// Whether it was taken. A message refused at egress was logged and counted
