@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
-"""Minimal SIP-over-WebSocket (RFC 7118, plain ws://) caller for the pcap e2e rig.
+"""Minimal SIP-over-WebSocket (RFC 7118, ws:// or wss://) caller for the pcap e2e rig.
 
 Places one call (INVITE, ACK, optional INFOs, BYE) through a siphon WS listener and
 logs every text frame it sends or receives to a JSON file, so the frame payloads are a
 second reference next to the wire capture.
 
 usage: wsua.py <local_ip> <local_port> <siphon_ip> <siphon_port> <target_uri> <log.json> [hold_seconds]
+
+WSUA_TLS_CA=<cacert.pem> makes it wss://: TLS first, the server certificate verified against that CA
+(chain only; the rig's self-signed cert names no IP), and Via transport WSS.
 """
 import base64
 import json
 import os
 import socket
+import ssl
 import struct
 import sys
 import time
@@ -82,6 +86,13 @@ def main():
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind((local_ip, local_port))
     sock.connect((siphon_ip, siphon_port))
+    tls_ca = os.environ.get("WSUA_TLS_CA")
+    if tls_ca:
+        context = ssl.create_default_context(cafile=tls_ca)
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_REQUIRED
+        sock = context.wrap_socket(sock)
+    via = "WSS" if tls_ca else "WS"
     key = base64.b64encode(os.urandom(16)).decode()
     sock.sendall((f"GET / HTTP/1.1\r\nHost: {siphon_ip}:{siphon_port}\r\nUpgrade: websocket\r\n"
                   f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
@@ -116,7 +127,7 @@ def main():
     contact = f"<sip:alice@{local_ip}:{local_port};transport=ws>"
     sdp = (f"v=0\r\no=alice 1 1 IN IP4 {local_ip}\r\ns=-\r\nc=IN IP4 {local_ip}\r\nt=0 0\r\n"
            f"m=audio 6000 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n")
-    invite = (f"INVITE {target} SIP/2.0\r\nVia: SIP/2.0/WS {local_ip}:{local_port};branch={branch};rport\r\n"
+    invite = (f"INVITE {target} SIP/2.0\r\nVia: SIP/2.0/{via} {local_ip}:{local_port};branch={branch};rport\r\n"
               f"From: <sip:alice@{local_ip}>;tag=wsua{os.getpid()}\r\nTo: <{target}>\r\nCall-ID: {call_id}\r\n"
               f"CSeq: 1 INVITE\r\nContact: {contact}\r\nMax-Forwards: 70\r\nContent-Type: application/sdp\r\n"
               f"Content-Length: {len(sdp)}\r\n\r\n{sdp}")
@@ -139,7 +150,7 @@ def main():
 
     def in_dialog(method, cseq, body="", ctype=""):
         extra = f"Content-Type: {ctype}\r\n" if body else ""
-        return (f"{method} {remote} SIP/2.0\r\nVia: SIP/2.0/WS {local_ip}:{local_port};branch=z9hG4bK{os.getpid()}{method[:2].lower()}{cseq};rport\r\n"
+        return (f"{method} {remote} SIP/2.0\r\nVia: SIP/2.0/{via} {local_ip}:{local_port};branch=z9hG4bK{os.getpid()}{method[:2].lower()}{cseq};rport\r\n"
                 f"From: <sip:alice@{local_ip}>;tag=wsua{os.getpid()}\r\nTo: {to_header}\r\nCall-ID: {call_id}\r\n"
                 f"CSeq: {cseq} {method}\r\n{route_lines}Max-Forwards: 70\r\n{extra}Content-Length: {len(body)}\r\n\r\n{body}")
 

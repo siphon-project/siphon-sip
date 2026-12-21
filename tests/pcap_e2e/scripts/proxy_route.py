@@ -5,7 +5,7 @@ from siphon import proxy, rtpengine, log
 
 MODE = os.environ.get("PCAP_E2E_CAPTURE", "")
 MEDIA = os.environ.get("PCAP_E2E_MEDIA", "") == "1"
-PROFILE = "rtp_passthrough"
+PROFILE = os.environ.get("PCAP_E2E_PROFILE") or "rtp_passthrough"
 
 
 def decide(request):

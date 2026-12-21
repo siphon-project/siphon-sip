@@ -7,19 +7,24 @@ second reference next to the wire capture).
 
 usage: pyua.py <spec.json>
 spec: {role, local_ip, sip_port, siphon: [ip, port], target_uri, log, hold_s, start_delay_s,
-       streams: {audio: {port, mux, send: {...}}, text: {port, send: {...}}}, answer_delay_s}
+       streams: {audio: {port, mux, srtp, send: {...}}, text: {port, send: {...}}}, answer_delay_s}
+srtp: true offers/answers RTP/SAVP with an AES_CM_128_HMAC_SHA1_80 a=crypto key (RFC 4568); RTP and
+RTCP are protected on send and authenticated + decrypted on receive (srtp.py). The log keeps the wire
+bytes in "hex", the plaintext in "plain" and both keys in "srtp", so the oracle can decrypt the wire.
 send: {ssrc, seq0, count, interval_ms, variants, dtmf, rtcp: none|mux|separate, text: [..]}
 """
 import json
 import os
 import select
 import socket
+import struct
 import sys
 import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gen_media  # noqa: E402
+import srtp  # noqa: E402
 
 
 class Media:
@@ -31,6 +36,14 @@ class Media:
         self.stop = threading.Event()
         self.threads = []
         self.remote = {}  # kind -> dict(ip, rtp, rtcp, mux)
+        # SRTP: kind -> our sending context, and kind -> the peer's (from its a=crypto)
+        self.local_srtp = {kind: srtp.Context(os.urandom(16), os.urandom(14))
+                           for kind, stream in spec["streams"].items() if stream.get("srtp")}
+        self.remote_srtp = {}
+        self.port_kind = {}
+        for kind, stream in spec["streams"].items():
+            self.port_kind[stream["port"]] = kind
+            self.port_kind[stream["port"] + 1] = kind
 
     def bind(self, port):
         if port not in self.sockets:
@@ -50,11 +63,31 @@ class Media:
                     data, addr = sock.recvfrom(65535)
                 except OSError:
                     return
-                self.received.append({"ts": time.time(), "local_port": port, "src": list(addr), "hex": data.hex()})
+                entry = {"ts": time.time(), "local_port": port, "src": list(addr), "hex": data.hex()}
+                peer = self.remote_srtp.get(self.port_kind.get(port))
+                if peer is not None:
+                    try:
+                        plain = peer.unprotect_rtcp(data) if srtp.is_rtcp(data) else peer.unprotect(data)
+                        entry["plain"], entry["auth"] = plain.hex(), "ok"
+                    except (ValueError, IndexError, struct.error) as error:
+                        entry["auth"] = f"failed: {error}"
+                self.received.append(entry)
 
     def send(self, local_port, remote, data):
-        self.sockets[local_port].sendto(data, remote)
-        self.sent.append({"ts": time.time(), "local_port": local_port, "dst": list(remote), "hex": data.hex()})
+        context = self.local_srtp.get(self.port_kind.get(local_port))
+        wire = data
+        if context is not None:
+            wire = context.protect_rtcp(data) if srtp.is_rtcp(data) else context.protect(data)
+        self.sockets[local_port].sendto(wire, remote)
+        entry = {"ts": time.time(), "local_port": local_port, "dst": list(remote), "hex": wire.hex()}
+        if context is not None:
+            entry["plain"] = data.hex()
+        self.sent.append(entry)
+
+    def srtp_keys(self):
+        return {kind: {"local": context.inline(),
+                       "remote": self.remote_srtp[kind].inline() if kind in self.remote_srtp else None}
+                for kind, context in self.local_srtp.items()}
 
     def ports_for(self, kind):
         stream = self.spec["streams"][kind]
@@ -71,8 +104,11 @@ class Media:
         lines = ["v=0", f"o=pyua 1 1 IN IP4 {self.ip}", "s=-", f"c=IN IP4 {self.ip}", "t=0 0"]
         streams = self.spec["streams"]
         if "audio" in streams:
-            lines += [f"m=audio {streams['audio']['port']} RTP/AVP 0 101", "a=rtpmap:0 PCMU/8000",
+            profile = "RTP/SAVP" if streams["audio"].get("srtp") else "RTP/AVP"
+            lines += [f"m=audio {streams['audio']['port']} {profile} 0 101", "a=rtpmap:0 PCMU/8000",
                       "a=rtpmap:101 telephone-event/8000", "a=fmtp:101 0-15", "a=ptime:20"]
+            if "audio" in self.local_srtp:
+                lines.append(self.local_srtp["audio"].crypto_attribute())
             if streams["audio"].get("mux"):
                 lines.append("a=rtcp-mux")
         if "text" in streams:
@@ -90,7 +126,8 @@ class Media:
             if line.startswith("m="):
                 parts = line[2:].split()
                 kind = parts[0]
-                current = {"ip": session_ip, "rtp": int(parts[1]), "rtcp": int(parts[1]) + 1, "mux": False}
+                current = {"ip": session_ip, "rtp": int(parts[1]), "rtcp": int(parts[1]) + 1, "mux": False,
+                           "proto": parts[2] if len(parts) > 2 else ""}
                 self.remote[kind] = current
             elif current is not None:
                 if line.startswith("c=IN IP4 "):
@@ -99,6 +136,10 @@ class Media:
                     current["mux"] = True
                 elif line.startswith("a=rtcp:"):
                     current["rtcp"] = int(line.split(":")[1].split()[0])
+                elif line.startswith("a=crypto:") and kind not in self.remote_srtp:
+                    context = srtp.parse_crypto(line)
+                    if context is not None:
+                        self.remote_srtp[kind] = context
         for item in self.remote.values():
             if item["ip"] is None:
                 item["ip"] = session_ip
@@ -202,7 +243,8 @@ class Ua:
         self.media.stop.set()
         time.sleep(0.2)
         with open(self.spec["log"], "w") as handle:
-            json.dump({"sip": self.log, "sent": self.media.sent, "received": self.media.received}, handle)
+            json.dump({"sip": self.log, "sent": self.media.sent, "received": self.media.received,
+                       "srtp": self.media.srtp_keys()}, handle)
 
     # ------------------------------------------------------------------ UAC
     def run_uac(self):

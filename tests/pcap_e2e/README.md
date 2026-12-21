@@ -32,9 +32,10 @@ each spool file to a temp dir.
   version and byte-identical text; timestamps within 50 ms; per-file order per direction equal;
   every wire SIP message of the run must be in some spool file (nothing missing, nothing extra).
   UDP and TCP (stream reassembly) and plaintext WS (frames decoded from the capture) are compared
-  against the wire. TLS is ciphertext on the wire: ports, flow existence, ciphertext-only and
-  timing are checked on the wire, the text against SIPp's `-trace_msg` log. Every file is also
-  decoded by tshark (count, Call-IDs, no malformed).
+  against the wire. TLS and WSS are ciphertext on the wire: ports, flow existence, ciphertext-only
+  and timing are checked on the wire, the text against the client's own log (SIPp's `-trace_msg`
+  for TLS, `wsua.py`'s frame log for WSS, whose certificate check is against the rig's CA). Every
+  file is also decoded by tshark (count, Call-IDs, no malformed).
 * Media: every RTP/RTCP packet in the spool (merged file or engine file) must be matched on the
   wire by 5-tuple + SSRC + seq + timestamp + PT (RTCP: whole bytes); marker, IP/UDP lengths,
   orig_len == wire length; header_only => incl_len == 14+20+8+RTP header (CSRC and extension
@@ -42,9 +43,16 @@ each spool file to a temp dir.
   identical; the UDP checksum must be the one over the FULL wire payload; every packet the engine
   received on the wire must be in the file. The UAs log every datagram they send, and the case
   asserts the wire capture holds all of them (so a dumpcap loss cannot hide a spool defect).
+* SDES-SRTP: the caller offers RTP/SAVP with an `AES_CM_128_HMAC_SHA1_80` key (RTCP on its own
+  port, so SRTCP too), the callee is plain RTP (`srtp_to_rtp`). The oracle decrypts the caller's
+  hop of the wire with both keys from the SDP, verifying every tag, and compares the spool against
+  that decrypted wire with the same per-packet rules (payload bytes, plaintext lengths, checksum).
+  It also asserts the caller's hop is ciphertext and that no ciphertext reached the spool.
+  `srtp.py` is a stdlib-only AES-128 + SRTP held to FIPS-197, RFC 3711 B.2/B.3 and
+  `openssl enc -aes-128-ctr`.
 * `oracle_selftest` injects faults (dropped packet, wrong seq, payload kept, orig_len lie, wrong
-  port, bad checksum, shifted timestamp, changed byte, wrong address) and requires the oracles to
-  flag each one.
+  port, bad checksum, shifted timestamp, changed byte, wrong address, SRTP under the wrong key, a
+  tampered SRTP tag) and requires the oracles to flag each one; it also runs the SRTP known answers.
 
 * Per-leg model (B2BUA): one pcap per leg, each holding only its own Call-ID's SIP and only that
   party's media, ingress (party to engine) and egress (engine to party). Every pcap needs a
@@ -62,14 +70,14 @@ each spool file to a temp dir.
 `run.py` runner and summary; `cases.py` SIP matrix; `media_cases.py` media matrix; `harness.py`
 configs and verification; `rig.py` processes, ports, dumpcap; `oracle_sip.py`, `oracle_media.py`;
 `pcapio.py` libpcap, L2-L4, SIP/WS stream and RTP parsing; `pyua.py` media UA (RTP with CSRC and
-header extension, RFC 4733 digit, RFC 4103 text, RTCP muxed and on its own port); `wsua.py` WS
-caller; `sipp_gen.py` SIPp scenarios; `scripts/` the test proxy and B2BUA scripts.
+header extension, RFC 4733 digit, RFC 4103 text, RTCP muxed and on its own port, SDES-SRTP);
+`srtp.py` AES-128 and SRTP/SRTCP; `wsua.py` WS/WSS caller; `sipp_gen.py` SIPp scenarios; `scripts/` the test proxy and B2BUA scripts.
 
 ## Not covered, and why
 
-* WSS: no TLS WebSocket client in a stdlib-only rig (ws:// is covered, TLS with SIPp).
 * SIPp as media source: `pcap_play` needs a raw socket (root) and this SIPp build has no
   `rtp_stream`; media comes from `pyua.py`.
 * Engine file unreadable from siphon's host: needs a second uid.
-* REFER transfer (UAs do not do REFER/NOTIFY) and SDES/DTLS-SRTP plaintext (no AES in stdlib).
+* REFER transfer (UAs do not do REFER/NOTIFY).
+* DTLS-SRTP: the rig's UA has no DTLS handshake (SDES-SRTP is covered).
 * Gateway-group inbound limit (only `b2bua.inbound_limit` is exercised).

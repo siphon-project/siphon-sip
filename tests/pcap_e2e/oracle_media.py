@@ -2,8 +2,11 @@
 import struct
 from collections import Counter, defaultdict
 
+import dataclasses
+
 import gen_media
 import pcapio
+import srtp
 
 TOLERANCE_SECONDS = 0.050
 ENGINE_IP = "127.0.0.1"
@@ -170,3 +173,36 @@ def check_packet(frame, wire, kind, info, policy):
     if stored != expected_sum:
         problems.append(f"{tag}: UDP checksum {stored:#06x} != checksum over the full wire payload {expected_sum:#06x}")
     return problems
+
+
+def decrypt_wire(wire_frames, port_range, party_ip, party_inline, engine_inline):
+    """The wire as a plaintext capture would show it, for an SDES-SRTP party.
+
+    Datagrams from party_ip to an engine port are decrypted with the party's own key, datagrams from an
+    engine port to party_ip with the key the engine answered with. Every tag is verified first, so a
+    datagram that is not genuine SRTP under that key is a failure, not a silent pass. Lengths shrink by
+    what SRTP added (the 10-byte tag, plus the 4-byte E||index for SRTCP); other frames are unchanged.
+    Returns (frames, failures, decrypted_count).
+    """
+    party = srtp.Context.from_inline(party_inline)
+    engine = srtp.Context.from_inline(engine_inline)
+    out, failures, count = [], [], 0
+    for frame in wire_frames:
+        from_party = frame.src == party_ip and frame.proto == "udp" and port_range[0] <= frame.dport <= port_range[1]
+        to_party = frame.dst == party_ip and frame.proto == "udp" and port_range[0] <= frame.sport <= port_range[1]
+        if not (from_party or to_party):
+            out.append(frame)
+            continue
+        context = party if from_party else engine
+        try:
+            plain = context.unprotect_rtcp(frame.payload) if srtp.is_rtcp(frame.payload) else context.unprotect(frame.payload)
+        except (ValueError, IndexError, struct.error) as error:
+            failures.append(f"wire frame {frame.index} {frame.src}:{frame.sport} -> {frame.dst}:{frame.dport}: "
+                            f"not SRTP under the {'party' if from_party else 'engine'} key ({error})")
+            out.append(frame)
+            continue
+        shrink = len(frame.payload) - len(plain)
+        out.append(dataclasses.replace(frame, payload=plain, incl_len=frame.incl_len - shrink, orig_len=frame.orig_len - shrink,
+                                       ip_total_len=frame.ip_total_len - shrink, udp_len=frame.udp_len - shrink))
+        count += 1
+    return out, failures, count

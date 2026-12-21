@@ -517,6 +517,14 @@ What the file is, and is not:
   is not reconstructed. Wireshark reads the TLS and WSS ports as SIP; for a
   WS listener on another port use *Decode As... SIP*. SCTP and the in-process
   app lane are written as UDP.
+- **SRTP media is plaintext** RTP and RTCP: siphon-rtp writes it from the
+  decrypted side, without the authentication tag (so the lengths are the
+  plaintext's). The SDP in the same file still says `RTP/SAVP`, because the SIP
+  is written as it was sent, and Wireshark sets that stream up as SRTP from it
+  and shows the last 10 payload bytes as an auth tag (a short packet such as an
+  RFC 4733 digit reads as malformed). Turn off *Preferences > Protocols > SDP >
+  Establish Media Conversation* (`-o sdp.establish_conversation:FALSE`) and
+  *Decode As... RTP* on the media port.
 - A proxied call is followed until its BYE is answered or its INVITE fails; a
   B2BUA call until the call is removed (each leg until it leaves the call),
   plus two seconds so the far leg's answer to the BYE is in it.

@@ -1,4 +1,5 @@
 """The scenario matrix. Each case is independent: `run.py --case <name>`."""
+import json
 import os
 import subprocess
 import sys
@@ -197,10 +198,67 @@ def _(ctx):
     ws_case(ctx, "proxy")
 
 
-@case("sip_wss_not_possible_here")
+def wss_case(ctx, mode):
+    ctx.start_wire_capture()
+    config = siphon_config(ctx, mode=mode, default="sip", transports=("udp", "wss"))
+    ctx.start_siphon(config, env=call_env())
+    harness.run_uas(ctx, "udp")
+    t0 = time.time()
+    log_path = ctx.path("wsua.json")
+    cert, _key = rig.ensure_tls_material(ctx.dir)
+    proc = ctx._spawn("wsua", [sys.executable, "-I", os.path.join(rig.HERE, "wsua.py"), UAC_IP, str(ctx.uac_port),
+                                SIPHON_IP, str(ctx.siphon_wss_port), f"sip:bob@{UAS_IP}:{ctx.uas_port};transport=udp", log_path],
+                      env={"WSUA_TLS_CA": cert})
+    try:
+        proc.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        ctx.kill_proc(proc)
+    ctx.check("WSS caller exit 0 (TLS handshake verified against the rig CA, WebSocket upgrade, call)", proc.returncode == 0,
+              f"rc={proc.returncode}; see wsua.log")
+    expect = 2 if mode == "b2bua" else 1
+    harness.settle_spool(ctx, expect_final=expect)
+    ctx.stop_wire_capture()
+    wss_port = ctx.siphon_wss_port
+    per_file, _wire = harness.verify_sip(ctx, expect_files=expect, tls_ports=(wss_port,), encrypted_ports=(wss_port,))
+    check_folders(ctx, per_file, t0, time.time())
+    # the WSS leg: the wire is ciphertext, so the reference is the client's own frame log
+    spool = [m for msgs in per_file.values() for m in msgs if wss_port in (m.sport, m.dport)]
+    if os.path.exists(log_path):
+        client = json.load(open(log_path))
+        sent = [(e["dir"], e["text"].encode("latin-1")) for e in client]
+        got = [("sent" if m.sport == ctx.uac_port else "received", m.raw) for m in spool]
+        ctx.check("WSS leg: spool holds exactly the SIP the client sent and received, in order, with direction",
+                  bool(sent) and sent == got, f"client {len(sent)} vs spool {len(got)}; first diff: {_first_diff(sent, got)}")
+    else:
+        ctx.check("WSS client wrote its frame log", False, log_path)
+    ctx.check("WSS leg: spool addresses are the real client and listener, written as TCP",
+              bool(spool) and all({(m.src, m.dst)} <= {(UAC_IP, SIPHON_IP), (SIPHON_IP, UAC_IP)} for m in spool) and
+              all(m.proto == "tcp" for m in spool), f"{len(spool)} messages")
+    frames = [f for f in pcapio.read_frames(ctx.wire_path) if f.proto == "tcp" and wss_port in (f.sport, f.dport)]
+    data = [f for f in frames if f.payload]
+    ctx.check("WSS leg: the wire flow carries TLS records only (no HTTP upgrade, no WebSocket frame, no SIP in clear)",
+              bool(data) and all(f.payload[0] in (0x14, 0x15, 0x16, 0x17) for f in data) and
+              not any(token in f.payload for f in data for token in (b"INVITE", b"Upgrade", b"SIP/2.0")),
+              f"{len(frames)} TCP frames on the WSS port")
+    ctx.check("WSS leg: wire client port equals the client's bound port",
+              bool(data) and {(f.sport, f.dport) for f in data} <= {(ctx.uac_port, wss_port), (wss_port, ctx.uac_port)},
+              f"{sorted({(f.sport, f.dport) for f in data})}")
+    if spool and data:
+        lo, hi = min(f.ts for f in frames), max(f.ts for f in frames)
+        ctx.check("WSS leg: spool timestamps lie inside the wire flow's lifetime (+-50 ms)",
+                  all(lo - 0.05 <= m.ts <= hi + 0.05 for m in spool), f"flow {lo:.3f}..{hi:.3f}")
+
+
+@case("sip_b2bua_wss_default_sip")
 def _(ctx):
-    """WSS needs a TLS-capable WebSocket client; stdlib client here is plain ws only."""
-    ctx.skip("WSS: no WSS client in the stdlib-only rig (ws:// is covered; TLS leg covered with SIPp)")
+    """B2BUA, caller leg over secure WebSocket (wss://): plaintext SIP in the file, ciphertext on the wire."""
+    wss_case(ctx, "b2bua")
+
+
+@case("sip_proxy_wss_default_sip")
+def _(ctx):
+    """Proxy, caller leg over secure WebSocket (wss://)."""
+    wss_case(ctx, "proxy")
 
 
 @case("sip_b2bua_ipv6_udp")
@@ -418,12 +476,6 @@ def _(ctx):
 def _(ctx):
     """REFER transfer: the new leg gets its own file."""
     ctx.skip("not driven: the rig's UAs do not implement REFER/NOTIFY handling; leg-per-transfer is covered by siphon's unit tests")
-
-
-@case("srtp_sdes_plaintext_both_hops")
-def _(ctx):
-    """SDES-SRTP call: plaintext RTP in the file, both hops."""
-    ctx.skip("stdlib Python has no AES-CTR/GCM, so the UA cannot send real SRTP; covered by the engine's unit tests")
 
 
 @case("one_file_per_call_b2bua_5_calls")
