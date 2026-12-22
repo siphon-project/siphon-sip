@@ -15,11 +15,16 @@
 //! * Each TCP direction has its own sequence counter, advanced by the payload
 //!   length, and a segment acknowledges what the other direction has sent.
 //!   There is no handshake: the connection predates the capture.
+//! * Diameter ([`FrameBuilder::diameter_frames`]) is framed as what its
+//!   connection is: TCP, or SCTP with real DATA chunks ([`sctp`]), so
+//!   Wireshark's Diameter dissector reads either. SIP over SCTP stays as above.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use crate::transport::Transport;
+
+mod sctp;
 
 const ETHERNET_HEADER: usize = 14;
 const ETHERTYPE_IPV4: [u8; 2] = [0x08, 0x00];
@@ -53,8 +58,12 @@ struct TcpFlow {
 #[derive(Debug, Default)]
 pub struct FrameBuilder {
     flows: HashMap<FlowKey, TcpFlow>,
+    sctp: sctp::SctpFlows,
     identification: u16,
 }
+
+/// Diameter's SCTP payload protocol identifier (RFC 6733 §2.1, IANA).
+pub const PPID_DIAMETER: u32 = 46;
 
 /// Both endpoints in one address family, promoting IPv4 to an IPv4-mapped IPv6
 /// address when the two differ so a frame can always be built.
@@ -193,6 +202,26 @@ impl FrameBuilder {
         } else {
             vec![self.udp_frame(source, destination, payload)]
         }
+    }
+
+    /// The frames that carry one Diameter message: TCP segments, or SCTP
+    /// DATA chunks with PPID 46 when the connection is an SCTP association.
+    pub fn diameter_frames(
+        &mut self,
+        source: SocketAddr,
+        destination: SocketAddr,
+        over_sctp: bool,
+        payload: &[u8],
+    ) -> Vec<Vec<u8>> {
+        let (source, destination) = same_family(source, destination);
+        if !over_sctp {
+            return self.tcp_frames(source, destination, payload);
+        }
+        self.sctp
+            .packets(source, destination, PPID_DIAMETER, payload)
+            .into_iter()
+            .map(|packet| self.wrap(source, destination, sctp::PROTOCOL_SCTP, &packet))
+            .collect()
     }
 
     fn next_identification(&mut self) -> u16 {

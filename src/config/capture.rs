@@ -24,6 +24,7 @@ use std::path::Path;
 ///       max_total_size_mb: 51200
 ///       sweep_interval_secs: 300
 ///     queue_messages: 65536
+///     include: [diameter]
 /// ```
 #[derive(Debug, Deserialize, Clone, Default)]
 #[serde(deny_unknown_fields)]
@@ -195,6 +196,24 @@ pub struct PcapCaptureConfig {
     /// Default 65536.
     #[serde(default = "default_queue_messages")]
     pub queue_messages: usize,
+    /// Signalling besides SIP written into a captured call's file. Default
+    /// `[diameter]`: the Diameter sessions bound to the call (Rx, Ro, Rf, or
+    /// any request a script sends with `call_id=`), secrets zeroed. `[]`
+    /// keeps the file SIP and media only.
+    #[serde(default = "default_include")]
+    pub include: Vec<PcapSignalling>,
+}
+
+/// Signalling a capture can hold besides SIP (`capture.pcap.include`).
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PcapSignalling {
+    /// Diameter messages of the sessions bound to the call.
+    Diameter,
+}
+
+fn default_include() -> Vec<PcapSignalling> {
+    vec![PcapSignalling::Diameter]
 }
 
 /// `capture.pcap.retention:` — the spool's bounds.
@@ -259,6 +278,11 @@ impl PcapCaptureConfig {
     /// The per-kind policy a media capture starts from.
     pub fn media_payload_policy(&self) -> siphon_rtp_proto::CapturePayloadPolicy {
         self.media_payload.unwrap_or_default().to_policy()
+    }
+
+    /// Whether `include` names `signalling`.
+    pub fn includes(&self, signalling: PcapSignalling) -> bool {
+        self.include.contains(&signalling)
     }
 
     /// Whether the engine's file is merged into the SIP file.

@@ -906,7 +906,7 @@
       "rx_aar": {
         "doc": "Send an Rx AA-Request to authorize an IMS media session.",
         "kind": "method_descriptor",
-        "sig": "($self, session_id=None, framed_ip=None, framed_ipv6=None, media_components=None, af_application_id=\"IMS Services\", subscription_id=None, specific_actions=None, service_urn=None, mcptt_identifier=None, mcvideo_identifier=None, reservation_priority=None)"
+        "sig": "($self, session_id=None, framed_ip=None, framed_ipv6=None, media_components=None, af_application_id=\"IMS Services\", subscription_id=None, specific_actions=None, service_urn=None, mcptt_identifier=None, mcvideo_identifier=None, reservation_priority=None, call_id=None)"
       },
       "rx_str": {
         "kind": "method_descriptor",
@@ -950,7 +950,7 @@
       "send_request": {
         "doc": "Originate a Diameter request by spec name + application name +",
         "kind": "method_descriptor",
-        "sig": "($self, command, application, peer=None, timeout_ms=10000, **avps)"
+        "sig": "($self, command, application, peer=None, timeout_ms=10000, call_id=None, **avps)"
       },
       "set_overload": {
         "doc": "Report overload (RFC 7683): ask the nodes that send this one requests",

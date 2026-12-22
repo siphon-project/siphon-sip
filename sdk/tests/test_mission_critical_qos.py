@@ -41,9 +41,22 @@ def test_clear_forgets_the_recorded_aars(diameter):
 
 def test_rx_aar_signature_has_the_arguments_after_service_urn(diameter):
     names = list(inspect.signature(diameter.rx_aar).parameters)
-    assert names[-4:] == [
+    # call_id (the capture binding) follows them, as in siphon.
+    assert names[-5:] == [
         "service_urn", "mcptt_identifier", "mcvideo_identifier", "reservation_priority",
+        "call_id",
     ]
+
+
+def test_rx_aar_and_send_request_record_the_call_id(diameter):
+    run(diameter.rx_aar(framed_ip="192.0.2.1", call_id="a84b4c76e66710@pc33.example.com"))
+    assert diameter.aar_requests[-1]["call_id"] == "a84b4c76e66710@pc33.example.com"
+    run(diameter.send_request("Spending-Limit-Request", "Sy",
+                              call_id="a84b4c76e66710@pc33.example.com",
+                              sl_request_type=0))
+    sent = diameter.generic_requests[-1]
+    assert sent["call_id"] == "a84b4c76e66710@pc33.example.com"
+    assert "call_id" not in sent["avps"], "call_id is not an AVP"
 
 
 def test_rx_aar_records_the_mission_critical_arguments(diameter):

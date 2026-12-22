@@ -55,6 +55,7 @@ pub(crate) mod sy_test_vectors;
 pub mod transport;
 pub mod unknown_avp;
 pub mod watchdog;
+pub mod wire;
 
 use std::sync::Arc;
 

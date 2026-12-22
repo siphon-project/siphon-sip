@@ -92,6 +92,7 @@ fn settings(directory: &Path) -> SpoolSettings {
         open_call_max: Duration::from_secs(3600),
         queue_messages: 65_536,
         close_linger: Duration::ZERO,
+        include_diameter: true,
         modes: Default::default(),
         media: Default::default(),
     }
@@ -967,6 +968,7 @@ fn a_moved_leg_is_left_alone_when_its_new_call_is_not_captured() {
 }
 
 mod buffering;
+mod diameter;
 mod legs;
 
 mod wireshark {

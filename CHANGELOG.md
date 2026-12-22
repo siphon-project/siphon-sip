@@ -16,12 +16,16 @@ entry, but a working config keeps working.
 ### Added
 
 - Registrar: RFC 8599 push notification bindings, opt-in with `registrar.push: {providers: [...], max_expires: 604800}`. A binding whose Contact names a listed `pn-provider` is granted the push lifetime, answered with `Feature-Caps: *;+sip.pns="..."`, and kept asleep when its TCP/TLS connection closes instead of being removed (liveness on or off, and across a restart), so a suspended mobile app stays reachable by push. Nothing is sent to an asleep binding: dial and transfer `{aor}` targets, `registrar.lookup()`, `lookup_contact()`, `lookup_by_token()` and the NAT keepalive skip it until the app registers again on a new connection. An unlisted provider is answered `555 Push Notification Service Not Supported` (`siphon_registrar_refusals_total{reason="push_not_supported"}`). Scripts get `registrar.lookup(aor, include_asleep=True)`, `Contact.push` and `Contact.asleep`; the control plane gets a `RegistrationChanged` event `asleep` and each contact's `flow` and `push`. siphon does not send the push itself. A REGISTER that arrived over an IPsec SA, or that a P-CSCF forwards with `integrity-protected="yes"`, is capped at `registrar.max_expires` instead, so the SA it rides is not held open for days.
+- Per-call pcap: the Diameter sessions of a captured call are written into its file, in time order with the SIP and media. A session is bound to the call by `diameter.rx_aar(call_id=...)` and `diameter.send_request(call_id=...)`, or by the `User-Session-Id` of an Ro or Rf request (`call.ro_authorize()`, automatic Rf, `ro_ccr_*`/`rf_acr_*` with `user_session_id=`); every message of its Session-Id is written from then on, either way, framed as TCP or as real SCTP (PPID 46, CRC32c) on the connection's addresses. Key material (XRES, CK, IK, KASME, SRES, Kc, NAF keys, EAP MSK) is zeroed. On by default; `capture.pcap.include: []` turns it off. The sidecar gains `diameter_messages`.
 
 ### Changed
 
 - SBI: the client speaks HTTP/2, as TS 29.500 §5.2 requires: `h2` by ALPN on `https`, h2c with prior knowledge on `http`. It spoke HTTP/1.1 only, which a PCF, BSF or SCP that serves HTTP/2 alone refused. A producer that only speaks HTTP/1.1 now needs `sbi.http_version: "1.1"`.
 
 ### Fixed
+
+- Per-call pcap: frames that taps on different threads queued out of time order are written in time order.
+- Diameter: an inbound request reaching `@diameter.on_request` on a client connection named its peer by the configured host and `tcp`; it now carries the socket's address and its real transport (`sctp` for an SCTP association).
 
 - SBI: the plain `sbi.notif_listen` listener accepts HTTP/2 (h2c with prior knowledge) next to HTTP/1.1. It took HTTP/1.1 only, so a PCF sending its notifications over HTTP/2 to an `http` notification URI never reached `@sbi.on_event` or `@sbi.on_terminate`. The TLS listener already negotiated `h2`.
 

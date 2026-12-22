@@ -33,6 +33,19 @@ pub(super) struct OpenCapture {
     /// Frames written while the capture was provisional. They reach the frame
     /// counter once the capture is confirmed, so a discarded one counts none.
     unreported_frames: u64,
+    /// Diameter messages in the file, and the frames that carry them, which
+    /// the sidecar's `packets` (the SIP count) leaves out.
+    diameter_messages: u64,
+    diameter_frames: u64,
+}
+
+/// One message's place on the wire, as the tap queued it.
+struct Frame {
+    timestamp: SystemTime,
+    source: SocketAddr,
+    destination: SocketAddr,
+    transport: Transport,
+    diameter: bool,
 }
 
 pub(super) struct Worker {
@@ -139,9 +152,17 @@ impl Worker {
                 destination,
                 transport,
                 payload,
+                diameter,
             } => {
                 self.shared.data_queued.fetch_sub(1, Ordering::AcqRel);
-                self.write_frame(call_id, timestamp, source, destination, transport, &payload);
+                let frame = Frame {
+                    timestamp,
+                    source,
+                    destination,
+                    transport,
+                    diameter,
+                };
+                self.write_frame(call_id, &frame, &payload);
             }
             Command::End { call_id, linger } => {
                 if let Some(capture) = self.open.get_mut(&call_id) {
@@ -243,30 +264,37 @@ impl Worker {
                 started,
                 end_at: None,
                 unreported_frames: 0,
+                diameter_messages: 0,
+                diameter_frames: 0,
             },
         );
     }
 
-    fn write_frame(
-        &mut self,
-        call_id: u64,
-        timestamp: SystemTime,
-        source: SocketAddr,
-        destination: SocketAddr,
-        transport: Transport,
-        payload: &Bytes,
-    ) {
+    fn write_frame(&mut self, call_id: u64, frame: &Frame, payload: &Bytes) {
         let Some(capture) = self.open.get_mut(&call_id) else {
             // The capture was finished after the tap found it.
             return;
         };
-        for frame in capture
-            .builder
-            .frames(source, destination, transport, payload)
-        {
-            let taken = capture.buffer.push(timestamp, &frame);
+        let frames = if frame.diameter {
+            capture.diameter_messages += 1;
+            capture.builder.diameter_frames(
+                frame.source,
+                frame.destination,
+                frame.transport == Transport::Sctp,
+                payload,
+            )
+        } else {
+            capture
+                .builder
+                .frames(frame.source, frame.destination, frame.transport, payload)
+        };
+        for bytes in frames {
+            let taken = capture.buffer.push(frame.timestamp, &bytes);
             self.shared.backlog.add_bytes(taken);
             capture.unreported_frames += 1;
+            if frame.diameter {
+                capture.diameter_frames += 1;
+            }
         }
         if !capture.call.provisional.load(Ordering::Acquire) {
             report_frames(capture);
@@ -372,6 +400,7 @@ impl Worker {
     /// Remove the call's Call-IDs from the registry.
     fn unmap(&self, call: &Arc<CallPcap>) {
         call.ended.store(true, Ordering::Release);
+        super::signalling::unbind_diameter(&self.shared, call);
         let ids: Vec<String> = call.lock_ids().drain(..).collect();
         for call_id in ids {
             self.shared
@@ -531,7 +560,8 @@ fn capture_seed(capture: &OpenCapture, packets: u64) -> SidecarSeed {
         legs: group.summaries(mode),
         started: capture.started,
         ended: SystemTime::now(),
-        packets,
+        packets: packets.saturating_sub(capture.diameter_frames),
+        diameter_messages: capture.diameter_messages,
         dropped: call.dropped.load(Ordering::Relaxed),
     }
 }

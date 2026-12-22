@@ -4,16 +4,19 @@ Behaviour comes from environment variables the rig sets per siphon process:
   PCAP_E2E_CAPTURE  unset | on | off | media | nomedia | full | decline
   PCAP_E2E_MEDIA    1 -> anchor media through the engine (offer/answer/delete)
   PCAP_E2E_GATEWAY  unset | name of a gateway group (routes via it)
+  PCAP_E2E_DIAMETER 1 -> reserve credit (Ro) and open an Rx session for the
+                    call before dialing; the Rx AAR names the call (call_id=)
 An INFO body of capture_start / capture_start_media / capture_stop drives the
 mid-call verbs.
 """
 import os
 
-from siphon import b2bua, rtpengine, log
+from siphon import b2bua, diameter, rtpengine, log
 
 MODE = os.environ.get("PCAP_E2E_CAPTURE", "")
 MEDIA = os.environ.get("PCAP_E2E_MEDIA", "") == "1"
 PROFILE = os.environ.get("PCAP_E2E_PROFILE") or "rtp_passthrough"
+DIAMETER = os.environ.get("PCAP_E2E_DIAMETER", "") == "1"
 
 
 def decide(call):
@@ -34,6 +37,11 @@ def decide(call):
 @b2bua.on_invite
 async def on_invite(call):
     decide(call)
+    if DIAMETER:
+        credit = await call.ro_authorize()
+        log.info(f"pcap-e2e Ro {credit}")
+        qos = await diameter.rx_aar(framed_ip="192.0.2.1", call_id=call.call_id)
+        log.info(f"pcap-e2e Rx {qos}")
     if MEDIA:
         await rtpengine.offer(call, profile=PROFILE)
     if MODE == "decline":
@@ -48,6 +56,10 @@ async def on_invite(call):
 
 @b2bua.on_answer
 async def on_answer(call, reply):
+    if DIAMETER:
+        # the terminating side's QoS, named by the B-leg's own Call-ID
+        qos = await diameter.rx_aar(framed_ip="192.0.2.2", call_id=reply.call_id)
+        log.info(f"pcap-e2e Rx B-leg {qos}")
     if MEDIA:
         await rtpengine.answer(reply, profile=PROFILE, call=call)
 
@@ -86,3 +98,9 @@ def on_info(call, request):
     elif body == "capture_stop":
         call.capture_stop()
     request.reply(200, "OK")
+
+
+@diameter.on_request("RAR")
+def on_reauth(request):
+    # The PCRF's report on the Rx session (successful resources allocation).
+    return request.answer(2001)

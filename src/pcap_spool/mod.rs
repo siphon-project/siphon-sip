@@ -34,7 +34,10 @@
 //!
 //! The two points every SIP message passes: inbound after parsing
 //! (`dispatcher::inbound`) and [`OutboundRouter::deliver`](crate::transport::OutboundRouter),
-//! which is also where a retransmission leaves from.
+//! which is also where a retransmission leaves from. Diameter is tapped where
+//! every message of a connection passes, its reader and writer tasks
+//! ([`tap_diameter`]), and lands in a call's file once its session is bound to
+//! the call ([`bind_diameter`]).
 //!
 //! # What the file is not
 //!
@@ -189,6 +192,31 @@ pub fn tap_outbound(frame: &Bytes, wire: Wire) {
     if let Some(call_id) = crate::capture::call_id_ref_from_bytes(frame) {
         spool.record(call_id, true, wire.peer, wire.local, wire.transport, frame);
     }
+}
+
+/// The Diameter tap: write a message that crossed a Diameter connection into
+/// the capture its session is bound to, if any. One relaxed load while no
+/// call is captured, a second while no session is bound.
+#[inline]
+pub fn tap_diameter(outbound: bool, endpoints: &crate::diameter::wire::Endpoints, message: &[u8]) {
+    if !is_live() {
+        return;
+    }
+    if let Some(spool) = SPOOL.get() {
+        spool.record_diameter(outbound, endpoints, message);
+    }
+}
+
+/// Bind the Diameter session `session_id` to the capture of the call
+/// `sip_call_id`, so its messages are written into that call's file. Returns
+/// whether it was bound (the call is captured and Diameter is included).
+pub fn bind_diameter(session_id: &str, sip_call_id: &str) -> bool {
+    if !is_live() {
+        return false;
+    }
+    SPOOL
+        .get()
+        .is_some_and(|spool| spool.bind_diameter(session_id, sip_call_id))
 }
 
 /// What the script decided for a call, when it decided.
@@ -659,6 +687,7 @@ pub fn settings_from_config(
         open_call_max: Duration::from_secs(config.open_call_max_secs),
         queue_messages: config.queue_messages,
         close_linger: Duration::from_secs(2),
+        include_diameter: config.includes(crate::config::PcapSignalling::Diameter),
         modes: FileModes {
             file: config.file_mode_bits(),
             directory: config.directory_mode_bits(),
@@ -733,6 +762,7 @@ pub(crate) mod test_support {
             open_call_max: Duration::from_secs(3600),
             queue_messages: 1024,
             close_linger: Duration::ZERO,
+            include_diameter: true,
             modes: Default::default(),
             // A node whose media backend is siphon-rtp, so `media=True` works.
             media: MediaSettings {

@@ -23,6 +23,7 @@ pub(super) struct RxAarRequest {
     mcptt_identifier: Option<String>,
     mcvideo_identifier: Option<String>,
     reservation_priority: Option<ReservationPriority>,
+    sip_call_id: Option<String>,
 }
 
 impl RxAarRequest {
@@ -73,6 +74,7 @@ impl RxAarRequest {
             mcptt_identifier: None,
             mcvideo_identifier: None,
             reservation_priority: None,
+            sip_call_id: None,
         })
     }
 
@@ -120,7 +122,16 @@ impl RxAarRequest {
             mcptt_identifier: self.mcptt_identifier.as_deref(),
             mcvideo_identifier: self.mcvideo_identifier.as_deref(),
             reservation_priority: self.reservation_priority,
+            sip_call_id: self.sip_call_id.as_deref(),
         }
+    }
+
+    /// The call this session is for (`call_id=`), whose capture gets it.
+    pub(super) fn for_call(mut self, sip_call_id: Option<&str>) -> Self {
+        self.sip_call_id = sip_call_id
+            .filter(|call_id| !call_id.is_empty())
+            .map(String::from);
+        self
     }
 }
 

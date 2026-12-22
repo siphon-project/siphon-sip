@@ -62,6 +62,14 @@ each spool file to a temp dir.
 * Fork cases check that a losing branch has its own file and that it is closed early (its
   `ended` well before the A-leg's). Sequential failover uses a 503 from the first target (a 486
   is forwarded as definitive by siphon's failover logic, so it does not fail over).
+* Diameter (`media_b2bua_diameter_rx_ro_rf`): `diameter_peer.py`, a stdlib PCRF/OCS/CDF on the
+  IANA port 3868, answers siphon's CER, the call's Ro CCRs (`call.ro_authorize()`), an Rx AAR
+  naming the A-leg (`call_id=call.call_id`) and one naming the B-leg at answer
+  (`call_id=reply.call_id`), the automatic Rf ACRs, and starts an RAR of its own on each Rx
+  session. It logs every message it reads and writes. `oracle_diameter.py` requires each leg's
+  file to hold every message of the sessions bound to that leg byte for byte as the peer logged
+  it, in order per direction, within 50 ms, on the wire's addresses, and nothing else. tshark
+  decodes both files with no Decode As.
 * When a b2bua media file fails the strict per-leg check, a diagnostic check compares it again
   expecting both parties, to separate "packets are wrong" from "files are split wrongly".
 
@@ -71,7 +79,8 @@ each spool file to a temp dir.
 configs and verification; `rig.py` processes, ports, dumpcap; `oracle_sip.py`, `oracle_media.py`;
 `pcapio.py` libpcap, L2-L4, SIP/WS stream and RTP parsing; `pyua.py` media UA (RTP with CSRC and
 header extension, RFC 4733 digit, RFC 4103 text, RTCP muxed and on its own port, SDES-SRTP);
-`srtp.py` AES-128 and SRTP/SRTCP; `wsua.py` WS/WSS caller; `sipp_gen.py` SIPp scenarios; `scripts/` the test proxy and B2BUA scripts.
+`srtp.py` AES-128 and SRTP/SRTCP; `wsua.py` WS/WSS caller; `diameter_peer.py` and
+`oracle_diameter.py` the Diameter peer and oracle; `sipp_gen.py` SIPp scenarios; `scripts/` the test proxy and B2BUA scripts.
 
 ## Not covered, and why
 
