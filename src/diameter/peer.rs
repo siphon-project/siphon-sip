@@ -916,7 +916,7 @@ where
                     // before the socket closes.
                     while let Ok(data) = write_rx.try_recv() {
                         if let Some(endpoints) = &endpoints {
-                            crate::pcap_spool::tap_diameter(true, endpoints, &data);
+                            crate::diameter::wire::tap(true, endpoints, &data);
                         }
                         if tokio::time::timeout(WRITE_TIMEOUT, writer.write_all(&data))
                             .await
@@ -931,7 +931,7 @@ where
                     match msg {
                         Some(data) => {
                             if let Some(endpoints) = &endpoints {
-                                crate::pcap_spool::tap_diameter(true, endpoints, &data);
+                                crate::diameter::wire::tap(true, endpoints, &data);
                             }
                             match tokio::time::timeout(
                                 WRITE_TIMEOUT,
@@ -978,7 +978,7 @@ where
                     match result {
                         Ok(msg_bytes) => {
                             if let Some(endpoints) = &endpoints {
-                                crate::pcap_spool::tap_diameter(false, endpoints, &msg_bytes);
+                                crate::diameter::wire::tap(false, endpoints, &msg_bytes);
                             }
                             let decoded = match codec::decode_diameter(&msg_bytes) {
                                 Some(d) => d,
@@ -1185,6 +1185,7 @@ pub async fn connect_with_transport(
             .map_err(|e| format!("{} connect to {} failed: {}", transport, addr, e))?;
 
     info!("Diameter: connected to {} via {}", addr, transport);
+    let endpoints = crate::diameter::wire::ConnectionEndpoints::endpoints(&stream);
 
     // Send CER.  Bounded: a peer that completes the TCP handshake and then
     // never reads would otherwise hold this connect attempt — and whatever
@@ -1196,6 +1197,9 @@ pub async fn connect_with_transport(
         Err(_) => return Err(format!("CER write timed out after {HANDSHAKE_TIMEOUT:?}")),
     }
     info!("Diameter: sent CER to {}", addr);
+    if let Some(endpoints) = &endpoints {
+        crate::diameter::wire::tap(true, endpoints, &cer);
+    }
 
     // Read CEA.  Bounded for the mirror reason: a peer that accepts and then
     // says nothing must not pin the handshake forever.
@@ -1207,6 +1211,9 @@ pub async fn connect_with_transport(
             Ok(Err(e)) => return Err(format!("CEA read failed: {}", e)),
             Err(_) => return Err(format!("CEA read timed out after {HANDSHAKE_TIMEOUT:?}")),
         };
+    if let Some(endpoints) = &endpoints {
+        crate::diameter::wire::tap(false, endpoints, &cea_bytes);
+    }
     let cea = codec::decode_diameter(&cea_bytes).ok_or("failed to decode CEA")?;
 
     if cea.command_code != dictionary::CMD_CAPABILITIES_EXCHANGE || cea.is_request {
@@ -1232,7 +1239,6 @@ pub async fn connect_with_transport(
     );
 
     let (incoming_tx, incoming_rx) = mpsc::channel::<IncomingRequest>(dispatch_queue_capacity());
-    let endpoints = crate::diameter::wire::ConnectionEndpoints::endpoints(&stream);
     let peer = spawn_connection_tasks_on(config, stream, incoming_tx, endpoints);
     peer.set_remote_identity(
         identity_avp(&cea.avps, "Origin-Host"),
@@ -1296,10 +1302,14 @@ pub async fn accept(
         .unwrap_or_default();
     info!("Diameter: accepting connection from {}", peer_addr);
 
+    let endpoints = crate::diameter::wire::ConnectionEndpoints::endpoints(&stream);
     // Read CER from the connecting peer
     let cer_bytes = codec::read_diameter_message(&mut stream)
         .await
         .map_err(|e| format!("CER read failed from {}: {}", peer_addr, e))?;
+    if let Some(endpoints) = &endpoints {
+        crate::diameter::wire::tap(false, endpoints, &cer_bytes);
+    }
     let cer = codec::decode_diameter(&cer_bytes).ok_or("failed to decode CER")?;
 
     if cer.command_code != dictionary::CMD_CAPABILITIES_EXCHANGE || !cer.is_request {
@@ -1334,9 +1344,11 @@ pub async fn accept(
         Err(_) => return Err(format!("CEA write timed out after {HANDSHAKE_TIMEOUT:?}")),
     }
     info!("Diameter: sent CEA to {} (result=2001)", peer_addr);
+    if let Some(endpoints) = &endpoints {
+        crate::diameter::wire::tap(true, endpoints, &cea);
+    }
 
     let (incoming_tx, incoming_rx) = mpsc::channel::<IncomingRequest>(dispatch_queue_capacity());
-    let endpoints = crate::diameter::wire::ConnectionEndpoints::endpoints(&stream);
     let peer = spawn_connection_tasks_on(config, stream, incoming_tx, endpoints);
     peer.set_remote_identity(
         identity_avp(&cer.avps, "Origin-Host"),

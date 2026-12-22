@@ -31,6 +31,17 @@ pub struct HepConfig {
     /// Prevents log flooding when the collector is unreachable. Default: 30.
     #[serde(default = "default_hep_error_log_interval")]
     pub error_log_interval: u64,
+    /// Also send every Diameter message siphon sends or receives, as HEP
+    /// protocol type 0x38: one JSON document per message, secret AVPs zeroed,
+    /// correlation ID the SIP Call-ID of the call its session is bound to
+    /// (else the Session-Id). Default: false.
+    #[serde(default)]
+    pub diameter: bool,
+    /// Also send every SBI request and response (the PCF, BSF and CHF
+    /// clients and the PCF's notifications), as HEP protocol type 0x68: one
+    /// JSON document per message, credentials redacted. Default: false.
+    #[serde(default)]
+    pub sbi: bool,
 }
 
 fn default_hep_error_log_interval() -> u64 {

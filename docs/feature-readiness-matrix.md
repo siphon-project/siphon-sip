@@ -273,6 +273,8 @@ All four, plus the reliable-provisional scenario that had been driven only by
 | HEP over TLS | Implemented | `tracing.hep.transport: tls` | With CA cert + SNI |
 | Custom agent ID | **Production** | `tracing.hep.agent_id` | |
 | Error log suppression | **Production** | `tracing.hep.error_log_interval` | Configurable interval |
+| Diameter over HEP (type 0x38) | Implemented | `tracing.hep.diameter` | Every message on every connection, handshake included, as heplify's JSON document plus `corr`; secret AVPs zeroed. Correlation ID is the bound SIP Call-ID, else the Session-Id. Golden test against heplify's decoder on fixed vectors (`hep::diameter::tests`), end to end over a real connection (`tests/hep_signalling_tests.rs`). Not yet run against a live Homer. |
+| SBI over HEP (type 0x68) | Implemented | `tracing.hep.sbi` | Every client exchange and every PCF notification with siphon's answer, one JSON document per message, credentials redacted, correlation ID the bound SIP Call-ID else the app session id. Over a real h2c PCF in `tests/hep_signalling_tests.rs`. Not yet run against a live Homer. |
 
 ## Metrics & Monitoring
 
@@ -532,10 +534,10 @@ command reply.
 | Media | 1 (RTPEngine NG) | 7 (LB, 4 profiles, custom profiles, v4↔v6 interworking) | 8 |
 | Gateway routing | 3 (groups, round-robin, probes) | 4 (weighted, hash, failover, dynamic) | 7 |
 | CDR | 0 | 5 (file, syslog, HTTP, register events, extra fields) | 5 |
-| Tracing | 3 (HEP v3 UDP, agent ID, error suppression) | 2 (TCP, TLS) | 5 |
+| Tracing | 3 (HEP v3 UDP, agent ID, error suppression) | 4 (TCP, TLS, Diameter, SBI) | 7 |
 | Metrics | 8 (Prometheus, all gauges/counters/histograms) | 3 (admin health, stats, registrations) | 11 |
 | Scripting | 14 (proxy, B2BUA, registrar, auth, gateway, cache, presence, logging, metrics, async, ...) | 3 (LI, timer, SDK) | 17 |
 | 3GPP/IMS | 10 (Cx, Sh, Rx, peer mgmt, IMS AKA HSS-backed, IPsec, iFC, P/I/S-CSCF, Npcf) | 4 (Ro, Rf, local Milenage AKA, Nchf) | 14 |
 | LI/Recording | 0 | 5 (X1, X2, X3, SIPREC, audit) | 5 |
 | Control plane | 0 | 17 (handover, both connection modes, one-owner dispatch, deadline, resync, backpressure, call/media/header verbs, originate, REFER in + out, events, adapter API, SDKs, metrics) | 19 |
-| **Totals** | **~66** | **~61** | **~130** |
+| **Totals** | **~66** | **~63** | **~132** |

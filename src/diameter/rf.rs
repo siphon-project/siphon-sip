@@ -297,7 +297,7 @@ pub async fn send_acr(
         .ims_data
         .and_then(|data| data.user_session_id.as_deref())
     {
-        crate::pcap_spool::bind_diameter(session_id, sip_call_id);
+        crate::diameter::wire::bind_call(session_id, sip_call_id);
     }
 
     let payload = encode_acr_payload(

@@ -432,6 +432,10 @@ systemctl daemon-reload
 """
 
 [[bench]]
+name = "hep_signalling"     # Diameter and SBI over HEP: the tap off and on, the type 0x38 and 0x68 documents, the SIP frame
+harness = false
+
+[[bench]]
 name = "pcap_spool_tap"     # per-call pcap spool: the SIP and Diameter taps and the SBI target lookup, gate off, on with a miss, on with a hit; secret masking
 harness = false
 

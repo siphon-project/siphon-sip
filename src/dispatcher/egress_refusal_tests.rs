@@ -175,6 +175,8 @@ async fn a_retransmission_refused_at_egress_is_not_captured() {
         ca_cert: None,
         tls_server_name: None,
         error_log_interval: 60,
+        diameter: false,
+        sbi: false,
     })
     .await
     .expect("a HEP sender");

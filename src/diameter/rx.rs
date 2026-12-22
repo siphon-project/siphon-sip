@@ -406,7 +406,7 @@ pub async fn send_aar(
         .map(String::from)
         .unwrap_or_else(|| peer.new_session_id());
     if let Some(sip_call_id) = params.sip_call_id {
-        crate::pcap_spool::bind_diameter(&session_id, sip_call_id);
+        crate::diameter::wire::bind_call(&session_id, sip_call_id);
     }
     let wire = encode_aar(peer.config(), hbh, e2e, &session_id, params);
 

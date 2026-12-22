@@ -1,14 +1,23 @@
 //! HEP v3 (Homer Encapsulation Protocol) capture and sender.
 //!
-//! Captures SIP messages flowing through the proxy and forwards them as HEP v3
-//! packets to a Homer/heplify-server collector for call flow visualization.
+//! Captures the SIP messages flowing through the proxy and forwards them as
+//! HEP v3 packets to a Homer/heplify-server collector for call flow
+//! visualization. With `tracing.hep.diameter` and `tracing.hep.sbi` it also
+//! sends every Diameter message (type 0x38) and every SBI request and
+//! response (type 0x68) as JSON documents ([`signalling`]), tied to the call
+//! they are run for when siphon knows it ([`correlation`]).
 
+pub mod correlation;
+pub mod diameter;
 pub mod encoder;
+pub mod sbi;
+pub mod signalling;
 
 use std::io;
 use std::net::SocketAddr;
-use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use tokio::io::AsyncWriteExt;
@@ -17,7 +26,10 @@ use tracing::{debug, error, info, warn};
 
 use crate::config::{HepConfig, HepTransport};
 use crate::transport::Transport;
-use encoder::{encode_hep3, extract_call_id, CaptureInfo};
+use correlation::Correlations;
+use encoder::{encode_hep3, extract_call_id, CaptureInfo, IpProtocol, ProtocolType};
+
+pub use signalling::{bind_diameter, bind_sbi, tap_diameter};
 
 /// Bound on one HEP packet write.
 ///
@@ -27,7 +39,82 @@ use encoder::{encode_hep3, extract_call_id, CaptureInfo};
 /// showing as established. Bounding it turns that into a reconnect.
 const HEP_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Asynchronous HEP sender — captures SIP messages and ships them to a collector.
+/// The sender the Diameter and SBI taps reach, set once at start.
+static INSTALLED: OnceLock<Arc<HepSender>> = OnceLock::new();
+
+/// Make `sender` the one the Diameter and SBI taps use, and start the sweep
+/// of its correlation entries. A second install is ignored.
+pub fn install(sender: Arc<HepSender>) {
+    if sender.signalling_enabled() {
+        let sweeper = Arc::clone(&sender);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(correlation::SWEEP_INTERVAL);
+            loop {
+                interval.tick().await;
+                sweeper
+                    .correlations
+                    .sweep(Instant::now(), correlation::MAX_AGE);
+            }
+        });
+    }
+    let _ = INSTALLED.set(sender);
+}
+
+/// The installed sender, if HEP capture is configured.
+#[inline]
+pub fn installed() -> Option<&'static Arc<HepSender>> {
+    INSTALLED.get()
+}
+
+/// Packets dropped instead of sent, reported at most once per interval.
+struct Drops {
+    interval: Duration,
+    epoch: Instant,
+    /// Milliseconds since `epoch` of the last report, plus one (0: never).
+    last_report: AtomicU64,
+    queue_full: AtomicU64,
+    oversize: AtomicU64,
+}
+
+impl Drops {
+    fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            epoch: Instant::now(),
+            last_report: AtomicU64::new(0),
+            queue_full: AtomicU64::new(0),
+            oversize: AtomicU64::new(0),
+        }
+    }
+
+    fn record(&self, counter: &AtomicU64) {
+        counter.fetch_add(1, Ordering::Relaxed);
+        let now = u64::try_from(self.epoch.elapsed().as_millis())
+            .unwrap_or(u64::MAX)
+            .saturating_add(1);
+        let last = self.last_report.load(Ordering::Relaxed);
+        let due = last == 0
+            || now.saturating_sub(last)
+                >= u64::try_from(self.interval.as_millis()).unwrap_or(u64::MAX);
+        if due
+            && self
+                .last_report
+                .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
+            let queue_full = self.queue_full.swap(0, Ordering::Relaxed);
+            let oversize = self.oversize.swap(0, Ordering::Relaxed);
+            warn!(
+                queue_full,
+                oversize,
+                "HEP capture dropped packets: the send queue was full, or a packet was \
+                 longer than the 65535 octets a HEP3 length can state"
+            );
+        }
+    }
+}
+
+/// Asynchronous HEP sender — captures messages and ships them to a collector.
 ///
 /// Capture calls are non-blocking: they encode HEP packets and enqueue them on a
 /// channel. A background tokio task drains the channel and sends packets over
@@ -35,6 +122,12 @@ const HEP_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5)
 pub struct HepSender {
     sender: flume::Sender<Bytes>,
     agent_id: u32,
+    /// Send Diameter messages (type 0x38).
+    diameter: bool,
+    /// Send SBI requests and responses (type 0x68).
+    sbi: bool,
+    correlations: Correlations,
+    drops: Drops,
 }
 
 impl HepSender {
@@ -76,10 +169,19 @@ impl HepSender {
             endpoint = %endpoint,
             transport = ?config.transport,
             agent_id = agent_id,
+            diameter = config.diameter,
+            sbi = config.sbi,
             "HEP capture started"
         );
 
-        Ok(Self { sender, agent_id })
+        Ok(Self {
+            sender,
+            agent_id,
+            diameter: config.diameter,
+            sbi: config.sbi,
+            correlations: Correlations::default(),
+            drops: Drops::new(Duration::from_secs(config.error_log_interval)),
+        })
     }
 
     /// Capture an inbound SIP message (received from the network).
@@ -111,26 +213,62 @@ impl HepSender {
         transport: Transport,
         raw: &[u8],
     ) {
-        let (timestamp_secs, timestamp_usecs) = now_timestamp();
-        let call_id = extract_call_id(raw);
-
-        let info = CaptureInfo {
+        self.send(Packet {
             source,
             destination,
-            transport,
+            ip_protocol: IpProtocol::from(transport),
+            protocol_type: ProtocolType::Sip,
+            at: SystemTime::now(),
+            payload: raw,
+            correlation_id: extract_call_id(raw).map(str::as_bytes),
+        });
+    }
+
+    /// Sessions currently tied to a SIP call, Diameter and SBI together.
+    pub fn correlations_held(&self) -> usize {
+        self.correlations.len()
+    }
+
+    /// Whether Diameter or SBI is sent, so correlation entries are kept.
+    fn signalling_enabled(&self) -> bool {
+        self.diameter || self.sbi
+    }
+
+    /// Encode and queue one packet. Fire-and-forget: a full queue or a packet
+    /// too long for HEP3 drops it, counted and reported at most once per
+    /// `error_log_interval`.
+    fn send(&self, packet: Packet<'_>) {
+        let (timestamp_secs, timestamp_usecs) = timestamp(packet.at);
+        let info = CaptureInfo {
+            source: packet.source,
+            destination: packet.destination,
+            ip_protocol: packet.ip_protocol,
+            protocol_type: packet.protocol_type,
             timestamp_secs,
             timestamp_usecs,
             agent_id: self.agent_id,
-            payload: raw,
-            call_id,
+            payload: packet.payload,
+            correlation_id: packet.correlation_id,
         };
-
-        let packet = encode_hep3(&info);
-        // Fire-and-forget: if the channel is full, drop the packet rather than blocking.
-        if self.sender.try_send(packet.freeze()).is_err() {
-            warn!("HEP capture channel full — dropping packet");
+        let Some(encoded) = encode_hep3(&info) else {
+            self.drops.record(&self.drops.oversize);
+            return;
+        };
+        if self.sender.try_send(encoded.freeze()).is_err() {
+            self.drops.record(&self.drops.queue_full);
         }
     }
+}
+
+/// One packet for [`HepSender::send`].
+struct Packet<'a> {
+    source: SocketAddr,
+    destination: SocketAddr,
+    ip_protocol: IpProtocol,
+    protocol_type: ProtocolType,
+    at: SystemTime,
+    payload: &'a [u8],
+    correlation_id: Option<&'a [u8]>,
 }
 
 /// Parse the agent_id config string into a u32.
@@ -151,10 +289,14 @@ fn parse_agent_id(agent_id: Option<&str>) -> u32 {
 }
 
 /// Get current wall-clock time as (seconds, microseconds) since UNIX epoch.
+#[cfg(test)]
 fn now_timestamp() -> (u32, u32) {
-    let duration = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
+    timestamp(SystemTime::now())
+}
+
+/// `at` as (seconds, microseconds) since the UNIX epoch.
+fn timestamp(at: SystemTime) -> (u32, u32) {
+    let duration = at.duration_since(UNIX_EPOCH).unwrap_or_default();
     (duration.as_secs() as u32, duration.subsec_micros())
 }
 
@@ -393,6 +535,8 @@ mod tests {
             ca_cert: None,
             tls_server_name: None,
             error_log_interval: 60,
+            diameter: false,
+            sbi: false,
         };
 
         let sender = HepSender::new(&config).await.unwrap();
@@ -456,6 +600,8 @@ mod tests {
             ca_cert: None,
             tls_server_name: None,
             error_log_interval: 60,
+            diameter: false,
+            sbi: false,
         };
 
         let sender = HepSender::new(&config).await.unwrap();
@@ -517,6 +663,8 @@ mod tests {
             ca_cert: None,
             tls_server_name: None,
             error_log_interval: 60,
+            diameter: false,
+            sbi: false,
         };
 
         let sender = HepSender::new(&config).await.unwrap();

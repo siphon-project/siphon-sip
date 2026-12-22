@@ -1341,6 +1341,36 @@ tracing:
     assert_eq!(hep.version, 3);
     assert_eq!(hep.transport, HepTransport::Udp);
     assert_eq!(hep.agent_id.unwrap(), "siphon-registrar");
+    // Diameter and SBI are new traffic to the collector: off unless asked.
+    assert!(!hep.diameter);
+    assert!(!hep.sbi);
+}
+
+#[test]
+fn parses_tracing_hep_diameter_and_sbi() {
+    let yaml = r#"
+listen:
+  udp:
+    - "0.0.0.0:5060"
+domain:
+  local:
+    - "example.com"
+script:
+  path: "scripts/proxy_default.py"
+tracing:
+  hep:
+    endpoint: "127.0.0.1:9060"
+    diameter: true
+    sbi: true
+"#;
+    let hep = Config::from_str(yaml)
+        .unwrap()
+        .tracing
+        .unwrap()
+        .hep
+        .unwrap();
+    assert!(hep.diameter);
+    assert!(hep.sbi);
 }
 
 #[test]

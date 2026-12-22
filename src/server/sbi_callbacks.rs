@@ -33,6 +33,19 @@ struct CallbackState {
     /// The engine's swappable handler set, read per callback so a hot reload
     /// applies to the next one.
     script_state: Arc<ArcSwap<ScriptState>>,
+    /// A HEP sender to copy callbacks to in place of the installed one; set
+    /// only by tests, which cannot install one process-wide.
+    hep: Option<Arc<crate::hep::HepSender>>,
+}
+
+impl CallbackState {
+    /// Where callbacks go over HEP, if anywhere.
+    fn hep(&self) -> Option<&crate::hep::HepSender> {
+        match &self.hep {
+            Some(sender) => Some(sender.as_ref()).filter(|sender| sender.sends_sbi()),
+            None => crate::hep::signalling::sbi_sender(),
+        }
+    }
 }
 
 /// The connection a callback arrived on, layered onto the router per
@@ -55,6 +68,25 @@ struct Arrival {
 
 /// The callback routes, dispatching to the handlers in `script_state`.
 pub(super) fn router(script_state: Arc<ArcSwap<ScriptState>>) -> Router {
+    routes(CallbackState {
+        script_state,
+        hep: None,
+    })
+}
+
+/// [`router`], copying callbacks to `hep` rather than the installed sender.
+#[cfg(test)]
+pub(super) fn router_with_hep(
+    script_state: Arc<ArcSwap<ScriptState>>,
+    hep: Arc<crate::hep::HepSender>,
+) -> Router {
+    routes(CallbackState {
+        script_state,
+        hep: Some(hep),
+    })
+}
+
+fn routes(state: CallbackState) -> Router {
     Router::new()
         .route(
             "/sbi/events/notify",
@@ -110,7 +142,7 @@ pub(super) fn router(script_state: Arc<ArcSwap<ScriptState>>) -> Router {
                 },
             ),
         )
-        .with_state(CallbackState { script_state })
+        .with_state(state)
 }
 
 /// Validate TLS at startup, then bind and serve the configured callback listener.
@@ -161,9 +193,12 @@ async fn handle_callback(
         return StatusCode::BAD_REQUEST;
     };
     // Found before dispatch, so the request is only copied for a captured
-    // call; written after, with the answer siphon gave.
-    let capture = notification_app_session_id(&body)
-        .and_then(|app_session_id| crate::pcap_spool::sbi_target(None, Some(&app_session_id)));
+    // call or for HEP; written after, with the answer siphon gave.
+    let hep = state.hep();
+    let app_session_id = notification_app_session_id(&body, hep.is_some());
+    let capture = app_session_id
+        .as_deref()
+        .and_then(|app_session_id| crate::pcap_spool::sbi_target(None, Some(app_session_id)));
     let requested_at = std::time::SystemTime::now();
     let script_state = Arc::clone(&state.script_state);
     let outcome = crate::script::py_executor::try_run(move || {
@@ -178,11 +213,14 @@ async fn handle_callback(
         );
     }
     let status = status_for_dispatch(&outcome);
-    if let Some(target) = capture {
-        crate::pcap_spool::record_sbi(
-            &target,
-            captured_callback(arrival, body, requested_at, status),
-        );
+    if capture.is_some() || hep.is_some() {
+        let exchange = captured_callback(arrival, body, requested_at, status);
+        if let Some(hep) = hep {
+            hep.capture_sbi(&exchange, None, app_session_id.as_deref());
+        }
+        if let Some(target) = capture {
+            crate::pcap_spool::record_sbi(&target, exchange);
+        }
     }
     status
 }
@@ -190,9 +228,9 @@ async fn handle_callback(
 /// The app session a callback is about: the `/app-sessions/{id}` segment of
 /// `evSubsUri` (an `EventsNotification`) or `resUri` (a `TerminationInfo`),
 /// TS 29.514 §5.6.2.
-/// Parsed only while a capture is live.
-fn notification_app_session_id(body: &[u8]) -> Option<String> {
-    if !crate::pcap_spool::is_live() {
+/// Parsed only while a capture is live or SBI goes to HEP.
+fn notification_app_session_id(body: &[u8], hep: bool) -> Option<String> {
+    if !hep && !crate::pcap_spool::is_live() {
         return None;
     }
     app_session_id_in(&serde_json::from_slice(body).ok()?)
@@ -203,9 +241,7 @@ pub(super) fn app_session_id_in(document: &serde_json::Value) -> Option<String> 
         .get("evSubsUri")
         .or_else(|| document.get("resUri"))?
         .as_str()?;
-    let (_, after) = uri.split_once("/app-sessions/")?;
-    let id = after.split(['/', '?']).next()?;
-    (!id.is_empty()).then(|| id.to_string())
+    crate::sbi::exchange::app_session_in(uri)
 }
 
 /// A callback and siphon's answer as the call's capture records them: the
