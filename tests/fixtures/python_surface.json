@@ -2992,7 +2992,7 @@
       "discover_pcf_binding": {
         "doc": "Nbsf_Management discovery \u2014 look up the PCF binding for a UE IP.",
         "kind": "method_descriptor",
-        "sig": "($self, ue_ipv4=None, ue_ipv6=None)"
+        "sig": "($self, ue_ipv4=None, ue_ipv6=None, sip_call_id=None)"
       },
       "pcscf_restoration": {
         "doc": "Ask the PCF to restore the PDU session (PDN connection) of a UE this",

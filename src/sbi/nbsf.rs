@@ -269,6 +269,17 @@ impl BsfClient {
         &self,
         key: &BindingQuery,
     ) -> Result<Option<PcfBinding>, BsfError> {
+        self.discover_binding_for_call(key, None).await
+    }
+
+    /// [`discover_binding`](Self::discover_binding) run for the SIP call
+    /// `sip_call_id`: when that call is captured, the exchange is written into
+    /// its file.
+    pub async fn discover_binding_for_call(
+        &self,
+        key: &BindingQuery,
+        sip_call_id: Option<&str>,
+    ) -> Result<Option<PcfBinding>, BsfError> {
         let url = format!("{}/nbsf-management/v1/pcfBindings", self.base_url);
         let query: [(&str, &str); 1] = match key {
             BindingQuery::Ipv4(address) => [("ipv4Addr", address.as_str())],
@@ -283,12 +294,21 @@ impl BsfClient {
                 .header(DISCOVERY_REQUESTER_NF_TYPE_HEADER, &self.requester_nf_type);
         }
 
-        let response = request
-            .send()
-            .await
+        let request = request
+            .build()
             .map_err(|error| BsfError::Transport(format!("{url}: {error}")))?;
+        let response = crate::sbi::exchange::exchange(
+            &self.client,
+            request,
+            crate::sbi::exchange::Capture {
+                sip_call_id,
+                app_session_id: None,
+            },
+        )
+        .await
+        .map_err(|error| BsfError::Transport(format!("{url}: {error}")))?;
 
-        let status = response.status();
+        let status = response.status;
         // No binding matches the query: `204 No Content` (TS 29.521 clause
         // 4.2.4.2). `404` is not what the specification asks for, but servers
         // send it for the same thing.
@@ -299,9 +319,7 @@ impl BsfClient {
             return Err(BsfError::Http(status.as_u16()));
         }
 
-        response
-            .json::<PcfBinding>()
-            .await
+        serde_json::from_slice::<PcfBinding>(&response.body)
             .map(Some)
             .map_err(|error| BsfError::Deserialization(format!("{url}: {error}")))
     }

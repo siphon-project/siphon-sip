@@ -22,6 +22,9 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 # repo's own release build, a siphon-rtp on PATH and a folder under target/.
 SIPHON_BIN = os.environ.get("PCAP_E2E_SIPHON", os.path.join(REPO, "target", "release", "siphon"))
 ENGINE_BIN = os.environ.get("PCAP_E2E_ENGINE") or shutil.which("siphon-rtp") or "siphon-rtp"
+# The loopback PCF/BSF (`cargo build --release --example pcap_e2e_sbi_peer`).
+SBI_PEER_BIN = os.environ.get("PCAP_E2E_SBI_PEER",
+                              os.path.join(REPO, "target", "release", "examples", "pcap_e2e_sbi_peer"))
 RUNS_ROOT = os.environ.get("PCAP_E2E_RUNS", os.path.join(REPO, "target", "pcap-e2e-runs"))
 
 SIP_PORT_LO, SIP_PORT_HI = 15000, 16999
@@ -117,6 +120,16 @@ class Ctx:
     def diameter_port(self):
         """The rig's Diameter peer, on the IANA Diameter port (RFC 6733)."""
         return DIAMETER_PORT
+
+    @property
+    def sbi_peer_port(self):
+        """The rig's PCF/BSF, inside the capture filter's SIP range."""
+        return self.sip_base + 7
+
+    @property
+    def sbi_notif_port(self):
+        """siphon's PCF callback listener, inside the capture filter's SIP range."""
+        return self.sip_base + 8
 
     # control / metrics ports stay outside the capture filter ranges
     @property
@@ -229,6 +242,21 @@ class Ctx:
                     break
                 time.sleep(0.1)
         raise RuntimeError("diameter peer did not start")
+
+    def start_sbi_peer(self):
+        """The loopback PCF/BSF (sbi_peer.rs) on 127.0.0.1, logging every
+        exchange to sbi.jsonl."""
+        proc = self._spawn("sbi_peer", [SBI_PEER_BIN, f"127.0.0.1:{self.sbi_peer_port}", self.path("sbi.jsonl")])
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            try:
+                socket.create_connection(("127.0.0.1", self.sbi_peer_port), timeout=0.5).close()
+                return proc
+            except OSError:
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.1)
+        raise RuntimeError("sbi peer did not start")
 
     def start_engine(self, extra=None, label="engine", node_id="e2e-node"):
         config = {

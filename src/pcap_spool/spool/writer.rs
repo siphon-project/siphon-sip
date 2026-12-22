@@ -15,6 +15,7 @@ use crate::pcap_spool::buffered::{Buffered, SPILL_BYTES};
 use crate::pcap_spool::file::PcapFile;
 use crate::pcap_spool::finisher::{Finisher, Job};
 use crate::pcap_spool::frame::FrameBuilder;
+use crate::pcap_spool::http::{Exchange, Http2Connections};
 use crate::pcap_spool::media_merge::MediaPending;
 use crate::pcap_spool::naming::render_layout;
 use crate::pcap_spool::sidecar::{MediaState, SidecarSeed};
@@ -37,6 +38,18 @@ pub(super) struct OpenCapture {
     /// the sidecar's `packets` (the SIP count) leaves out.
     diameter_messages: u64,
     diameter_frames: u64,
+    /// The file's HTTP/2 connections (stream ids, prefaces) for SBI.
+    http: Http2Connections,
+    /// SBI messages (requests and responses) in the file, and their frames.
+    sbi_messages: u64,
+    sbi_frames: u64,
+    /// The latest time written on an SBI flow, either direction. An exchange
+    /// is queued when its response is read, so two overlapping ones on one
+    /// flow can arrive with the later-sent first; its halves are stamped no
+    /// earlier than what the flow already carries, so the file keeps the
+    /// order the halves were framed in and no sequence or acknowledgement
+    /// runs backwards in time.
+    sbi_clock: HashMap<(SocketAddr, SocketAddr), SystemTime>,
 }
 
 /// One message's place on the wire, as the tap queued it.
@@ -164,6 +177,10 @@ impl Worker {
                 };
                 self.write_frame(call_id, &frame, &payload);
             }
+            Command::Sbi { call_id, exchange } => {
+                self.shared.data_queued.fetch_sub(1, Ordering::AcqRel);
+                self.write_exchange(call_id, &exchange);
+            }
             Command::End { call_id, linger } => {
                 if let Some(capture) = self.open.get_mut(&call_id) {
                     let wait = if linger {
@@ -266,8 +283,53 @@ impl Worker {
                 unreported_frames: 0,
                 diameter_messages: 0,
                 diameter_frames: 0,
+                http: Http2Connections::default(),
+                sbi_messages: 0,
+                sbi_frames: 0,
+                sbi_clock: HashMap::new(),
             },
         );
+    }
+
+    /// An SBI exchange: the request at the time it was sent, the response at
+    /// the time it was read, each on its own direction of the flow.
+    fn write_exchange(&mut self, call_id: u64, exchange: &Exchange) {
+        let Some(capture) = self.open.get_mut(&call_id) else {
+            return;
+        };
+        capture.sbi_messages += exchange.messages();
+        let (request, response) = capture.http.encode(exchange);
+        let mut halves = vec![(
+            exchange.requested_at,
+            exchange.client,
+            exchange.server,
+            request,
+        )];
+        if let (Some((_, answered_at)), Some(response)) = (&exchange.response, response) {
+            halves.push((*answered_at, exchange.server, exchange.client, response));
+        }
+        for (timestamp, source, destination, bytes) in halves {
+            let flow = if source <= destination {
+                (source, destination)
+            } else {
+                (destination, source)
+            };
+            let clock = capture.sbi_clock.entry(flow).or_insert(timestamp);
+            *clock = (*clock).max(timestamp);
+            let timestamp = *clock;
+            for frame in capture.builder.stream_frames(source, destination, &bytes) {
+                let taken = capture.buffer.push(timestamp, &frame);
+                self.shared.backlog.add_bytes(taken);
+                capture.unreported_frames += 1;
+                capture.sbi_frames += 1;
+            }
+        }
+        if !capture.call.provisional.load(Ordering::Acquire) {
+            report_frames(capture);
+        }
+        if capture.buffer.memory() >= SPILL_BYTES {
+            self.spill(call_id, Instant::now());
+        }
     }
 
     fn write_frame(&mut self, call_id: u64, frame: &Frame, payload: &Bytes) {
@@ -400,7 +462,7 @@ impl Worker {
     /// Remove the call's Call-IDs from the registry.
     fn unmap(&self, call: &Arc<CallPcap>) {
         call.ended.store(true, Ordering::Release);
-        super::signalling::unbind_diameter(&self.shared, call);
+        super::signalling::unbind(&self.shared, call);
         let ids: Vec<String> = call.lock_ids().drain(..).collect();
         for call_id in ids {
             self.shared
@@ -560,8 +622,9 @@ fn capture_seed(capture: &OpenCapture, packets: u64) -> SidecarSeed {
         legs: group.summaries(mode),
         started: capture.started,
         ended: SystemTime::now(),
-        packets: packets.saturating_sub(capture.diameter_frames),
+        packets: packets.saturating_sub(capture.diameter_frames + capture.sbi_frames),
         diameter_messages: capture.diameter_messages,
+        sbi_messages: capture.sbi_messages,
         dropped: call.dropped.load(Ordering::Relaxed),
     }
 }

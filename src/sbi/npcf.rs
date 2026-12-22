@@ -7,6 +7,7 @@
 mod pcscf_restoration;
 pub use pcscf_restoration::{PcscfRestorationOutcome, PcscfRestorationRequestData};
 
+use crate::sbi::exchange::Capture;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -399,6 +400,20 @@ impl NpcfClient {
         target: Option<&str>,
         request_data: &AppSessionContextReqData,
     ) -> Result<CreatedAppSession, SbiError> {
+        self.create_app_session_for_call(target, request_data, None)
+            .await
+    }
+
+    /// [`create_app_session`](Self::create_app_session) run for the SIP call
+    /// `sip_call_id`: when that call is captured, the exchange is written into
+    /// its file and the new app session is bound to it, so the update, the
+    /// delete and the PCF's notifications follow.
+    pub async fn create_app_session_for_call(
+        &self,
+        target: Option<&str>,
+        request_data: &AppSessionContextReqData,
+        sip_call_id: Option<&str>,
+    ) -> Result<CreatedAppSession, SbiError> {
         // The PCF this session belongs to (the per-call target, else base_url).
         // Used as the apiRoot in Indirect mode and to resolve a relative
         // Location in either mode.
@@ -427,13 +442,18 @@ impl NpcfClient {
         if send_target_header {
             request = request.header(TARGET_APIROOT_HEADER, target_apiroot);
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|error| SbiError::Transport(error.to_string()))?;
+        let response = self
+            .exchange(
+                request,
+                Capture {
+                    sip_call_id,
+                    app_session_id: None,
+                },
+            )
+            .await?;
 
-        if !response.status().is_success() {
-            return Err(SbiError::HttpError(response.status().as_u16()));
+        if !response.status.is_success() {
+            return Err(SbiError::HttpError(response.status.as_u16()));
         }
 
         // The created resource id lives in the Location header only (the 201
@@ -442,7 +462,7 @@ impl NpcfClient {
         // Location against the target PCF apiRoot (the resource lives on the
         // PCF, not the SCP).
         let location = response
-            .headers()
+            .headers
             .get(reqwest::header::LOCATION)
             .and_then(|value| value.to_str().ok())
             .map(|location| resolve_location(target_apiroot, location));
@@ -463,6 +483,9 @@ impl NpcfClient {
             self.sessions
                 .insert(created.app_session_id.clone(), std::time::Instant::now());
             self.publish_session_gauge();
+            if let Some(sip_call_id) = sip_call_id {
+                crate::pcap_spool::bind_sbi(&created.app_session_id, sip_call_id);
+            }
         }
         Ok(created)
     }
@@ -487,12 +510,18 @@ impl NpcfClient {
         if let Some(ref apiroot) = target_apiroot {
             request = request.header(TARGET_APIROOT_HEADER, apiroot);
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|error| SbiError::Transport(error.to_string()))?;
+        let app_session_id = app_session_id_from_location(session_ref);
+        let response = self
+            .exchange(
+                request,
+                Capture {
+                    sip_call_id: None,
+                    app_session_id: Some(&app_session_id),
+                },
+            )
+            .await?;
 
-        let status = response.status();
+        let status = response.status;
         // 404: the Individual Application Session Context does not exist on the
         // PCF. It already removed the session (the usual case after it sent a
         // termination) or another replica deleted it. That is the state a delete
@@ -507,8 +536,7 @@ impl NpcfClient {
             return Err(SbiError::HttpError(status.as_u16()));
         }
         // Session is gone PCF-side — drop the local tracking entry.
-        self.sessions
-            .remove(&app_session_id_from_location(session_ref));
+        self.sessions.remove(&app_session_id);
         self.publish_session_gauge();
         Ok(())
     }
@@ -545,15 +573,35 @@ impl NpcfClient {
         if let Some(ref apiroot) = target_apiroot {
             request = request.header(TARGET_APIROOT_HEADER, apiroot);
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|error| SbiError::Transport(error.to_string()))?;
+        let app_session_id = app_session_id_from_location(session_ref);
+        let response = self
+            .exchange(
+                request,
+                Capture {
+                    sip_call_id: None,
+                    app_session_id: Some(&app_session_id),
+                },
+            )
+            .await?;
 
-        if !response.status().is_success() {
-            return Err(SbiError::HttpError(response.status().as_u16()));
+        if !response.status.is_success() {
+            return Err(SbiError::HttpError(response.status.as_u16()));
         }
         Ok(())
+    }
+
+    /// Build and run one request through [`exchange`](crate::sbi::exchange).
+    async fn exchange(
+        &self,
+        request: reqwest::RequestBuilder,
+        capture: Capture<'_>,
+    ) -> Result<crate::sbi::exchange::Answer, SbiError> {
+        let request = request
+            .build()
+            .map_err(|error| SbiError::Transport(error.to_string()))?;
+        crate::sbi::exchange::exchange(&self.client, request, capture)
+            .await
+            .map_err(|error| SbiError::Transport(error.to_string()))
     }
 
     /// Resolve a session reference to a concrete request URL plus an optional

@@ -18,6 +18,8 @@
 //! * Diameter ([`FrameBuilder::diameter_frames`]) is framed as what its
 //!   connection is: TCP, or SCTP with real DATA chunks ([`sctp`]), so
 //!   Wireshark's Diameter dissector reads either. SIP over SCTP stays as above.
+//! * SBI exchanges ([`FrameBuilder::stream_frames`]) are the HTTP/2 or HTTP/1.1
+//!   bytes [`crate::pcap_spool::http`] reconstructs, on a TCP flow.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -222,6 +224,19 @@ impl FrameBuilder {
             .into_iter()
             .map(|packet| self.wrap(source, destination, sctp::PROTOCOL_SCTP, &packet))
             .collect()
+    }
+
+    /// Frames for a byte stream that crossed a TCP connection, such as an SBI
+    /// exchange ([`crate::pcap_spool::http`]): segments on the flow's own
+    /// sequence numbers.
+    pub fn stream_frames(
+        &mut self,
+        source: SocketAddr,
+        destination: SocketAddr,
+        payload: &[u8],
+    ) -> Vec<Vec<u8>> {
+        let (source, destination) = same_family(source, destination);
+        self.tcp_frames(source, destination, payload)
     }
 
     fn next_identification(&mut self) -> u16 {

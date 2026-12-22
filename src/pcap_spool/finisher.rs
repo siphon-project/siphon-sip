@@ -652,6 +652,7 @@ mod tests {
             ended: SystemTime::now(),
             packets: 1,
             diameter_messages: 0,
+            sbi_messages: 0,
             dropped: 0,
         };
         assert!(finisher

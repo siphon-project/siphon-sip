@@ -197,9 +197,12 @@ pub struct PcapCaptureConfig {
     #[serde(default = "default_queue_messages")]
     pub queue_messages: usize,
     /// Signalling besides SIP written into a captured call's file. Default
-    /// `[diameter]`: the Diameter sessions bound to the call (Rx, Ro, Rf, or
-    /// any request a script sends with `call_id=`), secrets zeroed. `[]`
-    /// keeps the file SIP and media only.
+    /// `[diameter, sbi]` (the default): the Diameter sessions bound to the
+    /// call (Rx, Ro, Rf, or any request a script sends with `call_id=`),
+    /// secrets zeroed, and the SBI exchanges run for it (the Npcf app session
+    /// of `sbi.create_session(sip_call_id=)` with its update, delete and the
+    /// PCF's notifications, and `sbi.discover_pcf_binding(sip_call_id=)`),
+    /// credentials redacted. `[]` keeps the file SIP and media only.
     #[serde(default = "default_include")]
     pub include: Vec<PcapSignalling>,
 }
@@ -210,10 +213,12 @@ pub struct PcapCaptureConfig {
 pub enum PcapSignalling {
     /// Diameter messages of the sessions bound to the call.
     Diameter,
+    /// SBI (HTTP/2) exchanges run for the call.
+    Sbi,
 }
 
 fn default_include() -> Vec<PcapSignalling> {
-    vec![PcapSignalling::Diameter]
+    vec![PcapSignalling::Diameter, PcapSignalling::Sbi]
 }
 
 /// `capture.pcap.retention:` — the spool's bounds.

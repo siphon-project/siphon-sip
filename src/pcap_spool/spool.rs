@@ -29,6 +29,7 @@ use super::naming::capture_file_name;
 use crate::transport::Transport;
 
 mod signalling;
+pub use signalling::SbiTarget;
 mod writer;
 use writer::Worker;
 
@@ -82,6 +83,10 @@ pub struct SpoolSettings {
     /// Whether the Diameter sessions bound to a captured call are written
     /// into its file (`capture.pcap.include`).
     pub include_diameter: bool,
+    /// Whether the SBI exchanges siphon runs for a captured call (Npcf app
+    /// session, Nbsf discovery, the PCF's notifications) are written into its
+    /// file (`capture.pcap.include`).
+    pub include_sbi: bool,
 }
 
 /// Where siphon's own end of a message is, for the synthetic headers.
@@ -174,9 +179,10 @@ pub struct CallPcap {
     media_refused: AtomicBool,
     /// A script's `capture_stop()`: nothing more is taken, in flight or not.
     stopped: AtomicBool,
-    /// The Diameter Session-Ids bound to this capture, so they are unbound
-    /// when it closes. `None` once it has: a late bind is refused.
-    diameter_sessions: Mutex<Option<Vec<String>>>,
+    /// The Diameter sessions and SBI app sessions bound to this capture, so
+    /// they are unbound when it closes. `None` once it has: a late bind is
+    /// refused.
+    bindings: Mutex<Option<Vec<signalling::Binding>>>,
 }
 
 impl CallPcap {
@@ -368,6 +374,12 @@ enum Command {
         /// and counted apart in the sidecar.
         diameter: bool,
     },
+    /// One SBI exchange of a captured call, framed by the writer, which keeps
+    /// the file's HTTP/2 connection state.
+    Sbi {
+        call_id: u64,
+        exchange: Box<crate::pcap_spool::http::Exchange>,
+    },
     End {
         call_id: u64,
         /// Keep taking messages for `close_linger` (a call that ended), or
@@ -401,9 +413,9 @@ enum Command {
 pub(super) struct Shared {
     calls: DashMap<String, Arc<CallPcap>>,
     /// Diameter Session-Id to the capture its messages go to.
-    diameter_bindings: DashMap<String, Arc<CallPcap>>,
-    /// Entries in `diameter_bindings`, read without touching the map.
-    diameter_bound: AtomicUsize,
+    diameter: signalling::Bindings,
+    /// SBI app-session id to the capture its exchanges go to.
+    sbi: signalling::Bindings,
     pub(super) settings: SpoolSettings,
     /// `settings.default_on`, switchable so a test can run both defaults in
     /// one process.
@@ -577,8 +589,8 @@ impl Spool {
         let (sender, receiver) = flume::bounded(settings.queue_messages + CONTROL_HEADROOM);
         let shared = Arc::new(Shared {
             calls: DashMap::new(),
-            diameter_bindings: DashMap::new(),
-            diameter_bound: AtomicUsize::new(0),
+            diameter: signalling::Bindings::default(),
+            sbi: signalling::Bindings::default(),
             default_on: AtomicBool::new(settings.default_on),
             default_media: AtomicBool::new(settings.media.default_media),
             settings,
@@ -1146,7 +1158,7 @@ impl Spool {
                     media_requested: AtomicBool::new(false),
                     media_refused: AtomicBool::new(false),
                     stopped: AtomicBool::new(false),
-                    diameter_sessions: Mutex::new(Some(Vec::new())),
+                    bindings: Mutex::new(Some(Vec::new())),
                 });
                 call.take_hold(branch);
                 call.group().add(&call);
@@ -1208,7 +1220,7 @@ impl Spool {
                     media_requested: AtomicBool::new(false),
                     media_refused: AtomicBool::new(false),
                     stopped: AtomicBool::new(false),
-                    diameter_sessions: Mutex::new(Some(Vec::new())),
+                    bindings: Mutex::new(Some(Vec::new())),
                 });
                 leg.take_hold(None);
                 group.add(&leg);

@@ -665,9 +665,15 @@ def _(ctx):
     srtp_case(ctx, "proxy")
 
 
-def diameter_config(ctx):
-    """The rig's peer as PCRF (Rx), OCS (Ro) and CDF (Rf), with automatic Rf."""
+def diameter_config(ctx, with_sbi=False):
+    """The rig's peer as PCRF (Rx), OCS (Ro) and CDF (Rf), with automatic Rf; with
+    `with_sbi`, the rig's PCF/BSF and siphon's callback listener too."""
     def hook(config):
+        if with_sbi:
+            pcf = f"http://127.0.0.1:{ctx.sbi_peer_port}"
+            config["sbi"] = {"npcf_url": pcf, "bsf_url": pcf,
+                             "notif_listen": f"127.0.0.1:{ctx.sbi_notif_port}",
+                             "notif_uri": f"http://127.0.0.1:{ctx.sbi_notif_port}/sbi/events"}
         config["diameter"] = {
             "origin_host": "siphon.rig.test",
             "origin_realm": "rig.test",
@@ -695,13 +701,70 @@ def wait_for_capabilities(ctx):
     ctx.check("siphon opened its Diameter connection (CER at the peer)", ok, "")
 
 
-@mcase("media_b2bua_diameter_rx_ro_rf")
+def sbi_rows(text):
+    """(requests, statuses) of tshark `http2.type == 1` rows of method|path|status,
+    a packet's frames comma-joined."""
+    requests, statuses = [], []
+    for line in text.splitlines():
+        method, path, status = (line.split("|") + ["", "", ""])[:3]
+        methods = [m for m in method.split(",") if m]
+        paths = [p for p in path.split(",") if p]
+        requests += list(zip(methods, paths))
+        statuses += [int(code) for code in status.split(",") if code]
+    return requests, statuses
+
+
+SBI_FIELDS = ["-Y", "http2.type == 1", "-T", "fields", "-e", "http2.headers.method", "-e", "http2.headers.path",
+              "-e", "http2.headers.status", "-E", "separator=|"]
+
+
+def check_sbi(ctx, a_path, b_path, a_doc):
+    """The A-leg file holds the call's SBI exchanges as the PCF logged them and the wire carried them; the
+    B-leg file none."""
+    entries = [json.loads(line) for line in open(ctx.path("sbi.jsonl"), encoding="utf-8")]
+    logged = [(entry["method"], entry["path"]) for entry in entries]
+    logged_statuses = [entry["status"] for entry in entries]
+    ports = f"tcp.port == {ctx.sbi_peer_port} || tcp.port == {ctx.sbi_notif_port}"
+    out, err = harness.run_tshark(a_path, SBI_FIELDS)
+    file_requests, file_statuses = sbi_rows(out)
+    wire_fields = list(SBI_FIELDS)
+    wire_fields[1] = f"http2.type == 1 && ({ports})"
+    wire_out, _ = harness.run_tshark(ctx.wire_path, wire_fields)
+    wire_requests, wire_statuses = sbi_rows(wire_out)
+    ctx.note(f"sbi: file {file_requests} {file_statuses}")
+    expected = {("GET", "/nbsf-management/v1/pcfBindings?ipv4Addr=192.0.2.1"),
+                ("POST", "/npcf-policyauthorization/v1/app-sessions"),
+                ("PATCH", "/npcf-policyauthorization/v1/app-sessions/ue-192.0.2.1"),
+                ("POST", "/npcf-policyauthorization/v1/app-sessions/ue-192.0.2.1/delete"),
+                ("POST", "/sbi/events/notify")}
+    ctx.check("A-leg: Nbsf lookup, Npcf create/update/delete and the PCF's notification, decoded by tshark with no "
+              "Decode As (not vacuous)", expected <= set(file_requests), f"{file_requests} {err[-300:]}")
+    ctx.check("A-leg: the SBI requests and answers are the ones the PCF logged",
+              sorted(file_requests) == sorted(logged) and sorted(file_statuses) == sorted(logged_statuses),
+              f"file {file_requests} {file_statuses} vs log {logged} {logged_statuses}")
+    ctx.check("A-leg: the same requests and answers the wire carried", sorted(file_requests) == sorted(wire_requests)
+              and sorted(file_statuses) == sorted(wire_statuses), f"wire {wire_requests} {wire_statuses}")
+    ctx.check("A-leg sidecar counts the SBI messages", a_doc.get("sbi_messages") == 2 * len(logged),
+              f"{a_doc.get('sbi_messages')}")
+    verbose, _ = harness.run_tshark(a_path, ["-Y", "http2 || json", "-V"])
+    ctx.check("tshark: the A-leg's SBI has no malformed field and the bodies are JSON",
+              "Malformed" not in verbose and "ascReqData" in verbose, "")
+    b_out, _ = harness.run_tshark(b_path, SBI_FIELDS)
+    ctx.check("B-leg file holds no SBI (the session names the A-leg)", not b_out.strip(), b_out[:300])
+
+
+@mcase("media_b2bua_diameter_and_sbi")
 def _(ctx):
     """B2BUA call with media, Ro credit (call.ro_authorize), an Rx AAR naming the A-leg, automatic Rf, and an Rx AAR
-    naming the B-leg's Call-ID at answer: each leg's file holds every message of the sessions bound to it, byte for
-    byte as the peer saw them, on the wire's ports, and nothing of the other leg's sessions."""
+    naming the B-leg's Call-ID at answer; and an Nbsf lookup plus an Npcf app session for the A-leg (created at
+    INVITE, updated at answer, deleted at BYE, with the PCF's notification). Each leg's file holds every Diameter
+    message of the sessions bound to it, byte for byte as the peer saw them, and the A-leg's the SBI exchanges as
+    the PCF logged them and the wire carried them."""
+    ctx.start_sbi_peer()
     ctx.start_diameter_peer()
-    info = run_pyua_call(ctx, config_hook=diameter_config(ctx), env_extra={"PCAP_E2E_DIAMETER": "1"},
+    info = run_pyua_call(ctx, config_hook=diameter_config(ctx, with_sbi=True),
+                         env_extra={"PCAP_E2E_DIAMETER": "1", "PCAP_E2E_SBI": "1",
+                                    "PCAP_E2E_SBI_PCF": f"http://127.0.0.1:{ctx.sbi_peer_port}"},
                          after_siphon=lambda: wait_for_capabilities(ctx))
     finish(ctx, info, expect_final=nfiles("b2bua"))
     files = leg_files(ctx, info)
@@ -745,4 +808,5 @@ def _(ctx):
                   len(rows) == stats["spool"], f"{len(rows)} {err[-300:]}")
         verbose, _ = harness.run_tshark(path, ["-V"])
         ctx.check(f"tshark: nothing malformed in the {name} file", "Malformed" not in verbose, "")
+    check_sbi(ctx, os.path.join(ctx.spool_dir, a_leg[0][0]), os.path.join(ctx.spool_dir, b_leg[0][0]), a_leg[0][1])
     verify_media_file(ctx, info, POLICY_DEFAULT)

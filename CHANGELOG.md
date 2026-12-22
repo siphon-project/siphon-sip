@@ -17,6 +17,8 @@ entry, but a working config keeps working.
 
 - Per-call pcap: the Diameter sessions of a captured call are written into its file, in time order with the SIP and media. A session is bound to the call by `diameter.rx_aar(call_id=...)` and `diameter.send_request(call_id=...)`, or by the `User-Session-Id` of an Ro or Rf request (`call.ro_authorize()`, automatic Rf, `ro_ccr_*`/`rf_acr_*` with `user_session_id=`); every message of its Session-Id is written from then on, either way, framed as TCP or as real SCTP (PPID 46, CRC32c) on the connection's addresses. Key material (XRES, CK, IK, KASME, SRES, Kc, NAF keys, EAP MSK) is zeroed. On by default; `capture.pcap.include: []` turns it off. The sidecar gains `diameter_messages`.
 
+- Per-call pcap: the SBI exchanges of a captured call are written into its file. `sbi.create_session(sip_call_id=...)` files the Npcf create and binds the app session to the call, so its update, delete and the PCF's `/notify` and `/terminate` callbacks (with siphon's answer) follow; `sbi.discover_pcf_binding` gains `sip_call_id=` for the Nbsf lookup. Each exchange is reconstructed in the HTTP version the connection used (HTTP/2: preface, odd stream ids, HPACK literals; or HTTP/1.1), `authorization` values redacted, on the PCF's real address. `capture.pcap.include` gains `sbi` (default `[diameter, sbi]`), the sidecar `sbi_messages`.
+
 ### Changed
 
 - SBI: the client speaks HTTP/2, as TS 29.500 §5.2 requires: `h2` by ALPN on `https`, h2c with prior knowledge on `http`. It spoke HTTP/1.1 only, which a PCF, BSF or SCP that serves HTTP/2 alone refused. A producer that only speaks HTTP/1.1 now needs `sbi.http_version: "1.1"`.

@@ -43,6 +43,8 @@ pub struct SidecarSeed {
     pub packets: u64,
     /// Diameter messages of the sessions bound to the call.
     pub diameter_messages: u64,
+    /// SBI requests and responses in the file.
+    pub sbi_messages: u64,
     pub dropped: u64,
 }
 
@@ -91,6 +93,7 @@ impl SidecarSeed {
             "ended": time(self.ended),
             "packets": self.packets,
             "diameter_messages": self.diameter_messages,
+            "sbi_messages": self.sbi_messages,
             "dropped": self.dropped,
         });
         let fields = document.as_object_mut();
@@ -182,6 +185,7 @@ mod tests {
             ended: SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_061_500),
             packets: 7,
             diameter_messages: 3,
+            sbi_messages: 4,
             dropped: 1,
         }
     }
@@ -202,6 +206,7 @@ mod tests {
         assert_eq!(document["ended"], "2023-11-14T22:14:21.500Z");
         assert_eq!(document["packets"], 7);
         assert_eq!(document["diameter_messages"], 3);
+        assert_eq!(document["sbi_messages"], 4);
         assert_eq!(document["dropped"], 1);
         assert_eq!(document["media"], "merged");
         assert_eq!(document["engine_node"], "node-one");

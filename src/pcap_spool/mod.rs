@@ -50,6 +50,7 @@ mod file;
 mod finisher;
 pub mod frame;
 mod group;
+pub mod http;
 pub mod media;
 mod media_merge;
 pub mod merge;
@@ -71,7 +72,7 @@ pub use media::{
     CaptureDecision, CapturePayload, CapturePayloadPolicy, CaptureRequest, MediaFinalized,
     MediaSettings, PayloadOverride,
 };
-pub use spool::{CallPcap, CaptureMode, LocalAddresses, Spool, SpoolSettings};
+pub use spool::{CallPcap, CaptureMode, LocalAddresses, SbiTarget, Spool, SpoolSettings};
 
 use crate::transport::Transport;
 
@@ -217,6 +218,38 @@ pub fn bind_diameter(session_id: &str, sip_call_id: &str) -> bool {
     SPOOL
         .get()
         .is_some_and(|spool| spool.bind_diameter(session_id, sip_call_id))
+}
+
+/// The SBI tap's first half: the capture an exchange goes to, named by the
+/// SIP Call-ID it is run for or by the app session it addresses. `None` (one
+/// relaxed load while no call is captured) means nothing to copy.
+#[inline]
+pub fn sbi_target(sip_call_id: Option<&str>, app_session_id: Option<&str>) -> Option<SbiTarget> {
+    if !is_live() {
+        return None;
+    }
+    SPOOL
+        .get()
+        .and_then(|spool| spool.sbi_target(sip_call_id, app_session_id))
+}
+
+/// The SBI tap's second half: queue the exchange for `target`'s file.
+pub fn record_sbi(target: &SbiTarget, exchange: http::Exchange) {
+    if let Some(spool) = SPOOL.get() {
+        spool.record_sbi(target, exchange);
+    }
+}
+
+/// Bind the SBI app session `app_session_id` to the capture of the call
+/// `sip_call_id`, so the session's later exchanges and the PCF's
+/// notifications land in that call's file. Returns whether it was bound.
+pub fn bind_sbi(app_session_id: &str, sip_call_id: &str) -> bool {
+    if !is_live() {
+        return false;
+    }
+    SPOOL
+        .get()
+        .is_some_and(|spool| spool.bind_sbi(app_session_id, sip_call_id))
 }
 
 /// What the script decided for a call, when it decided.
@@ -688,6 +721,7 @@ pub fn settings_from_config(
         queue_messages: config.queue_messages,
         close_linger: Duration::from_secs(2),
         include_diameter: config.includes(crate::config::PcapSignalling::Diameter),
+        include_sbi: config.includes(crate::config::PcapSignalling::Sbi),
         modes: FileModes {
             file: config.file_mode_bits(),
             directory: config.directory_mode_bits(),
@@ -763,6 +797,7 @@ pub(crate) mod test_support {
             queue_messages: 1024,
             close_linger: Duration::ZERO,
             include_diameter: true,
+            include_sbi: true,
             modes: Default::default(),
             // A node whose media backend is siphon-rtp, so `media=True` works.
             media: MediaSettings {

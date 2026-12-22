@@ -17,6 +17,7 @@ fn settings(directory: &Path, merge: bool, wait: Duration) -> SpoolSettings {
         queue_messages: 65_536,
         close_linger: Duration::ZERO,
         include_diameter: true,
+        include_sbi: true,
         modes: Default::default(),
         media: MediaSettings {
             default_media: false,

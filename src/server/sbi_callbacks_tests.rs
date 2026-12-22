@@ -287,3 +287,68 @@ fn pcf_notification_body_is_passed_through_losslessly() {
 fn pcf_notification_body_rejects_non_json() {
     assert!(pcf_notification_body_to_json(b"not json at all").is_none());
 }
+
+#[test]
+fn the_app_session_of_a_callback_comes_from_its_resource_uri() {
+    use super::sbi_callbacks::app_session_id_in;
+    assert_eq!(
+        app_session_id_in(&json(EVENTS_NOTIFICATION)).as_deref(),
+        Some("sess-abc")
+    );
+    assert_eq!(
+        app_session_id_in(&json(TERMINATION_INFO)).as_deref(),
+        Some("sess-abc")
+    );
+    assert_eq!(
+        app_session_id_in(&json(r#"{"resUri": "http://pcf/x/app-sessions/"}"#)),
+        None
+    );
+    assert_eq!(app_session_id_in(&json(r#"{"termCause": "x"}"#)), None);
+}
+
+/// A PCF's termination for an app session bound to a captured call lands in
+/// the call's pcap with siphon's 204, on the connection's addresses.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_callback_for_a_captured_call_is_filed_with_the_answer() {
+    let spool = crate::pcap_spool::test_support::install_global();
+    let call_id = "sbi-callback-capture@example.test";
+    let app_session = "sess-callback-capture";
+    spool
+        .begin(crate::pcap_spool::CaptureMode::B2bua, call_id, None)
+        .expect("begins");
+    assert!(spool.bind_sbi(app_session, call_id));
+
+    let recording = recording("on_event");
+    let connection = super::sbi_callbacks::CallbackConnection {
+        peer: "192.0.2.30:41000".parse().unwrap(),
+        local: "192.0.2.1:8090".parse().unwrap(),
+        tls: false,
+    };
+    let app = router(Arc::clone(&recording.script_state)).layer(axum::Extension(connection));
+    let body = format!(
+        r#"{{"termCause":"PDU_SESSION_TERMINATION","resUri":"http://192.0.2.30:8080/npcf-policyauthorization/v1/app-sessions/{app_session}"}}"#
+    );
+    let status = post(app, "/sbi/events/terminate", &body).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    assert!(spool.end(call_id));
+    spool.flush();
+    let files: Vec<_> = crate::pcap_spool::test_support::files_for(call_id)
+        .into_iter()
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "pcap")
+        })
+        .collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    let bytes = std::fs::read(&files[0]).expect("the file");
+    let contains = |needle: &[u8]| bytes.windows(needle.len()).any(|window| window == needle);
+    assert!(contains(b"/sbi/events/terminate"));
+    assert!(contains(b"PDU_SESSION_TERMINATION"));
+    assert!(contains(&41000u16.to_be_bytes()), "the PCF's port");
+    assert!(contains(&8090u16.to_be_bytes()), "the listener's port");
+    let sidecar: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(files[0].with_extension("json")).expect("a sidecar"))
+            .expect("json");
+    assert_eq!(sidecar["sbi_messages"], 2, "the callback and the 204");
+}

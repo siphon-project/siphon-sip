@@ -73,21 +73,11 @@ impl NchfClient {
         request: &ChargingDataRequest,
     ) -> Result<ChargingDataResponse, SbiError> {
         let url = format!("{}/nchf-convergedcharging/v3/chargingdata", self.base_url);
-        let response = self
-            .client
-            .post(&url)
-            .json(request)
-            .send()
-            .await
-            .map_err(|error| SbiError::Transport(error.to_string()))?;
-
-        if !response.status().is_success() {
-            return Err(SbiError::HttpError(response.status().as_u16()));
+        let response = self.exchange(self.client.post(&url).json(request)).await?;
+        if !response.status.is_success() {
+            return Err(SbiError::HttpError(response.status.as_u16()));
         }
-
-        response
-            .json()
-            .await
+        serde_json::from_slice(&response.body)
             .map_err(|error| SbiError::Deserialization(error.to_string()))
     }
 
@@ -101,21 +91,11 @@ impl NchfClient {
             "{}/nchf-convergedcharging/v3/chargingdata/{}/update",
             self.base_url, session_id
         );
-        let response = self
-            .client
-            .post(&url)
-            .json(request)
-            .send()
-            .await
-            .map_err(|error| SbiError::Transport(error.to_string()))?;
-
-        if !response.status().is_success() {
-            return Err(SbiError::HttpError(response.status().as_u16()));
+        let response = self.exchange(self.client.post(&url).json(request)).await?;
+        if !response.status.is_success() {
+            return Err(SbiError::HttpError(response.status.as_u16()));
         }
-
-        response
-            .json()
-            .await
+        serde_json::from_slice(&response.body)
             .map_err(|error| SbiError::Deserialization(error.to_string()))
     }
 
@@ -125,17 +105,29 @@ impl NchfClient {
             "{}/nchf-convergedcharging/v3/chargingdata/{}/release",
             self.base_url, session_id
         );
-        let response = self
-            .client
-            .post(&url)
-            .send()
-            .await
-            .map_err(|error| SbiError::Transport(error.to_string()))?;
-
-        if !response.status().is_success() && response.status().as_u16() != 204 {
-            return Err(SbiError::HttpError(response.status().as_u16()));
+        let response = self.exchange(self.client.post(&url)).await?;
+        if !response.status.is_success() && response.status.as_u16() != 204 {
+            return Err(SbiError::HttpError(response.status.as_u16()));
         }
         Ok(())
+    }
+
+    /// Run one request through [`exchange`](crate::sbi::exchange). Charging
+    /// data has no call binding here, so nothing is captured.
+    async fn exchange(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<crate::sbi::exchange::Answer, SbiError> {
+        let request = request
+            .build()
+            .map_err(|error| SbiError::Transport(error.to_string()))?;
+        crate::sbi::exchange::exchange(
+            &self.client,
+            request,
+            crate::sbi::exchange::Capture::default(),
+        )
+        .await
+        .map_err(|error| SbiError::Transport(error.to_string()))
     }
 
     /// Get the base URL this client is configured to use.

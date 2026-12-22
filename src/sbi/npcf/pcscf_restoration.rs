@@ -69,18 +69,23 @@ impl NpcfClient {
         if send_target_header {
             builder = builder.header(TARGET_APIROOT_HEADER, target_apiroot);
         }
-        let response = builder
-            .send()
-            .await
+        // Per UE, not per call: no capture binding.
+        let request = builder
+            .build()
             .map_err(|error| SbiError::Transport(error.to_string()))?;
-        let status = response.status().as_u16();
+        let response = crate::sbi::exchange::exchange(
+            &self.client,
+            request,
+            crate::sbi::exchange::Capture::default(),
+        )
+        .await
+        .map_err(|error| SbiError::Transport(error.to_string()))?;
+        let status = response.status.as_u16();
         if status == 204 {
             return Ok(PcscfRestorationOutcome::Requested);
         }
         if status == 500 {
-            let cause = response
-                .json::<serde_json::Value>()
-                .await
+            let cause = serde_json::from_slice::<serde_json::Value>(&response.body)
                 .ok()
                 .and_then(|problem| problem.get("cause")?.as_str().map(String::from));
             if cause.as_deref() == Some("PDU_SESSION_NOT_AVAILABLE") {

@@ -3,7 +3,7 @@
 //! Both listeners serve HTTP/2 and HTTP/1.1 on one port: TLS by ALPN, plain
 //! TCP by the connection preface (h2c with prior knowledge, TS 29.500
 //! §5.2), which is what a PCF sends on an `http` notification URI.
-use std::{sync::Arc, time::Duration};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::Router;
 use hyper_util::{
@@ -12,7 +12,7 @@ use hyper_util::{
     service::TowerToHyperService,
 };
 use rustls_pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::{rustls, TlsAcceptor};
 use tracing::{debug, warn};
 
@@ -78,6 +78,20 @@ pub(super) fn load(config: Option<&SbiNotifTlsConfig>) -> Result<Option<TlsAccep
     Ok(Some(TlsAcceptor::from(Arc::new(server))))
 }
 
+/// The router for one connection, carrying its addresses for the call's
+/// capture ([`super::sbi_callbacks::CallbackConnection`]).
+fn with_connection(app: &Router, stream: &TcpStream, peer: SocketAddr, tls: bool) -> Router {
+    let local = stream
+        .local_addr()
+        .unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], 0)));
+    app.clone()
+        .layer(axum::Extension(super::sbi_callbacks::CallbackConnection {
+            peer,
+            local,
+            tls,
+        }))
+}
+
 /// Accept independently: a stalled or invalid handshake cannot stop callbacks.
 pub(super) async fn serve(listener: TcpListener, app: Router, acceptor: TlsAcceptor) {
     loop {
@@ -90,7 +104,7 @@ pub(super) async fn serve(listener: TcpListener, app: Router, acceptor: TlsAccep
             }
         };
         let acceptor = acceptor.clone();
-        let service = TowerToHyperService::new(app.clone());
+        let service = TowerToHyperService::new(with_connection(&app, &stream, peer, true));
         tokio::spawn(async move {
             let stream = match tokio::time::timeout(
                 Duration::from_secs(10),
@@ -129,7 +143,7 @@ pub(super) async fn serve_plain(listener: TcpListener, app: Router) {
                 continue;
             }
         };
-        let service = TowerToHyperService::new(app.clone());
+        let service = TowerToHyperService::new(with_connection(&app, &stream, peer, false));
         tokio::spawn(async move {
             if let Err(error) = Builder::new(TokioExecutor::new())
                 .serve_connection(TokioIo::new(stream), service)
