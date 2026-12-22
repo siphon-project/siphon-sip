@@ -347,17 +347,20 @@ impl Registrar {
             auth: super::BindingAuth::new(auth_user, auth_credential),
         };
 
-        // Replace the binding with the same +sip.instance first (RFC 5627 §4.2:
-        // a UE re-registering from a rotated port keeps its instance), then the
-        // one with the same URI.
+        // Replace the binding with the same +sip.instance and reg-id first (RFC
+        // 5627 §4.2: a UE re-registering from a rotated port keeps its
+        // instance; RFC 5626 §6: each reg-id of an instance is a flow, and a
+        // binding, of its own), then the one with the same URI.
         let replace_index = contact
             .sip_instance
             .as_ref()
             .and_then(|instance| {
                 contacts.iter().position(|held| {
-                    held.sip_instance
-                        .as_ref()
-                        .is_some_and(|held_instance| held_instance == instance)
+                    held.reg_id == contact.reg_id
+                        && held
+                            .sip_instance
+                            .as_ref()
+                            .is_some_and(|held_instance| held_instance == instance)
                 })
             })
             .or_else(|| {
@@ -713,6 +716,58 @@ mod tests {
             auth_user: None,
             auth_credential: None,
         }
+    }
+
+    /// RFC 5626 §6: an outbound binding is keyed on the AoR, the instance and
+    /// the reg-id, so one device registering two flows (reg-id 1 and 2) holds
+    /// two bindings, and a REGISTER repeating one of them replaces only that
+    /// one. A device re-registering with the same instance and no reg-id still
+    /// replaces its binding (RFC 5627 §4.2, a rotated port).
+    #[test]
+    fn one_instance_on_two_reg_ids_holds_two_bindings() {
+        let registrar = Registrar::default();
+        let aor = "sip:001010000000001@ims.example.com";
+        let instance = "<urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6>";
+        let flow = |host: &str, reg_id: Option<u32>| {
+            let mut contact = update(host, 3600);
+            contact.sip_instance = Some(instance.to_string());
+            contact.reg_id = reg_id;
+            contact
+        };
+        let hosts = |registrar: &Registrar| {
+            let mut hosts: Vec<String> = registrar
+                .lookup(aor)
+                .iter()
+                .map(|contact| contact.uri.host.clone())
+                .collect();
+            hosts.sort();
+            hosts
+        };
+        for contact in [flow("192.0.2.10", Some(1)), flow("192.0.2.11", Some(2))] {
+            registrar.apply_register(aor, vec![contact], false).unwrap();
+        }
+        assert_eq!(hosts(&registrar), vec!["192.0.2.10", "192.0.2.11"]);
+
+        registrar
+            .apply_register(aor, vec![flow("192.0.2.12", Some(2))], false)
+            .unwrap();
+        assert_eq!(
+            hosts(&registrar),
+            vec!["192.0.2.10", "192.0.2.12"],
+            "reg-id 2 replaced, reg-id 1 kept"
+        );
+
+        let other = "sip:001010000000002@ims.example.com";
+        for host in ["192.0.2.20", "192.0.2.21"] {
+            registrar
+                .apply_register(other, vec![flow(host, None)], false)
+                .unwrap();
+        }
+        assert_eq!(
+            registrar.lookup(other).len(),
+            1,
+            "same instance, no reg-id: replaced"
+        );
     }
 
     /// A binding remembers the identity that authenticated the REGISTER which

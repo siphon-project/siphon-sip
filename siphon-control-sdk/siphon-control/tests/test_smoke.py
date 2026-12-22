@@ -1748,6 +1748,98 @@ def test_target_route_set_roundtrip():
     asyncio.run(scenario())
 
 
+INSTANCE = "<urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6>"
+
+
+def test_binding_selector_roundtrip():
+    """`instance` and `reg_id` narrow an `aor` to one registered device on a
+    `dial` target and on both transfer verbs, and leave the wire only when
+    given; without an `aor`, or a `reg_id` without an `instance`, they are
+    refused locally."""
+
+    async def scenario():
+        frames = []
+        refused = []
+
+        def reply(frame):
+            return {"channel": "ch1", "state": frame["verb"], "targets": 1}
+
+        stub = _verb_stub({"dial", "accept_refer", "replace_peer"}, reply, frames)
+        async with websockets.serve(
+            stub, "127.0.0.1", 0, subprotocols=[SUBPROTOCOL]
+        ) as server:
+            port = server.sockets[0].getsockname()[1]
+            url = f"ws://127.0.0.1:{port}/control/ws"
+            client = ControlClient(app=APP, token=TOKEN, url=url)
+            done = asyncio.get_event_loop().create_future()
+
+            @client.on_call
+            async def handle(call):
+                await call.dial(
+                    [
+                        {"aor": "sip:204@pbx.example", "instance": INSTANCE, "reg_id": 2},
+                        {"aor": "sip:205@pbx.example", "instance": INSTANCE},
+                    ]
+                )
+                await call.accept_refer(aor="sip:204@pbx.example", instance=INSTANCE, reg_id=1)
+                await call.replace_peer(aor="sip:204@pbx.example", instance=INSTANCE)
+                for bad in (
+                    {"uri": "sip:204@pbx.example", "instance": INSTANCE},
+                    {"aor": "sip:204@pbx.example", "reg_id": 1},
+                    {"aor": "sip:204@pbx.example", "instance": INSTANCE, "reg_id": -1},
+                ):
+                    try:
+                        call.dial([bad])
+                    except (TypeError, ValueError) as error:
+                        refused.append(str(error))
+                for verb, kwargs in (
+                    ("accept_refer", {"target": "sip:c@pbx", "instance": INSTANCE}),
+                    ("replace_peer", {"aor": "sip:204@pbx.example", "reg_id": 1}),
+                    ("accept_refer", {"mode": "controller", "instance": INSTANCE}),
+                ):
+                    try:
+                        await getattr(call, verb)(**kwargs)
+                    except ValueError as error:
+                        refused.append(str(error))
+                if not done.done():
+                    done.set_result(True)
+
+            await client.connect()
+            run_task = asyncio.ensure_future(client.run())
+            await asyncio.sleep(0.3)
+            await client.command("test_push_stasis")
+            await asyncio.wait_for(done, timeout=5)
+
+            assert [frame["verb"] for frame in frames] == [
+                "dial",
+                "accept_refer",
+                "replace_peer",
+            ], frames
+            assert frames[0]["args"] == {
+                "targets": [
+                    {"aor": "sip:204@pbx.example", "instance": INSTANCE, "reg_id": 2},
+                    {"aor": "sip:205@pbx.example", "instance": INSTANCE},
+                ]
+            }
+            assert frames[1]["args"]["target"] == {
+                "aor": "sip:204@pbx.example",
+                "instance": INSTANCE,
+                "reg_id": 1,
+            }
+            assert frames[2]["args"]["target"] == {
+                "aor": "sip:204@pbx.example",
+                "instance": INSTANCE,
+            }
+            assert len(refused) == 6, refused
+            assert all("instance" in message or "reg_id" in message for message in refused[:5]), refused
+
+            client.shutdown()
+            with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
+                await asyncio.wait_for(run_task, timeout=5)
+
+    asyncio.run(scenario())
+
+
 def test_record_verbs_roundtrip():
     """`call.record_start(...)` / `call.record_stop(...)` emit the exact args the
     server parses, and the start's reply carries the id a stop addresses."""

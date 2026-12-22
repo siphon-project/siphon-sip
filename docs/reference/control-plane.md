@@ -298,12 +298,12 @@ what lets a refused verb be lined up against a capture, a CDR and HEP.
 | `hangup` | sip | `{reason?}` | BYE an answered call, or reject an unanswered one |
 | `drop` | sip | `{reason?, ban?}` | abandon an **unanswered** call with no final response and no CANCEL on the wire (the `100 Trying` siphon sent when the INVITE arrived has already gone) and release it; `ban: true` also scores the caller's source toward an auto-ban; refused (`invalid_state`) on an answered call, whose dialog is owed a BYE, and on an `originate {aor}` whose phones are still ringing, whose INVITEs are owed a CANCEL (`hangup`). See [dropping unsolicited traffic](#drop--abandon-a-call-without-answering-it) |
 | `refer` | sip | `{to, replaces?}` | in-dialog REFER on the A-leg |
-| `accept_refer` | sip | `{target?, next_hop?, mode?, timeout?, profile?, number_policy?, format?, from?, from_display?, p_asserted_identity?, privacy?, headers?, contact_host?, contact_user?, session_modification?, gateway_group?, credentials?}` | accept a pending inbound REFER (from a `TransferRequested` event) and run the transfer. `mode` is `terminate`, `transparent` or `controller`; with `controller` siphon answers `202` and dials nothing, the app carries the transfer out and reports with `complete_refer` within `timeout` seconds. `timeout` belongs to `controller` alone: with `terminate`, `transparent` or no `mode` it is `bad_request`. `target` is a URI, `{uri, route?}` or `{aor}` — see [inbound REFER](#an-inbound-refer-on-a-controlled-call). `gateway_group`, on the verb or a `{uri}` target (the target's wins), sends the new leg through that gateway group as on a `dial` target; `terminate` only. `credentials` go the same way, as on a `dial` target |
+| `accept_refer` | sip | `{target?, next_hop?, mode?, timeout?, profile?, number_policy?, format?, from?, from_display?, p_asserted_identity?, privacy?, headers?, contact_host?, contact_user?, session_modification?, gateway_group?, credentials?}` | accept a pending inbound REFER (from a `TransferRequested` event) and run the transfer. `mode` is `terminate`, `transparent` or `controller`; with `controller` siphon answers `202` and dials nothing, the app carries the transfer out and reports with `complete_refer` within `timeout` seconds. `timeout` belongs to `controller` alone: with `terminate`, `transparent` or no `mode` it is `bad_request`. `target` is a URI, `{uri, route?}` or `{aor, instance?, reg_id?}` — see [inbound REFER](#an-inbound-refer-on-a-controlled-call). `gateway_group`, on the verb or a `{uri}` target (the target's wins), sends the new leg through that gateway group as on a `dial` target; `terminate` only. `credentials` go the same way, as on a `dial` target |
 | `reject_refer` | sip | `{code?, reason?}` | reject a pending inbound REFER with a final non-2xx (default `603 Decline`) |
 | `complete_refer` | sip | `{code, reason?}` | report how a transfer accepted with `accept_refer {mode: "controller"}` went: siphon sends the referrer the sipfrag NOTIFY that ends its subscription, with this status (200-699, a 2xx for success). Report before releasing the referrer's leg — see [inbound REFER](#a-transfer-the-application-carries-out) |
 | `bridge` | sip | `{with, on_peer_hangup?, profile?}` | join this channel to another the app owns; the reply says the media was negotiated, `ChannelBridged` says the audio meets. `profile` names one media profile for the pair — see [`bridge`](#joining-two-legs-bridge) |
 | `unbridge` | sip | `{reason?}` | break a bridge — both legs stay answered, owned and held |
-| `replace_peer` | sip | `{target, next_hop?, replace_a_leg?, profile?, number_policy?, format?, timeout?, from?, from_display?, p_asserted_identity?, privacy?, headers?, contact_host?, contact_user?, session_modification?, gateway_group?, credentials?}` | swap one party of this answered call for a freshly dialed target, no REFER involved; the replaced leg stays up while the target rings, `PeerReplaced` says the swap landed. `target` is a URI, `{uri, route?}` or `{aor}` as for `accept_refer`: `route` is the route set the new leg's INVITE carries, topmost first. `gateway_group` sends the new leg through that gateway group and `credentials` answer its challenges, as for `accept_refer` |
+| `replace_peer` | sip | `{target, next_hop?, replace_a_leg?, profile?, number_policy?, format?, timeout?, from?, from_display?, p_asserted_identity?, privacy?, headers?, contact_host?, contact_user?, session_modification?, gateway_group?, credentials?}` | swap one party of this answered call for a freshly dialed target, no REFER involved; the replaced leg stays up while the target rings, `PeerReplaced` says the swap landed. `target` is a URI, `{uri, route?}` or `{aor, instance?, reg_id?}` as for `accept_refer`: `route` is the route set the new leg's INVITE carries, topmost first. `gateway_group` sends the new leg through that gateway group and `credentials` answer its challenges, as for `accept_refer` |
 | `adopt_peer` | sip | `{from: {call_actor_id, leg}}` | finish an attended transfer a handset made with a consultation call: take the other party of the call `from` names (as `replaces.local` reported it), re-INVITE it onto this channel's anchored media and, once it answers, put it where the referrer was. For a REFER accepted with `accept_refer {mode: "controller"}`; the reply is `{channel, adoption: "offering", peer_sip_call_id}` and `PeerReplaced` / `ReplaceFailed` carry the outcome, see [adopting the consultation call's party](#a-transfer-the-application-carries-out) |
 | `dial` | sip | `{targets, strategy?, timeout?, headers?, profile?, from?, from_display?, p_asserted_identity?, privacy?, on_answer?, ringback?, offer?, gateway_group?, credentials?}` (identity fields, `profile?` and `offer?` also per target, as are the called party `to?` and `session_modification?`) | ring B-legs while the caller stays **unanswered** and the app keeps the channel; refused (`invalid_state`) on an answered call with `error.details: {verb: "dial", reason: "already_answered", call_state}` — see [`dial`](#dial--ring-while-the-caller-waits). With `on_answer: "bridge"`, ring phones for a caller the app already **answered** and anchored, play `ringback` while they alert, and bridge the one that picks up — see [`on_answer`](#dial-on_answer-bridge--ring-phones-for-an-answered-caller) |
 | `cancel_dial` | sip | `{reason?}` | give up on the dial ringing for this channel's caller and leave the caller alone: the phones are CANCELled and the dial ends in `DialFailed` with code 487 — see [`cancel_dial`](#cancel_dial--stop-a-dial-and-keep-the-caller) |
@@ -1207,7 +1207,9 @@ The app decides with:
   `dial {aor}` dials one: over the flow its phone registered on and through the
   Path of its binding, which is the only way to reach a phone on TCP, TLS or
   WSS behind NAT. Nobody registered answers `not_found`. `next_hop` beside an
-  `{aor}` is `bad_request`.
+  `{aor}` is `bad_request`. `{aor, instance, reg_id?}` dials only that
+  registered device's binding, as on a [`dial` target](#dial--ring-while-the-caller-waits);
+  no such binding, or one with no flow, answers `not_found`.
 
   An AoR with several registered contacts rings **every one of them**, each on
   an INVITE and a Call-ID of its own, as a forking proxy rings a party with
@@ -2013,7 +2015,7 @@ phone that picked up. It is absent for a URI dialled as written, even one that
 happens to be a registered contact — only an `{aor}` target says whom the branch
 was dialled for.
 
-A target is a URI string, `{uri, next_hop?, headers?}`, or `{aor}`, and either
+A target is a URI string, `{uri, next_hop?, headers?}`, or `{aor, instance?, reg_id?}`, and either
 object form may also carry `from?`, `from_display?`, `p_asserted_identity?` and
 `privacy?` for that branch alone, and `reroute_after_progress?` (see *when a sequential dial stops*, below). Either form may also carry `to?`, the called
 party the branch is addressed to, on every contact an `aor` forks to (see
@@ -2028,6 +2030,24 @@ to reach a phone registered over TCP, TLS or WSS behind NAT, since such a
 contact is reachable only on the connection it registered over. An AoR nobody
 has registered contributes no branch; `dial` answers `not_found` when no target
 yields one.
+
+**One device of an AoR: `instance` and `reg_id`.** An `{aor}` target may carry
+`instance`, a `+sip.instance` (RFC 5626 §4.1) in any quoting, and `reg_id`, a
+non-negative integer that needs `instance`. Only the binding of that device
+(and, with `reg_id`, that one of its flows) is rung, over its own flow and Path.
+It is how a controller rings the app it just pushed (RFC 8599) once that app has
+registered again, and not every phone at the AoR. Instances compare as URNs,
+whatever their quoting or case. A binding with no flow is never rung, so an
+asleep push binding is not; no matching binding contributes no branch, so a
+dial with nothing else to ring answers `not_found`. Either key on a target with
+no `aor` is `bad_request`, as are a `reg_id` without `instance` and one that is
+not a non-negative integer:
+
+```json
+{"verb": "dial", "args": {"targets": [
+  {"aor": "sip:204@pbx.example", "instance": "<urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6>", "reg_id": 1}
+]}}
+```
 
 A target's identity overrides the dial's field by field, the same precedence
 its headers already use, so a target naming only a `from` still inherits the

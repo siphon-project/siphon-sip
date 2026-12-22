@@ -543,7 +543,7 @@ fn originate_aor(
     placer: &dyn OriginatePlacer,
     request: AorOriginate<'_>,
 ) -> ControlResult {
-    let mut targets = match crate::dispatcher::dial_targets_for_aor(request.aor) {
+    let mut targets = match crate::dispatcher::dial_targets_for_aor(request.aor, None) {
         Ok(targets) => targets,
         Err(error) => {
             return ControlResult::error_with_details(

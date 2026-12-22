@@ -145,6 +145,9 @@ pub(crate) fn extract_dial_targets(items: &[Bound<'_, PyAny>]) -> PyResult<Vec<D
 /// verifies the server certificate on the branch's outbound TLS.
 /// `gateway_group` (a `{uri}` target only, never beside `next_hop`) sends the
 /// branch through a member of that configured gateway group, as its account.
+/// `instance` (a `+sip.instance`, any quoting) and `reg_id` (a non-negative
+/// int, needs `instance`) on an `{aor}` target ring only that registered
+/// device's binding, over its own flow; refused on a `{uri}` target.
 ///
 /// A bare string is refused although the server accepts one as a URI. The two
 /// forms do entirely different things — an AoR forks to every contact over that
@@ -181,6 +184,25 @@ fn extract_dial_target(item: &Bound<'_, PyAny>) -> PyResult<DialTarget> {
     let verify_server = optional_verify_server(dict)?;
     let session_modification = optional_session_modification(dict)?;
     let route = extract_route_set(dict)?;
+    let instance = optional_string(dict, "instance")?;
+    let reg_id = match dict.get_item("reg_id")? {
+        Some(value) if !value.is_none() => Some(value.extract::<u32>().map_err(|_| {
+            PyValueError::new_err("dial target 'reg_id' must be a non-negative integer")
+        })?),
+        _ => None,
+    };
+    if (instance.is_some() || reg_id.is_some()) && aor.is_none() {
+        // Only a registered AoR has bindings to choose between; the server
+        // refuses the pair on a URI target.
+        return Err(PyValueError::new_err(
+            "a dial target's \"instance\" and \"reg_id\" select a binding of an \"aor\" target",
+        ));
+    }
+    if reg_id.is_some() && instance.is_none() {
+        return Err(PyValueError::new_err(
+            "a dial target's \"reg_id\" needs the \"instance\" whose flow it names",
+        ));
+    }
     let headers = match dict.get_item("headers")? {
         Some(value) if !value.is_none() => extract_headers(&value)?,
         _ => Vec::new(),
@@ -250,7 +272,10 @@ fn extract_dial_target(item: &Bound<'_, PyAny>) -> PyResult<DialTarget> {
                      its own contact's Path",
                 ));
             }
-            DialTarget::aor(aor)
+            match instance {
+                Some(instance) => DialTarget::aor_binding(aor, instance, reg_id),
+                None => DialTarget::aor(aor),
+            }
         }
     };
     for (name, value) in headers {
@@ -790,13 +815,27 @@ pub(crate) fn extract_session_timer(object: &Bound<'_, PyAny>) -> PyResult<Sessi
 /// `route` is the route set of a URI target's INVITE: an AoR follows its own
 /// binding's Path, and with no target the Refer-To is dialled as the referrer
 /// wrote it, so a route set beside either is refused rather than dropped.
+/// `instance` (and `reg_id`, which needs it) narrows an `aor` to one
+/// registered device, and is refused without one, as the server refuses it.
 pub(crate) fn transfer_target(
     verb: &str,
     target: Option<String>,
     aor: Option<String>,
     route: Option<Vec<String>>,
+    instance: Option<String>,
+    reg_id: Option<u32>,
 ) -> PyResult<Option<TransferTarget>> {
     let route = route.unwrap_or_default();
+    if (instance.is_some() || reg_id.is_some()) && aor.is_none() {
+        return Err(PyValueError::new_err(format!(
+            "{verb} instance= and reg_id= select a binding of an aor=, and none is given"
+        )));
+    }
+    if reg_id.is_some() && instance.is_none() {
+        return Err(PyValueError::new_err(format!(
+            "{verb} reg_id= needs the instance= whose flow it names"
+        )));
+    }
     match (target, aor) {
         (Some(_), Some(_)) => Err(PyValueError::new_err(format!(
             "{verb} takes a target URI or aor=, not both"
@@ -807,7 +846,10 @@ pub(crate) fn transfer_target(
             "{verb} route= applies to a target URI: an aor= routes each contact over its \
                  own binding's Path"
         ))),
-        (None, Some(aor)) => Ok(Some(TransferTarget::Aor(aor))),
+        (None, Some(aor)) => Ok(Some(match instance {
+            Some(instance) => TransferTarget::aor_binding(aor, instance, reg_id),
+            None => TransferTarget::Aor(aor),
+        })),
         (None, None) if !route.is_empty() => Err(PyValueError::new_err(format!(
             "{verb} route= needs the target URI it is the route set of"
         ))),

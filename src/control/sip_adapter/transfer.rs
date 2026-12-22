@@ -213,6 +213,8 @@ pub(super) fn parse_transfer_dial(
     // The route set the new leg's INVITE carries, as `dial` takes it.
     let route = super::routing::parse_route_set(object)
         .map_err(|error| bad(format!("invalid {verb} target: {error}")))?;
+    let selector = super::binding::parse_binding_selector(object)
+        .map_err(|error| bad(format!("{verb} args.target {error}")))?;
     match (
         object.get("uri").and_then(|value| value.as_str()),
         object.get("aor").and_then(|value| value.as_str()),
@@ -244,9 +246,10 @@ pub(super) fn parse_transfer_dial(
                     "{verb} args.next_hop does not apply to an {{aor}} target, which is reached over the flow it registered on"
                 )));
             }
-            let contacts = crate::dispatcher::dial_targets_for_aor(aor).map_err(|error| {
-                ControlResult::error(ControlErrorCode::NotFound, error.to_string())
-            })?;
+            let contacts = crate::dispatcher::dial_targets_for_aor(aor, selector.as_ref())
+                .map_err(|error| {
+                    ControlResult::error(ControlErrorCode::NotFound, error.to_string())
+                })?;
             let Some((target, mut dial)) =
                 crate::dispatcher::ReplacementDial::to_contacts(contacts, shaping, headers)
             else {

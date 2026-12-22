@@ -289,8 +289,51 @@ export interface ReferReplaces {
  * Record-Route (RFC 3261 §12.1.2). An `{ aor }` takes none: its contacts follow
  * their own binding's Path. Refused with `mode: "transparent"`, which dials no
  * leg.
+ *
+ * `instance` (a `+sip.instance`, any quoting) and `regId` (a non-negative
+ * integer, needs `instance`) narrow an `{ aor }` to that one registered device,
+ * over its own flow: the app a push just woke, once it has registered again.
+ * No such binding, or one with no flow, rejects with `not_found`.
  */
-export type TransferTarget = string | { uri: string; route?: string[] } | { aor: string };
+export type TransferTarget =
+  | string
+  | { uri: string; route?: string[] }
+  | { aor: string; instance?: string; regId?: number };
+
+/**
+ * `instance` and `reg_id` as the wire carries them, refusing the shapes the
+ * server refuses: an `instance` that is not a non-empty string, a `regId` that
+ * is not a non-negative integer, or a `regId` without an `instance`.
+ */
+function bindingSelectorToWire(
+  target: object,
+  what: string,
+): { instance?: string; reg_id?: number } {
+  const { instance, regId } = target as { instance?: unknown; regId?: unknown };
+  if (instance !== undefined && (typeof instance !== "string" || instance.trim() === "")) {
+    throw new TypeError(`${what}'s "instance" is a non-empty +sip.instance string`);
+  }
+  if (regId !== undefined && (typeof regId !== "number" || !Number.isInteger(regId) || regId < 0)) {
+    throw new TypeError(`${what}'s "regId" is a non-negative integer`);
+  }
+  if (regId !== undefined && instance === undefined) {
+    throw new TypeError(`${what}'s "regId" needs the "instance" whose flow it names`);
+  }
+  const wire: { instance?: string; reg_id?: number } = {};
+  if (instance !== undefined) wire.instance = instance as string;
+  if (regId !== undefined) wire.reg_id = regId as number;
+  return wire;
+}
+
+/** Only an `{ aor }` has bindings to choose between; the server refuses either beside a URI. */
+function refuseSelectorWithoutAor(target: object, what: string): void {
+  const { instance, regId } = target as { instance?: unknown; regId?: unknown };
+  if (instance !== undefined || regId !== undefined) {
+    throw new TypeError(
+      `${what} takes no "instance" or "regId": they select a binding of an { aor } target`,
+    );
+  }
+}
 
 /**
  * A transfer target as the wire carries it: a URI string, a `{ uri, route }`
@@ -308,9 +351,10 @@ function transferTargetToWire(target: TransferTarget): unknown {
           "binding's Path",
       );
     }
-    return { aor };
+    return { aor, ...bindingSelectorToWire(target, "an aor transfer target") };
   }
   if (typeof uri === "string" && typeof aor !== "string") {
+    refuseSelectorWithoutAor(target, "a uri transfer target");
     return route === undefined ? uri : { uri, route };
   }
   throw new TypeError('a transfer target is a URI string, { uri, route? } or { aor }');
@@ -1036,6 +1080,17 @@ export type DialTarget =
       offer?: DialOffer;
       /** Server certificate verification on every branch the AoR expands to (see the URI form). */
       verifyServer?: boolean;
+      /**
+       * Ring only the binding of this device: its `+sip.instance` (RFC 5626
+       * §4.1), in any quoting, compared as a URN. For the app a push just woke
+       * (RFC 8599), once it has registered again, and not every phone at the
+       * AoR. A binding with no flow (an asleep push binding) is never rung; no
+       * match contributes no branch, so a dial with nothing else answers
+       * `not_found`.
+       */
+      instance?: string;
+      /** With `instance`, only that device's flow of this `reg-id` (a non-negative integer). */
+      regId?: number;
     };
 
 /**
@@ -1344,7 +1399,10 @@ function dialTargetToWire(target: DialTarget): unknown {
           "flow it registered on",
       );
     }
-    const object: Record<string, unknown> = { aor };
+    const object: Record<string, unknown> = {
+      aor,
+      ...bindingSelectorToWire(target, "a dial target"),
+    };
     if (headers !== undefined) object.headers = headers;
     if (to !== undefined) object.to = to;
     if (contactHost !== undefined) object.contact_host = contactHost;
@@ -1361,6 +1419,7 @@ function dialTargetToWire(target: DialTarget): unknown {
   if (typeof uri !== "string") {
     throw new TypeError('a dial target requires a string "uri" or "aor"');
   }
+  refuseSelectorWithoutAor(target, "a uri dial target");
   if (gatewayGroup !== undefined && nextHop !== undefined) {
     throw new TypeError(
       'a dial target names "gatewayGroup" or "nextHop", never both: each says ' +

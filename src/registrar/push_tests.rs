@@ -409,3 +409,45 @@ fn an_ipsec_protected_register_is_never_granted_the_push_lifetime() {
     assert_eq!(registrar.grant_cap(&desk, false), 3600);
     assert_eq!(registrar.grant_cap(&desk, true), 3600);
 }
+
+/// `lookup_by_instance` compares instances as URNs, whatever their quoting or
+/// case. The strip chain it used fell back to the untouched value at every
+/// step, so a quoted instance without angle brackets kept its quotes, and an
+/// instance spelled in another case never matched.
+#[test]
+fn lookup_by_instance_matches_any_quoting_and_case() {
+    let registrar = Registrar::new(RegistrarConfig::default());
+    registrar
+        .save_full(
+            AOR,
+            uri("sip:1001@192.0.2.20;transport=tcp"),
+            3600,
+            1.0,
+            "call-instance".into(),
+            1,
+            None,
+            None,
+            Some("<urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6>".to_string()),
+            Some(1),
+            Vec::new(),
+            FlowCapture::default(),
+            Vec::new(),
+        )
+        .expect("stored");
+    for spelling in [
+        "<urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6>",
+        "\"<urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6>\"",
+        "\"urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6\"",
+        "urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6",
+        "<URN:UUID:F81D4FAE-7DEC-11D0-A765-00A0C91E6BF6>",
+    ] {
+        assert_eq!(
+            registrar.lookup_by_instance(AOR, spelling).len(),
+            1,
+            "{spelling}"
+        );
+    }
+    assert!(registrar
+        .lookup_by_instance(AOR, "<urn:uuid:00000000-0000-0000-0000-000000000000>")
+        .is_empty());
+}

@@ -569,6 +569,8 @@ pub(super) fn parse_dial_target(
     };
 
     let route = parse_route_set(object)?;
+    let selector = super::binding::parse_binding_selector(object)
+        .map_err(|error| format!("target {error}"))?;
     refuse_route_header(shaped.headers.keys())?;
     let gateway_group = parse_gateway_group(object).map_err(|error| format!("target {error}"))?;
     let credentials =
@@ -595,7 +597,7 @@ pub(super) fn parse_dial_target(
                     .to_string(),
             );
         }
-        return match crate::dispatcher::dial_targets_for_aor(aor) {
+        return match crate::dispatcher::dial_targets_for_aor(aor, selector.as_ref()) {
             Ok(mut branches) => {
                 for branch in &mut branches {
                     branch.headers.extend(shaped.headers.clone());

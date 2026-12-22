@@ -213,14 +213,17 @@ fn the_public_surface_is_pinned() {
     // `call.capture_stop()` tell the media engine to start and end the call's
     // media capture through, plus the crate-internal `push_on_flow_close` a
     // closed connection's RFC 8599 push bindings are put to sleep through when
-    // registrar liveness is off.
+    // registrar liveness is off, plus the crate-internal `BindingSelector` a
+    // control `{aor, instance, reg_id}` target narrows its AoR to one
+    // registered device through (the crate-internal `dial_targets_for_aor` gained
+    // the selector as its second argument).
     // All additive, so a minor-compatible change — recorded here because that
     // is the tripwire.
     assert_eq!(
         declared + re_exported,
-        131,
+        132,
         "the dispatcher's public surface is {} items ({declared} declared here, \
-         {re_exported} re-exported), not 131. Adding one is a semver commitment on a \
+         {re_exported} re-exported), not 132. Adding one is a semver commitment on a \
          published crate; removing one breaks embedders. An extraction should move the \
          declaration and add a `pub use`, leaving this total unchanged.",
         declared + re_exported,

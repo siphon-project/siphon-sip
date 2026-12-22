@@ -310,7 +310,7 @@ async fn a_ring_group_reports_every_member_and_names_the_one_that_answers() {
 
     let mut targets = Vec::new();
     for (aor, _) in members {
-        targets.extend(dial_targets_for_aor(aor).expect("the member is registered"));
+        targets.extend(dial_targets_for_aor(aor, None).expect("the member is registered"));
     }
     targets.push(DialTarget {
         uri: format!("sip:15550100077@{OUTSIDE_CALLEE}"),

@@ -21,6 +21,7 @@
 //! Call-ID because the Call-ID alone does not always tell branches apart: with
 //! `preserve_call_id` every branch goes out on the caller's own.
 
+use super::BindingSelector;
 use crate::b2bua::actor::{DialBranch, DialBranchCause, SettledDialBranches};
 use crate::dispatcher::*;
 
@@ -202,20 +203,30 @@ fn binding_transport(contact: &crate::registrar::Contact) -> Option<crate::trans
 /// An asleep RFC 8599 push binding is left out: its connection is gone and
 /// nothing answers at its address until the app, woken by a push, registers
 /// again. An AoR with nothing but asleep bindings has no contact to ring.
-pub fn dial_targets_for_aor(aor: &str) -> Result<Vec<DialTarget>, DialError> {
+///
+/// With a `selector` only the binding it names is rung: the one device a
+/// controller picked by its `+sip.instance` (and `reg-id`), over its own flow.
+/// No such binding, or one without a flow, is the same no-contacts outcome.
+pub fn dial_targets_for_aor(
+    aor: &str,
+    selector: Option<&BindingSelector>,
+) -> Result<Vec<DialTarget>, DialError> {
     let Some(registrar) = crate::script::api::registrar_arc() else {
         return Err(DialError::NoContacts(aor.to_string()));
     };
-    dial_targets_in(registrar, aor)
+    dial_targets_in(registrar, aor, selector)
 }
 
 /// [`dial_targets_for_aor`] against a given registrar.
 fn dial_targets_in(
     registrar: &crate::registrar::Registrar,
     aor: &str,
+    selector: Option<&BindingSelector>,
 ) -> Result<Vec<DialTarget>, DialError> {
     let mut contacts = registrar.lookup(aor);
-    contacts.retain(|contact| !registrar.is_asleep(contact));
+    contacts.retain(|contact| {
+        !registrar.is_asleep(contact) && selector.is_none_or(|selector| selector.matches(contact))
+    });
     if contacts.is_empty() {
         return Err(DialError::NoContacts(aor.to_string()));
     }
@@ -358,11 +369,11 @@ mod tests {
             .unwrap();
         registrar.close_flow_keeping_push(connection_id, Default::default());
 
-        let targets = dial_targets_in(&registrar, "sip:3201@example.com").unwrap();
+        let targets = dial_targets_in(&registrar, "sip:3201@example.com", None).unwrap();
         assert_eq!(targets.len(), 1, "only the desk is rung");
         assert_eq!(targets[0].uri, "sip:3201@192.0.2.31");
         assert!(matches!(
-            dial_targets_in(&registrar, "sip:3202@example.com"),
+            dial_targets_in(&registrar, "sip:3202@example.com", None),
             Err(DialError::NoContacts(_))
         ));
     }
