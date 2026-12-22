@@ -519,7 +519,10 @@ registrar:
   # `Feature-Caps: *;+sip.pns="apns";...`, and when its connection closes it is
   # kept asleep (no flow) instead of removed, liveness on or off. Nothing is
   # sent to an asleep binding (dial, fork, lookup() and NAT keepalive skip it)
-  # until the app registers again on a new connection. A REGISTER naming an
+  # until the app registers again on a new connection. A REGISTER that arrived
+  # over an IPsec SA (sec-agree) is still capped at max_expires: the SA's hard
+  # lifetime follows the grant, and an IMS UE re-registers with fresh SAs when
+  # it wakes. A REGISTER naming an
   # unlisted pn-provider is answered 555 Push Notification Service Not
   # Supported (RFC 8599 §5.2). siphon does not send the push itself: a
   # controller (RegistrationChanged `asleep`, contact `push`) or a script

@@ -15,9 +15,12 @@ use crate::registrar::{normalize_aor, proxy_grant, reginfo, Contact, Registrar, 
 use crate::sip::headers::nameaddr::{contact_wildcard, ContactWildcard, NameAddr};
 use crate::sip::message::SipMessage;
 
+mod protected_grant;
 #[cfg(test)]
 mod push_tests;
 mod register_contacts;
+
+use protected_grant::repin_protected_sa;
 
 /// Grace seconds added to the registrar's granted Expires when caching a
 /// binding on a proxy. Sized to one SIP non-INVITE transaction timeout
@@ -25,24 +28,6 @@ mod register_contacts;
 /// emitted by the registrar of record at expiry has a full retransmission
 /// window to land before the proxy's cached binding evaporates.
 const PROXY_BINDING_GRACE_SECS: u32 = 32;
-
-/// Re-pin the IPsec SA pair bound to a REGISTER's UE flow to the granted
-/// binding lifetime (`granted_expires + PROXY_BINDING_GRACE_SECS`), so an
-/// IPsec-protected registration's SA tracks its binding across no-AKA
-/// refreshes (3GPP TS 33.203 §7.4).  Shared by [`save`](PyRegistrar::save)
-/// and [`save_proxy`](PyRegistrar::save_proxy).
-///
-/// No-op when the request did not arrive on a protected port or no SA
-/// matches (`protected_ue_flow` returns `None`) — i.e. every non-IMS,
-/// non-IPsec deployment.  The underlying `ipsec::repin_sa_for_ue` is itself
-/// fire-and-forget and guards against a missing IPsec manager / Tokio
-/// runtime, so this is safe to call unconditionally on the REGISTER path.
-fn repin_protected_sa(request: &PyRequest, granted_expires: u32) {
-    if let Some((ue_addr, ue_port_c)) = request.protected_ue_flow() {
-        let hard_lifetime = u64::from(granted_expires) + u64::from(PROXY_BINDING_GRACE_SECS);
-        super::ipsec::repin_sa_for_ue(&ue_addr, ue_port_c, hard_lifetime);
-    }
-}
 
 /// Python-visible contact object returned from `registrar.lookup()`.
 /// Opaque view of an inbound flow captured at REGISTER time.  Carries the
@@ -779,6 +764,7 @@ impl PyRegistrar {
         // Track the granted expires (capped by max_expires) for the response.
         let mut granted_expires = 0u32;
         let mut push_contact = false;
+        let protected_flow = protected_grant::protected_flow(request);
         let mut updates = Vec::new();
 
         for nameaddr in parsed_contacts {
@@ -786,8 +772,11 @@ impl PyRegistrar {
             let q = nameaddr.q.unwrap_or(1.0);
 
             // This registrar owns the grant, so its cap applies: `max_expires`,
-            // or `push.max_expires` for an RFC 8599 push binding.
-            let capped = std::cmp::min(expires, self.inner.max_expires_for(&nameaddr.uri));
+            // or `push.max_expires` for an RFC 8599 push binding not on an SA.
+            let cap = self
+                .inner
+                .grant_cap(&nameaddr.uri, protected_flow.is_some());
+            let capped = std::cmp::min(expires, cap);
             granted_expires = std::cmp::max(granted_expires, capped);
             push_contact |= capped > 0 && self.inner.is_push_uri(&nameaddr.uri);
             let identity = register_contacts::ContactIdentity::of(&nameaddr);
@@ -837,7 +826,7 @@ impl PyRegistrar {
         // (granted_expires == 0): that tears the binding (and its SA) down via
         // the dedicated paths, not a lifetime bump.  No-op for non-IPsec saves.
         if granted_expires > 0 {
-            repin_protected_sa(request, granted_expires);
+            protected_grant::repin(protected_flow, granted_expires);
         }
 
         // Declare the implicit registration set (3GPP TS 23.228) — each

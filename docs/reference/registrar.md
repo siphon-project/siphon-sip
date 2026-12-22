@@ -67,6 +67,12 @@ registrar:
 - It is granted up to `push.max_expires` instead of `registrar.max_expires`, and
   the 200 OK carries `Feature-Caps: *;+sip.pns="apns";+sip.pns="fcm"` (RFC 8599
   §5.3.1).
+- Except over IPsec: a REGISTER that arrived over a security association
+  (sec-agree, TS 33.203) is capped at `registrar.max_expires` like any other
+  contact, because the SA's hard lifetime follows the grant and would otherwise
+  run for days. It is still a push binding (Feature-Caps, asleep on close). An
+  IMS UE's binding already outlives a closed flow through its SA, and woken by
+  a push it registers again with fresh SAs.
 - When its connection closes it is kept **asleep**: no flow, so nothing is sent
   to it. This happens with `registrar.liveness` on or off; with liveness off
   every other binding on a closed connection is left as before. A restart keeps
@@ -85,9 +91,9 @@ event `asleep` and each contact's `flow` (`connected` / `none`) and `push`
 `Contact.push`. A Contact naming an unlisted provider is refused 555 (above).
 Without `registrar.push`, pn-* parameters are opaque and nothing changes.
 
-`registrar.save_proxy()` keeps a push binding asleep and grants it the push
-lifetime the same way, but answers nothing: the 2xx and any 555 come from the
-registrar of record.
+`registrar.save_proxy()` keeps a push binding asleep the same way, but grants
+and answers nothing: it caches what the registrar of record's 2xx granted (and
+re-pins the SA to that), and the 2xx and any 555 come from that registrar.
 
 ## `registrar` namespace
 

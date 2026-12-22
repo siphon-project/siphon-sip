@@ -148,6 +148,22 @@ impl Registrar {
         }
     }
 
+    /// The cap on what a REGISTER for `uri` is granted: [`max_expires_for`],
+    /// except that one which arrived over an IPsec SA (sec-agree) gets
+    /// `max_expires` even for a push binding. The SA's hard lifetime follows
+    /// the grant, and an IMS UE neither needs days (its binding outlives a
+    /// closed flow through the SA) nor keeps its SAs across a wake (it
+    /// registers again with fresh ones).
+    ///
+    /// [`max_expires_for`]: Self::max_expires_for
+    pub fn grant_cap(&self, uri: &SipUri, ipsec_protected: bool) -> u32 {
+        if ipsec_protected {
+            self.config.max_expires
+        } else {
+            self.max_expires_for(uri)
+        }
+    }
+
     /// RFC 8599 §5.2: a REGISTER whose Contact names a push service this
     /// registrar does not support is refused with 555. Only when
     /// `registrar.push` is configured; without it pn-* parameters are opaque.

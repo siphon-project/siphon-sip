@@ -396,3 +396,16 @@ fn push_bindings_that_sleep_and_expire_leave_every_store_at_baseline() {
     assert_eq!(registrar.connection_index.len(), 0);
     assert_eq!(registrar.tokens.len(), 0);
 }
+
+/// A REGISTER over an IPsec SA is capped at `max_expires` even for a push
+/// binding; off an SA a push binding gets `push.max_expires`.
+#[test]
+fn an_ipsec_protected_register_is_never_granted_the_push_lifetime() {
+    let registrar = push_registrar();
+    let app = app_uri("192.0.2.20", "apns");
+    let desk = uri("sip:1001@192.0.2.30;transport=tcp");
+    assert_eq!(registrar.grant_cap(&app, false), 604_800);
+    assert_eq!(registrar.grant_cap(&app, true), 3600);
+    assert_eq!(registrar.grant_cap(&desk, false), 3600);
+    assert_eq!(registrar.grant_cap(&desk, true), 3600);
+}

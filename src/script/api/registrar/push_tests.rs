@@ -229,3 +229,44 @@ fn lookups_leave_an_asleep_binding_out_unless_asked() {
     assert!(py_registrar.lookup_by_token("token-7").is_none(), "asleep");
     assert!(py_registrar.lookup_by_token("token-8").is_some());
 }
+
+/// A push REGISTER that arrived over an IPsec SA (sec-agree) is granted no
+/// more than `registrar.max_expires`, and the SA hard lifetime re-pinned with
+/// it follows that grant: neither is stretched to `push.max_expires`. It is
+/// still a push binding (Feature-Caps, asleep on close); only the lifetime
+/// differs.
+#[test]
+fn an_ipsec_protected_push_binding_is_granted_at_most_max_expires() {
+    use super::protected_grant::test_hooks::{PROTECTED_FLOW, REPINNED};
+
+    let registrar = registrar(true);
+    let py_registrar = PyRegistrar::new(Arc::clone(&registrar));
+    let mut request = register(&[APP]);
+    PROTECTED_FLOW.with(|flow| flow.set(Some(("192.0.2.20".parse().unwrap(), 5064))));
+    REPINNED.with(|repinned| repinned.set(None));
+
+    let saved = py_registrar.save(&mut request, false, vec![], None);
+    PROTECTED_FLOW.with(|flow| flow.set(None));
+
+    assert!(saved.expect("saved"));
+    assert_eq!(reply_of(&request), (200, "OK".to_string()));
+    let contacts = registrar.lookup(AOR);
+    assert_eq!(contacts.len(), 1);
+    assert_eq!(
+        contacts[0].expires_secs, 3600,
+        "capped at registrar.max_expires"
+    );
+    assert_eq!(
+        REPINNED.with(std::cell::Cell::get),
+        Some(3600 + 32),
+        "the SA hard lifetime follows the grant plus the proxy grace"
+    );
+    assert!(
+        registrar.is_push_binding(&contacts[0]),
+        "still a push binding"
+    );
+    assert_eq!(
+        reply_header(&mut request, "Feature-Caps").as_deref(),
+        Some("*;+sip.pns=\"apns\";+sip.pns=\"fcm\"")
+    );
+}
