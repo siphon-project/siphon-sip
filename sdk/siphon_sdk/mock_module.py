@@ -14590,6 +14590,8 @@ class MockSbi:
         self._binding: Optional[dict] = None
         #: when True, discover_pcf_binding raises BsfError (BSF unhealthy).
         self._bsf_error: bool = False
+        #: every ``discover_pcf_binding`` call, as a dict of its arguments.
+        self.discoveries: list[dict] = []
         #: when True, delete_session fails (returns False, keeps the session).
         self._delete_failure: bool = False
         #: every ``pcscf_restoration`` call, as a dict of its arguments.
@@ -14690,8 +14692,11 @@ class MockSbi:
         Args:
             af_app_id: AF-Application identifier (default ``"IMS Services"``).
             sip_call_id: SIP Call-ID of the call, for correlation in siphon's
-                own log. It is not sent to the PCF: TS 29.514 has no such
-                attribute.
+                own log and its pcap. It is not sent to the PCF: TS 29.514
+                has no such attribute. When the call is captured
+                (``capture.pcap``), siphon writes this exchange, the
+                session's update and delete, and the PCF's notifications for
+                it into the call's pcap.
             supi: Subscription Permanent Identifier.
             ue_ipv4: UE IPv4 address.
             ue_ipv6: UE IPv6 address.
@@ -14944,7 +14949,8 @@ class MockSbi:
         return _update()
 
     def discover_pcf_binding(self, ue_ipv4: Optional[str] = None,
-                             ue_ipv6: Optional[str] = None) -> Awaitable[Optional[dict]]:
+                             ue_ipv6: Optional[str] = None,
+                             sip_call_id: Optional[str] = None) -> Awaitable[Optional[dict]]:
         """Nbsf_Management discovery — look up the PCF binding for a UE IP.
 
         Returns a binding dict (5G; configure via ``set_binding``), ``None``
@@ -14960,9 +14966,17 @@ class MockSbi:
                 query parameter with ``/128`` appended, as TS 29.521
                 requires; a value that already carries a prefix length is
                 sent as written.
+            sip_call_id: SIP Call-ID of the call the lookup is for. Not sent
+                to the BSF; when the call is captured (``capture.pcap``),
+                siphon writes the exchange into its pcap. Recorded in
+                ``sbi.discoveries``.
 
         Returns:
             The binding dict (incl. a ready-to-use ``pcf_uri``) or ``None``.
+
+        Example:
+            binding = await sbi.discover_pcf_binding(
+                ue_ipv4="10.45.0.7", sip_call_id=request.call_id)
         """
         # The argument check raises at the call, as it does in siphon: the
         # arguments are read before the future is built. The BSF's own answer
@@ -14971,6 +14985,8 @@ class MockSbi:
             raise ValueError(
                 "discover_pcf_binding: supply exactly one of ue_ipv4 / ue_ipv6"
             )
+        self.discoveries.append(
+            {"ue_ipv4": ue_ipv4, "ue_ipv6": ue_ipv6, "sip_call_id": sip_call_id})
 
         async def _discover() -> Optional[dict]:
             if self._bsf_error:
@@ -15113,6 +15129,7 @@ class MockSbi:
         self._authorized = True
         self._binding = None
         self._bsf_error = False
+        self.discoveries.clear()
         self._notif_uri = None
 
 

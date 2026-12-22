@@ -384,7 +384,7 @@ capture:
     file_mode: "0600"            # octal strings; owner-only by default, whatever the umask
     directory_mode: "0700"
     queue_messages: 65536
-    include: [diameter]          # [] keeps Diameter out of the file
+    include: [diameter, sbi]     # signalling besides SIP; [] keeps both out of the file
 ```
 
 A proxied call is one file: every SIP message of its one dialog, in order, in
@@ -437,7 +437,7 @@ could not be written (a full disk, a permission error) its leg is still listed,
 the write error is counted in `siphon_pcap_spool_write_errors_total` and logged,
 so a reader must check that the file exists. A leg siphon had no room to capture
 (`siphon_pcap_spool_uncaptured_calls_total`) is not listed. `packets` and `dropped` are this file's SIP messages written and
-lost to a full queue, `diameter_messages` the Diameter messages written. `media` says what became of the leg's media: `merged`
+lost to a full queue, `diameter_messages` the Diameter messages written, `sbi_messages` the SBI requests and responses. `media` says what became of the leg's media: `merged`
 (folded into the pcap; `engine_node` and `media_packets` say from where),
 `sip_only` (no media was asked for), `left_separate` (the engine's file is
 beside the pcap, at `media_file` when its path is known: it was not readable
@@ -469,7 +469,7 @@ the file. `capture()` with no `capture.pcap` block raises `RuntimeError`.
 
 ### Diameter in the call's file
 
-With `include: [diameter]` (the default), the Diameter sessions siphon runs for
+With `diameter` in `include` (the default), the Diameter sessions siphon runs for
 a captured call are written into the same file, in time order with its SIP and
 media: the Rx session of a P-CSCF, the Ro credit control, the Rf accounting.
 A session belongs to a call once it is bound to the call's SIP Call-ID, and
@@ -499,6 +499,44 @@ written: SIP-Authorization (the XRES of an AKA vector), Confidentiality-Key
 and Integrity-Key in Cx, SWx and Zh; XRES, KASME, SRES and Kc in S6a; the NAF
 keys of Zn; EAP-Master-Session-Key. The CER/CEA and watchdog exchanges belong
 to no call and are not written.
+
+### SBI in the call's file
+
+With `sbi` in `include` (the default), the 5G SBI exchanges siphon runs for a
+captured call are written into its file too, each request with its response:
+
+- `sbi.create_session(..., sip_call_id=call.call_id)`: the Npcf app-session
+  create. The app session the PCF returns is then bound to the call, so its
+  `sbi.update_session` and `sbi.delete_session`, and the PCF's
+  `/notify` and `/terminate` callbacks for it (found by the app-session id in
+  `evSubsUri` or `resUri`), land in the same file with siphon's answer.
+- `sbi.discover_pcf_binding(..., sip_call_id=...)`: the Nbsf lookup.
+
+P-CSCF restoration is per UE, not per call, and is not captured. As with
+Diameter, a binding lives as long as the capture.
+
+siphon holds the request it built and the response it read, not the
+connection's bytes, so the exchange is reconstructed on a TCP flow in the HTTP
+version the connection used:
+
+- The content is what was exchanged: method, path, status, the header fields
+  siphon set or received, and the body byte for byte. `authorization` and
+  `proxy-authorization` values are written as `[redacted]`.
+- HTTP/2: the client preface and an empty SETTINGS once per flow, then each
+  exchange on the flow's next odd stream id, HPACK literals only (no Huffman,
+  no dynamic table). The stream ids and that encoding are siphon's, not the
+  wire's.
+- HTTP/1.1: request line, `host`, the fields, `content-length`, the body.
+- The PCF's side is its real address (callbacks: both sides are the
+  connection's). For siphon's own requests the local side is the address the
+  host routes to the PCF from, with a port derived from the PCF's address:
+  one flow per PCF, not the connection's real ephemeral port.
+- Two exchanges that overlap on one flow are stamped so the flow never runs
+  backwards in time; the later one can then show a few milliseconds late.
+
+Wireshark finds HTTP/2 by the client preface at the start of each flow, on any
+port. HTTP/1.1 on a port Wireshark does not know as HTTP needs "Decode As ...
+HTTP".
 
 ### Capturing the media too
 

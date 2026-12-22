@@ -25,6 +25,14 @@
 //! - `mask_secrets_maa`: the secret scan alone on an MAA that carries an AKA
 //!   vector, the one case that copies.
 //!
+//! The SBI target lookup runs before every SBI request siphon sends:
+//!
+//! - `sbi_gate_off`: no call captured, one relaxed load.
+//! - `sbi_uncaptured_call`: a call captured, the request names another: a
+//!   capture lookup by Call-ID.
+//! - `sbi_unbound_session`: a request addressing an app session nothing is
+//!   bound to: one more load.
+//!
 //! The gate-off row has to run before anything is captured, so the groups run
 //! in that order within one bench function.
 #![allow(clippy::disallowed_methods)] // test, bench and example code may block
@@ -41,8 +49,8 @@ use siphon::diameter::codec::{
 };
 use siphon::diameter::wire::{mask_secrets, Endpoints};
 use siphon::pcap_spool::{
-    begin_invite_capture, bind_diameter, install, tap_diameter, tap_inbound, tap_outbound,
-    CaptureMode, LocalAddresses, SpoolSettings, Wire,
+    begin_invite_capture, bind_diameter, install, sbi_target, tap_diameter, tap_inbound,
+    tap_outbound, CaptureMode, LocalAddresses, SpoolSettings, Wire,
 };
 use siphon::transport::Transport;
 
@@ -123,6 +131,9 @@ fn bench_tap(criterion: &mut Criterion) {
     group.bench_function("diameter_gate_off", |bencher| {
         bencher.iter(|| tap_diameter(true, &endpoints, black_box(&other_aar)));
     });
+    group.bench_function("sbi_gate_off", |bencher| {
+        bencher.iter(|| sbi_target(black_box(Some(OTHER)), black_box(None)).is_some());
+    });
     let maa = maa();
     group.bench_function("mask_secrets_maa", |bencher| {
         bencher.iter(|| mask_secrets(black_box(&maa)).len());
@@ -140,6 +151,7 @@ fn bench_tap(criterion: &mut Criterion) {
             queue_messages: 4_000_000,
             close_linger: Duration::from_secs(2),
             include_diameter: true,
+            include_sbi: true,
             modes: Default::default(),
             media: Default::default(),
         },
@@ -171,6 +183,12 @@ fn bench_tap(criterion: &mut Criterion) {
     });
     group.bench_function("diameter_unbound", |bencher| {
         bencher.iter(|| tap_diameter(true, &endpoints, black_box(&other_aar)));
+    });
+    group.bench_function("sbi_uncaptured_call", |bencher| {
+        bencher.iter(|| sbi_target(black_box(Some(OTHER)), black_box(None)).is_some());
+    });
+    group.bench_function("sbi_unbound_session", |bencher| {
+        bencher.iter(|| sbi_target(black_box(None), black_box(Some("app-session-1"))).is_some());
     });
     assert!(bind_diameter("bound;1;1", CAPTURED));
     group.bench_function("diameter_other_session", |bencher| {

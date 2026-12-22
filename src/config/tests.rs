@@ -7472,22 +7472,26 @@ fn capture_pcap_defaults_fill_in_and_the_directory_is_created() {
     assert_eq!(pcap.retention.max_total_size_mb, 51_200);
     assert_eq!(pcap.retention.sweep_interval_secs, 300);
     assert!(pcap.includes(crate::config::PcapSignalling::Diameter));
+    assert!(pcap.includes(crate::config::PcapSignalling::Sbi));
     assert!(directory.is_dir(), "an absent directory is created at load");
 }
 
 #[test]
-fn capture_pcap_include_turns_diameter_off_and_refuses_unknown_kinds() {
+fn capture_pcap_include_picks_diameter_and_sbi_and_refuses_unknown_kinds() {
     let root = tempfile::tempdir().expect("tempdir");
     let config = base_yaml(&pcap_block(root.path(), "    include: []\n")).expect("empty include");
     let pcap = config.capture.pcap.expect("parses");
     assert!(!pcap.includes(crate::config::PcapSignalling::Diameter));
+    assert!(!pcap.includes(crate::config::PcapSignalling::Sbi));
     let explicit =
         base_yaml(&pcap_block(root.path(), "    include: [diameter]\n")).expect("diameter named");
-    assert!(explicit
-        .capture
-        .pcap
-        .expect("parses")
-        .includes(crate::config::PcapSignalling::Diameter));
+    let explicit = explicit.capture.pcap.expect("parses");
+    assert!(explicit.includes(crate::config::PcapSignalling::Diameter));
+    assert!(!explicit.includes(crate::config::PcapSignalling::Sbi));
+    let sbi = base_yaml(&pcap_block(root.path(), "    include: [sbi]\n")).expect("sbi named");
+    let sbi = sbi.capture.pcap.expect("parses");
+    assert!(sbi.includes(crate::config::PcapSignalling::Sbi));
+    assert!(!sbi.includes(crate::config::PcapSignalling::Diameter));
     let error = base_yaml(&pcap_block(root.path(), "    include: [gtp]\n"))
         .expect_err("an unknown kind is refused, not ignored");
     assert!(format!("{error}").contains("gtp"), "{error}");

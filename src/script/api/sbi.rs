@@ -82,15 +82,20 @@ impl PySbi {
     /// with ``/128`` appended, as TS 29.521 requires. A value that already
     /// carries a prefix length is sent as written.
     ///
+    /// ``sip_call_id`` names the SIP call the lookup is for. It is not sent to
+    /// the BSF; when that call is captured (``capture.pcap``), the exchange is
+    /// written into its pcap.
+    ///
     /// **Awaitable** — returns a coroutine, so `await` it. The request runs on
     /// tokio rather than on the calling thread, which for an `async def` handler
     /// is the asyncio driver its whole loop shares.
-    #[pyo3(signature = (ue_ipv4=None, ue_ipv6=None))]
+    #[pyo3(signature = (ue_ipv4=None, ue_ipv6=None, sip_call_id=None))]
     fn discover_pcf_binding<'py>(
         &self,
         python: Python<'py>,
         ue_ipv4: Option<&str>,
         ue_ipv6: Option<&str>,
+        sip_call_id: Option<&str>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let query = binding_query(ue_ipv4, ue_ipv6)
             .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))?;
@@ -108,9 +113,13 @@ impl PySbi {
         };
 
         let scheme = self.pcf_scheme;
+        let sip_call_id = sip_call_id.map(String::from);
 
         crate::script::awaitable(python, async move {
-            match bsf.discover_binding(&query).await {
+            match bsf
+                .discover_binding_for_call(&query, sip_call_id.as_deref())
+                .await
+            {
                 Ok(Some(binding)) => Ok(crate::script::Deferred::build(move |python| {
                     binding_to_pydict(python, &binding, scheme).map(|dict| Some(dict.unbind()))
                 })),
@@ -127,8 +136,10 @@ impl PySbi {
     /// Args:
     ///     af_app_id: AF-Application identifier (default ``"IMS Services"``).
     ///     sip_call_id: SIP Call-ID of the call, for correlation in siphon's
-    ///         own log. It is not sent to the PCF: TS 29.514 has no such
-    ///         attribute.
+    ///         own log and its pcap. It is not sent to the PCF: TS 29.514 has
+    ///         no such attribute. When the call is captured (``capture.pcap``),
+    ///         this exchange, the session's update and delete, and the PCF's
+    ///         notifications for it are written into the call's pcap.
     ///     supi: Subscription Permanent Identifier.
     ///     ue_ipv4: UE IPv4 address.
     ///     ue_ipv6: UE IPv6 address.
@@ -235,12 +246,17 @@ impl PySbi {
         let client = Arc::clone(&self.client);
         let target = pcf_uri.map(String::from);
         // Local correlation only: the Call-ID names the call in the log lines
-        // of this session's creation and never reaches the PCF.
+        // of this session's creation and ties the session to the call's pcap;
+        // it never reaches the PCF.
         let sip_call_id = sip_call_id.map(String::from);
 
         crate::script::awaitable(python, async move {
             let result = client
-                .create_app_session(target.as_deref(), &request_data)
+                .create_app_session_for_call(
+                    target.as_deref(),
+                    &request_data,
+                    sip_call_id.as_deref(),
+                )
                 .await;
 
             match result {

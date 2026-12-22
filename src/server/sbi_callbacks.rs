@@ -19,8 +19,9 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, Method, StatusCode, Uri, Version};
 use axum::routing::post;
+use axum::Extension;
 use axum::Router;
 use pyo3::prelude::*;
 use tracing::{debug, error, info, warn};
@@ -34,20 +35,80 @@ struct CallbackState {
     script_state: Arc<ArcSwap<ScriptState>>,
 }
 
+/// The connection a callback arrived on, layered onto the router per
+/// connection by the listener, so a captured callback carries real addresses.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct CallbackConnection {
+    pub peer: SocketAddr,
+    pub local: SocketAddr,
+    pub tls: bool,
+}
+
+/// What a callback's request looked like, for the call's capture.
+struct Arrival {
+    method: Method,
+    uri: Uri,
+    version: Version,
+    headers: HeaderMap,
+    connection: Option<CallbackConnection>,
+}
+
 /// The callback routes, dispatching to the handlers in `script_state`.
 pub(super) fn router(script_state: Arc<ArcSwap<ScriptState>>) -> Router {
     Router::new()
         .route(
             "/sbi/events/notify",
-            post(|State(state): State<CallbackState>, body: Bytes| {
-                handle_callback(state, HandlerKind::SbiOnEvent, "sbi.on_event", body)
-            }),
+            post(
+                |State(state): State<CallbackState>,
+                 connection: Option<Extension<CallbackConnection>>,
+                 method: Method,
+                 uri: Uri,
+                 version: Version,
+                 headers: HeaderMap,
+                 body: Bytes| {
+                    let arrival = Arrival {
+                        method,
+                        uri,
+                        version,
+                        headers,
+                        connection: connection.map(|Extension(connection)| connection),
+                    };
+                    handle_callback(
+                        state,
+                        HandlerKind::SbiOnEvent,
+                        "sbi.on_event",
+                        arrival,
+                        body,
+                    )
+                },
+            ),
         )
         .route(
             "/sbi/events/terminate",
-            post(|State(state): State<CallbackState>, body: Bytes| {
-                handle_callback(state, HandlerKind::SbiOnTerminate, "sbi.on_terminate", body)
-            }),
+            post(
+                |State(state): State<CallbackState>,
+                 connection: Option<Extension<CallbackConnection>>,
+                 method: Method,
+                 uri: Uri,
+                 version: Version,
+                 headers: HeaderMap,
+                 body: Bytes| {
+                    let arrival = Arrival {
+                        method,
+                        uri,
+                        version,
+                        headers,
+                        connection: connection.map(|Extension(connection)| connection),
+                    };
+                    handle_callback(
+                        state,
+                        HandlerKind::SbiOnTerminate,
+                        "sbi.on_terminate",
+                        arrival,
+                        body,
+                    )
+                },
+            ),
         )
         .with_state(CallbackState { script_state })
 }
@@ -90,6 +151,7 @@ async fn handle_callback(
     state: CallbackState,
     kind: HandlerKind,
     decorator: &'static str,
+    arrival: Arrival,
     body: Bytes,
 ) -> StatusCode {
     // The PCF document is handed to the script verbatim, never projected
@@ -98,6 +160,11 @@ async fn handle_callback(
         error!(decorator, "PCF callback body was not valid JSON");
         return StatusCode::BAD_REQUEST;
     };
+    // Found before dispatch, so the request is only copied for a captured
+    // call; written after, with the answer siphon gave.
+    let capture = notification_app_session_id(&body)
+        .and_then(|app_session_id| crate::pcap_spool::sbi_target(None, Some(&app_session_id)));
+    let requested_at = std::time::SystemTime::now();
     let script_state = Arc::clone(&state.script_state);
     let outcome = crate::script::py_executor::try_run(move || {
         run_handlers(&script_state, &kind, decorator, &document);
@@ -110,7 +177,106 @@ async fn handle_callback(
             "PCF callback was not dispatched, answering 503"
         );
     }
-    status_for_dispatch(&outcome)
+    let status = status_for_dispatch(&outcome);
+    if let Some(target) = capture {
+        crate::pcap_spool::record_sbi(
+            &target,
+            captured_callback(arrival, body, requested_at, status),
+        );
+    }
+    status
+}
+
+/// The app session a callback is about: the `/app-sessions/{id}` segment of
+/// `evSubsUri` (an `EventsNotification`) or `resUri` (a `TerminationInfo`),
+/// TS 29.514 §5.6.2.
+/// Parsed only while a capture is live.
+fn notification_app_session_id(body: &[u8]) -> Option<String> {
+    if !crate::pcap_spool::is_live() {
+        return None;
+    }
+    app_session_id_in(&serde_json::from_slice(body).ok()?)
+}
+
+pub(super) fn app_session_id_in(document: &serde_json::Value) -> Option<String> {
+    let uri = document
+        .get("evSubsUri")
+        .or_else(|| document.get("resUri"))?
+        .as_str()?;
+    let (_, after) = uri.split_once("/app-sessions/")?;
+    let id = after.split(['/', '?']).next()?;
+    (!id.is_empty()).then(|| id.to_string())
+}
+
+/// A callback and siphon's answer as the call's capture records them: the
+/// PCF is the client, this listener the server.
+fn captured_callback(
+    arrival: Arrival,
+    body: Bytes,
+    requested_at: std::time::SystemTime,
+    status: StatusCode,
+) -> crate::pcap_spool::http::Exchange {
+    use crate::pcap_spool::http;
+    let unspecified = SocketAddr::from(([0, 0, 0, 0], 0));
+    let (client, server, tls) = arrival
+        .connection
+        .map(|connection| (connection.peer, connection.local, connection.tls))
+        .unwrap_or((unspecified, unspecified, false));
+    let authority = arrival
+        .uri
+        .authority()
+        .map(ToString::to_string)
+        .or_else(|| {
+            arrival
+                .headers
+                .get(axum::http::header::HOST)
+                .and_then(|host| host.to_str().ok())
+                .map(String::from)
+        })
+        .unwrap_or_else(|| server.to_string());
+    let headers = arrival
+        .headers
+        .iter()
+        .filter(|(name, _)| *name != axum::http::header::HOST)
+        .map(|(name, value)| {
+            let value = if http::is_credential(name.as_str()) {
+                Bytes::from_static(http::REDACTED)
+            } else {
+                Bytes::copy_from_slice(value.as_bytes())
+            };
+            (name.as_str().to_string(), value)
+        })
+        .collect();
+    http::Exchange {
+        version: if arrival.version == Version::HTTP_2 {
+            http::Version::Http2
+        } else {
+            http::Version::Http11
+        },
+        client,
+        server,
+        request: http::Request {
+            method: arrival.method.as_str().to_string(),
+            scheme: if tls { "https" } else { "http" }.to_string(),
+            authority,
+            path: arrival
+                .uri
+                .path_and_query()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| arrival.uri.path().to_string()),
+            headers,
+            body,
+        },
+        requested_at,
+        response: Some((
+            http::Response {
+                status: status.as_u16(),
+                headers: Vec::new(),
+                body: Bytes::new(),
+            },
+            std::time::SystemTime::now(),
+        )),
+    }
 }
 
 /// The answer for one dispatch attempt. TS 29.514 acknowledges both callbacks

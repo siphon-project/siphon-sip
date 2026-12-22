@@ -11,6 +11,9 @@ pub(crate) mod bearer;
 #[cfg(test)]
 mod bearer_tests;
 #[cfg(test)]
+mod capture_tests;
+pub mod exchange;
+#[cfg(test)]
 mod http_version_tests;
 pub mod nbsf;
 pub mod nchf;

@@ -432,5 +432,10 @@ systemctl daemon-reload
 """
 
 [[bench]]
-name = "pcap_spool_tap"     # per-call pcap spool: the SIP and Diameter taps, gate off, on with a miss, on with a hit; secret masking
+name = "pcap_spool_tap"     # per-call pcap spool: the SIP and Diameter taps and the SBI target lookup, gate off, on with a miss, on with a hit; secret masking
 harness = false
+
+# The pcap e2e rig's loopback PCF/BSF (HTTP/2); a test tool, not shipped behaviour.
+[[example]]
+name = "pcap_e2e_sbi_peer"
+path = "tests/pcap_e2e/sbi_peer.rs"

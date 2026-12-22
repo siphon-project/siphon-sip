@@ -46,6 +46,7 @@ fn installed() -> &'static Installed {
                 queue_messages: 65_536,
                 close_linger: Duration::ZERO,
                 include_diameter: true,
+                include_sbi: true,
                 modes: Default::default(),
                 media: Default::default(),
             },

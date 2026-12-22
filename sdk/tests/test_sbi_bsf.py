@@ -125,3 +125,15 @@ def test_clear_resets_delete_failure():
         ue_ipv4="192.0.2.7", notif_uri="http://pcscf.example.org:8080/sbi/events"
     ))["app_session_uri"]
     assert run(sbi.delete_session(uri)) is True
+
+
+def test_discover_pcf_binding_records_the_call_id():
+    sbi.clear()
+    run(sbi.discover_pcf_binding(ue_ipv4="10.45.0.7", sip_call_id="call-1@example.test"))
+    run(sbi.discover_pcf_binding(ue_ipv6="2001:db8::1"))
+    assert sbi.discoveries == [
+        {"ue_ipv4": "10.45.0.7", "ue_ipv6": None, "sip_call_id": "call-1@example.test"},
+        {"ue_ipv4": None, "ue_ipv6": "2001:db8::1", "sip_call_id": None},
+    ]
+    sbi.clear()
+    assert sbi.discoveries == []
