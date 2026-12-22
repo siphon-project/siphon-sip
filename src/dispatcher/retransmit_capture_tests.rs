@@ -43,6 +43,8 @@ impl Captured {
             ca_cert: None,
             tls_server_name: None,
             error_log_interval: 60,
+            diameter: false,
+            sbi: false,
         })
         .await
         .expect("a HEP sender");

@@ -1827,6 +1827,15 @@ auth:
 #     # ca_cert: /etc/ssl/homer-ca.pem      # CA for TLS transport (default: system roots)
 #     # tls_server_name: homer.example.com  # SNI for TLS (default: endpoint host)
 #     # error_log_interval: 30              # Seconds between repeated error logs (default: 30)
+#     # Also send Diameter and SBI (default: false, both). Each message is
+#     # one JSON document: Diameter as HEP type 0x38 in heplify's shape, SBI
+#     # as type 0x68. The correlation ID is the SIP Call-ID of the call a
+#     # session is bound to (call_id= on a script request, Ro/Rf's
+#     # User-Session-Id, an app session created for a call), else the
+#     # Session-Id or the app session id. Secret AVPs are zeroed and
+#     # Authorization headers redacted, as in the per-call pcap.
+#     # diameter: true
+#     # sbi: true
 
 # ---------------------------------------------------------------------------
 # Per-call pcap spool (SIP signalling, one file per leg of a call)

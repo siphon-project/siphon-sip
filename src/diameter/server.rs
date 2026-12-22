@@ -195,9 +195,13 @@ impl ServerHandshake {
             .ok_or_else(|| HandshakeError::UnknownSource(peer_addr.ip()))?;
 
         // ── Read the CER ────────────────────────────────────────────────────
+        let endpoints = stream.endpoints();
         let cer_bytes = codec::read_diameter_message(&mut stream)
             .await
             .map_err(|error| HandshakeError::Io(error.to_string()))?;
+        if let Some(endpoints) = &endpoints {
+            crate::diameter::wire::tap(false, endpoints, &cer_bytes);
+        }
         let cer = codec::decode_diameter(&cer_bytes)
             .ok_or_else(|| HandshakeError::Protocol("failed to decode CER".into()))?;
         if cer.command_code != dictionary::CMD_CAPABILITIES_EXCHANGE || !cer.is_request {
@@ -222,6 +226,7 @@ impl ServerHandshake {
         if !self.origin_policy.validate(&acl_match.peer, &asserted) {
             self.send_cea(
                 &mut stream,
+                endpoints.as_ref(),
                 &self.default_config(),
                 dictionary::DIAMETER_UNKNOWN_PEER,
                 cer.hop_by_hop,
@@ -243,6 +248,7 @@ impl ServerHandshake {
             CerDecision::Reject(code) => {
                 self.send_cea(
                     &mut stream,
+                    endpoints.as_ref(),
                     &self.default_config(),
                     code,
                     cer.hop_by_hop,
@@ -262,6 +268,7 @@ impl ServerHandshake {
         if !has_common_application(&conn_config.application_ids, &offered) {
             self.send_cea(
                 &mut stream,
+                endpoints.as_ref(),
                 &conn_config,
                 dictionary::DIAMETER_NO_COMMON_APPLICATION,
                 cer.hop_by_hop,
@@ -299,8 +306,10 @@ impl ServerHandshake {
                 )))
             }
         }
+        if let Some(endpoints) = &endpoints {
+            crate::diameter::wire::tap(true, endpoints, &cea);
+        }
 
-        let endpoints = stream.endpoints();
         let admitted = peer::spawn_connection_tasks_on(conn_config, stream, incoming_tx, endpoints);
         admitted.set_remote_identity(&asserted, peer::identity_avp(&cer.avps, "Origin-Realm"));
         info!(
@@ -317,6 +326,7 @@ impl ServerHandshake {
     async fn send_cea<S>(
         &self,
         stream: &mut S,
+        endpoints: Option<&crate::diameter::wire::Endpoints>,
         config: &PeerConfig,
         result_code: u32,
         hbh: u32,
@@ -328,7 +338,10 @@ impl ServerHandshake {
         // Bounded, same reason as the accept path. This is the reject leg, so
         // the result is discarded either way — but discarding it must not mean
         // waiting forever for a client that never reads its own rejection.
-        let _ = tokio::time::timeout(peer::HANDSHAKE_TIMEOUT, stream.write_all(&cea)).await;
+        let written = tokio::time::timeout(peer::HANDSHAKE_TIMEOUT, stream.write_all(&cea)).await;
+        if let (Ok(Ok(())), Some(endpoints)) = (written, endpoints) {
+            crate::diameter::wire::tap(true, endpoints, &cea);
+        }
     }
 
     /// The identity a CEA is sent under before a tenant identity is chosen.

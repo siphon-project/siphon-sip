@@ -2236,7 +2236,13 @@ impl SiphonServer {
         let hep_sender = if let Some(ref tracing_config) = config.tracing {
             if let Some(ref hep_config) = tracing_config.hep {
                 match HepSender::new(hep_config).await {
-                    Ok(sender) => Some(Arc::new(sender)),
+                    Ok(sender) => {
+                        let sender = Arc::new(sender);
+                        // Diameter and SBI reach it here, not through the
+                        // dispatcher state.
+                        crate::hep::install(Arc::clone(&sender));
+                        Some(sender)
+                    }
                     Err(error) => {
                         warn!("HEP capture disabled: {error}");
                         None

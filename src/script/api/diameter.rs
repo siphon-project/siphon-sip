@@ -3005,7 +3005,7 @@ impl PyDiameter {
 
         let session_id = client.peer().new_session_id();
         if let Some(sip_call_id) = call_id {
-            crate::pcap_spool::bind_diameter(&session_id, sip_call_id);
+            crate::diameter::wire::bind_call(&session_id, sip_call_id);
         }
         let hbh = client.peer().next_hbh();
         let e2e = client.peer().next_e2e();

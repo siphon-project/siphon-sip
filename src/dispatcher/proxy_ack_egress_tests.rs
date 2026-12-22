@@ -218,6 +218,8 @@ async fn the_capture_of_a_pinned_request_names_the_socket_it_left_from() {
         ca_cert: None,
         tls_server_name: None,
         error_log_interval: 30,
+        diameter: false,
+        sbi: false,
     })
     .await
     .expect("a HEP sender");

@@ -352,3 +352,83 @@ async fn a_callback_for_a_captured_call_is_filed_with_the_answer() {
             .expect("json");
     assert_eq!(sidecar["sbi_messages"], 2, "the callback and the 204");
 }
+
+/// With SBI over HEP, a PCF's callback and siphon's answer go to the
+/// collector as two type 0x68 documents on the connection's addresses, keyed
+/// by the app session they name, with no capture live.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_callback_goes_to_hep_with_the_answer() {
+    let collector = tokio::net::UdpSocket::bind("127.0.0.1:0")
+        .await
+        .expect("collector");
+    let hep = Arc::new(
+        crate::hep::HepSender::new(&crate::config::HepConfig {
+            endpoint: collector.local_addr().expect("address").to_string(),
+            version: 3,
+            transport: crate::config::HepTransport::Udp,
+            agent_id: None,
+            ca_cert: None,
+            tls_server_name: None,
+            error_log_interval: 60,
+            diameter: false,
+            sbi: true,
+        })
+        .await
+        .expect("sender"),
+    );
+    let recording = recording("on_event");
+    let connection = super::sbi_callbacks::CallbackConnection {
+        peer: "192.0.2.30:41000".parse().unwrap(),
+        local: "192.0.2.1:8090".parse().unwrap(),
+        tls: false,
+    };
+    let app = super::sbi_callbacks::router_with_hep(Arc::clone(&recording.script_state), hep)
+        .layer(axum::Extension(connection));
+    let body = r#"{"evSubsUri":"http://192.0.2.30:8080/npcf-policyauthorization/v1/app-sessions/sess-hep/events-subscription","evNotifs":[{"event":"SUCCESSFUL_RESOURCES_ALLOCATION"}]}"#;
+    assert_eq!(
+        post(app, "/sbi/events/notify", body).await,
+        StatusCode::NO_CONTENT
+    );
+
+    let mut buffer = vec![0u8; 65_536];
+    let mut documents = Vec::new();
+    for _ in 0..2 {
+        let length = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            collector.recv(&mut buffer),
+        )
+        .await
+        .expect("a HEP packet")
+        .expect("received");
+        let packet = &buffer[..length];
+        let mut offset = 6;
+        let mut chunks = std::collections::HashMap::new();
+        while offset + 6 <= length {
+            let kind = u16::from_be_bytes([packet[offset + 2], packet[offset + 3]]);
+            let size = usize::from(u16::from_be_bytes([packet[offset + 4], packet[offset + 5]]));
+            chunks.insert(kind, packet[offset + 6..offset + size].to_vec());
+            offset += size;
+        }
+        assert_eq!(chunks[&0x000b], [0x68]);
+        assert_eq!(chunks[&0x0011], b"sess-hep");
+        documents.push((
+            chunks[&0x0003].clone(),
+            serde_json::from_slice::<serde_json::Value>(&chunks[&0x000f]).expect("JSON"),
+        ));
+    }
+    let (source, request) = &documents[0];
+    assert_eq!(source, &[192, 0, 2, 30], "the PCF sent the request");
+    assert_eq!(request["kind"], "request");
+    assert!(request["uri"]
+        .as_str()
+        .expect("uri")
+        .ends_with("/sbi/events/notify"));
+    assert_eq!(
+        request["body"]["evNotifs"][0]["event"],
+        "SUCCESSFUL_RESOURCES_ALLOCATION"
+    );
+    assert_eq!(request["corr"]["app_session_id"], "sess-hep");
+    let (source, response) = &documents[1];
+    assert_eq!(source, &[192, 0, 2, 1], "siphon answered");
+    assert_eq!(response["status"], 204);
+}

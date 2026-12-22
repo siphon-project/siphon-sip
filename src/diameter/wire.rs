@@ -48,6 +48,21 @@ impl ConnectionEndpoints for tokio::net::TcpStream {
 
 impl ConnectionEndpoints for tokio::io::DuplexStream {}
 
+/// A message crossed a connection (`outbound` when siphon sent it): hand it
+/// to the per-call pcap and to HEP. Each is one relaxed load when off.
+#[inline]
+pub fn tap(outbound: bool, endpoints: &Endpoints, message: &[u8]) {
+    crate::pcap_spool::tap_diameter(outbound, endpoints, message);
+    crate::hep::tap_diameter(outbound, endpoints, message);
+}
+
+/// The session `session_id` is run for the SIP call `sip_call_id`: its
+/// messages go into that call's capture and carry its Call-ID over HEP.
+pub fn bind_call(session_id: &str, sip_call_id: &str) {
+    crate::pcap_spool::bind_diameter(session_id, sip_call_id);
+    crate::hep::bind_diameter(session_id, sip_call_id);
+}
+
 /// The Diameter header (RFC 6733 §3).
 const HEADER: usize = 20;
 /// Session-Id (RFC 6733 §8.8).
@@ -98,6 +113,8 @@ const SECRETS: [(u32, u32); 10] = [
 /// the next AVP (the length padded to four).
 struct Avp {
     code: u32,
+    /// The V bit was set: `vendor` was on the wire.
+    vendor_specific: bool,
     vendor: u32,
     value_start: usize,
     value_end: usize,
@@ -127,6 +144,7 @@ fn avp_at(bytes: &[u8], offset: usize) -> Option<Avp> {
     let next = offset + length.div_ceil(4) * 4;
     Some(Avp {
         code,
+        vendor_specific: flags & VENDOR_BIT != 0,
         vendor,
         value_start,
         value_end,
@@ -134,8 +152,32 @@ fn avp_at(bytes: &[u8], offset: usize) -> Option<Avp> {
     })
 }
 
+/// One AVP read in place: its code, its vendor when the V bit is set, and
+/// its value without padding.
+#[derive(Debug, Clone, Copy)]
+pub struct AvpView<'a> {
+    pub code: u32,
+    pub vendor: Option<u32>,
+    pub value: &'a [u8],
+}
+
+/// The AVPs in `avps` (a message's AVP section, or a grouped AVP's value),
+/// up to the first one whose header or length does not fit.
+pub fn avps(avps: &[u8]) -> impl Iterator<Item = AvpView<'_>> {
+    let mut offset = 0;
+    std::iter::from_fn(move || {
+        let avp = avp_at(avps, offset)?;
+        offset = avp.next;
+        Some(AvpView {
+            code: avp.code,
+            vendor: avp.vendor_specific.then_some(avp.vendor),
+            value: &avps[avp.value_start..avp.value_end],
+        })
+    })
+}
+
 /// The AVPs of a message, after its header and within its stated length.
-fn message_avps(message: &[u8]) -> Option<&[u8]> {
+pub fn message_avps(message: &[u8]) -> Option<&[u8]> {
     let header = message.get(..HEADER)?;
     let length = u32::from_be_bytes([0, header[1], header[2], header[3]]) as usize;
     message.get(HEADER..length.min(message.len()))

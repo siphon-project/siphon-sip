@@ -1275,6 +1275,8 @@ async fn a_session_refresh_is_retransmitted_and_every_copy_is_captured() {
         ca_cert: None,
         tls_server_name: None,
         error_log_interval: 60,
+        diameter: false,
+        sbi: false,
     })
     .await
     .expect("a HEP sender");

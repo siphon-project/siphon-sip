@@ -485,6 +485,7 @@ impl NpcfClient {
             self.publish_session_gauge();
             if let Some(sip_call_id) = sip_call_id {
                 crate::pcap_spool::bind_sbi(&created.app_session_id, sip_call_id);
+                crate::hep::bind_sbi(&created.app_session_id, sip_call_id);
             }
         }
         Ok(created)

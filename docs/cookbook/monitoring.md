@@ -333,6 +333,72 @@ tracing:
     agent_id: "siphon-sbc"   # per-role name so nodes appear separately in Homer
 ```
 
+### Diameter and SBI next to the SIP
+
+An IMS node's Diameter (Rx, Ro, Rf, Cx, ...) and 5G SBI (Npcf, Nbsf, Nchf)
+can go to the same collector, so a failed call's trace shows the AAR the
+PCRF refused next to the 503:
+
+```yaml
+tracing:
+  hep:
+    endpoint: "127.0.0.1:9060"
+    diameter: true   # every Diameter message, HEP type 0x38
+    sbi: true        # every SBI request and response, HEP type 0x68
+```
+
+Both are off by default. Each message is one HEP packet with a JSON
+document as its payload, on the connection's real addresses (TCP, or SCTP
+for an SCTP Diameter association).
+
+**Diameter (0x38)** has the shape heplify sends for type 0x38, so a collector
+or dashboard built for heplify's Diameter reads siphon's as it is:
+`command`, `command_name`, `command-flags`, `type`, `app-ID`, `app-name`,
+`hop-by-hop-ID`, `end-to-end-ID` and `avps` (`code`, `name`, `vendor_id`,
+`vendor`, `data`; a grouped AVP's `data` is `{"avps": [...]}`). Each AVP's
+`data` follows its dictionary type (text, number, IP address, base64 for
+octets). siphon adds a `corr` object with the Session-Id, the SIP Call-ID
+when the session is bound to a call, and the IMSI, MSISDN, Public-Identity
+and UE address the message names. Key material and expected responses (XRES,
+CK, IK, KASME, SRES, Kc, NAF keys, EAP MSK) are zeroed.
+
+**SBI (0x68)** has no shape in the HEP registry, so siphon defines it: one
+document per request and per response,
+
+```json
+{"version": 1, "kind": "response", "method": "POST",
+ "uri": "http://pcf.example.org/npcf-policyauthorization/v1/app-sessions",
+ "status": 201,
+ "headers": {"location": "http://pcf.example.org/npcf-policyauthorization/v1/app-sessions/1"},
+ "corr": {"sip_call_id": "a84b4c76e66710@example.org", "app_session_id": "1",
+          "ue_ip": "192.0.2.1", "supi": "imsi-001010000000001", "dnn": "ims"}}
+```
+
+with the body as JSON (`body`), or as text, or `body_base64` when it is not
+UTF-8. `authorization` and `proxy-authorization` values are `[redacted]`.
+The PCF's notifications are sent with siphon's answer to them.
+
+**Correlation.** The correlation ID (HEP chunk 0x0011, Homer's `session_id`)
+is the SIP Call-ID of the call a session is run for when siphon knows it, so
+a search for the call's Call-ID finds the Diameter and SBI rows too. siphon
+knows it from `call_id=` on a script's `diameter.rx_aar`, `diameter.send_request`
+and friends, from the User-Session-Id of an Ro or Rf request
+(`call.ro_authorize()`, automatic Rf), and from `sbi.create_session(sip_call_id=...)`
+for the app session's later exchanges and notifications. Without one, a
+Diameter message is keyed by its Session-Id (or `unknown`, for CER, DWR and
+the like), as heplify keys it, and an SBI exchange by its app session id.
+The tie ends with the answer that closes the session (STA, the CCA to a
+termination request, the ACA to a stop or event record, the app session's
+delete), or 24 hours after it was made.
+
+**heplify on the same host.** heplify sniffing port 3868 also sends each
+Diameter message, keyed by Session-Id. Run one or the other for Diameter,
+or Homer shows every message twice.
+
+A packet longer than the 65535 octets a HEP3 length can state (a very large
+SBI body) is not sent; drops are logged with counts at most once per
+`error_log_interval`.
+
 ## Putting it together
 
 A solid baseline: scrape `/metrics` with Prometheus + alert on the table above; probe

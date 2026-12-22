@@ -5,8 +5,9 @@
 //! status, headers and body. When the exchange belongs to a captured call
 //! ([`Capture`]: the SIP Call-ID it is run for, or the app session it
 //! addresses), it is also written into that call's file
-//! ([`crate::pcap_spool::http`]) with credential fields redacted; otherwise
-//! the request is not copied at all.
+//! ([`crate::pcap_spool::http`]) with credential fields redacted; with
+//! `tracing.hep.sbi` every exchange also goes to the HEP collector
+//! ([`crate::hep::sbi`]). With neither, the request is not copied at all.
 //!
 //! reqwest exposes the server's address (`Response::remote_addr`) but not the
 //! local socket, so the file's local side is the address the kernel routes to
@@ -52,11 +53,12 @@ pub async fn exchange(
     } else {
         None
     };
-    let Some(target) = target else {
+    let hep = crate::hep::signalling::sbi_sender();
+    if target.is_none() && hep.is_none() {
         return read(client.execute(request).await?)
             .await
             .map(|(answer, _)| answer);
-    };
+    }
 
     let copied = copy_request(&request);
     let url_server = url_address(request.url());
@@ -87,18 +89,29 @@ pub async fn exchange(
         ),
         Err(_) => (Version::Http2, url_server, None),
     };
-    crate::pcap_spool::record_sbi(
-        &target,
-        Exchange {
-            version,
-            client: local_address(server),
-            server,
-            request: copied,
-            requested_at,
-            response,
-        },
-    );
+    let exchange = Exchange {
+        version,
+        client: local_address(server),
+        server,
+        request: copied,
+        requested_at,
+        response,
+    };
+    if let Some(hep) = hep {
+        hep.capture_sbi(&exchange, capture.sip_call_id, capture.app_session_id);
+    }
+    if let Some(target) = target {
+        crate::pcap_spool::record_sbi(&target, exchange);
+    }
     outcome.map(|(answer, _, _)| answer)
+}
+
+/// The app session id in an Npcf_PolicyAuthorization URI (TS 29.514
+/// §5.3): the segment after `/app-sessions/`.
+pub fn app_session_in(uri: &str) -> Option<String> {
+    let (_, after) = uri.split_once("/app-sessions/")?;
+    let id = after.split(['/', '?']).next()?;
+    (!id.is_empty()).then(|| id.to_string())
 }
 
 async fn read(response: reqwest::Response) -> Result<(Answer, Version), reqwest::Error> {

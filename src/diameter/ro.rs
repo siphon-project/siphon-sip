@@ -1196,7 +1196,7 @@ pub async fn send_ccr_with(
         .ims_data
         .and_then(|data| data.user_session_id.as_deref())
     {
-        crate::pcap_spool::bind_diameter(session_id, sip_call_id);
+        crate::diameter::wire::bind_call(session_id, sip_call_id);
     }
 
     let mut payload = Vec::with_capacity(512);
