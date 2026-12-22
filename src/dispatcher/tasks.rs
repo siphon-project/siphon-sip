@@ -607,11 +607,22 @@ pub fn spawn_diameter_incoming(
                 // a new server-side application needs zero Rust here.
                 let engine = std::sync::Arc::clone(&state_for_diameter.engine);
                 let config = peer.config();
+                // The socket's, not the configured ones: what the peer
+                // really is, SCTP included.
+                let endpoints = peer.endpoints();
                 let peer_info = crate::script::api::diameter_server::PyInboundPeer {
                     name: config.host.clone(),
                     tenant: "default".to_string(),
-                    addr: format!("{}:{}", config.host, config.port),
-                    transport: "tcp".to_string(),
+                    addr: endpoints.map_or_else(
+                        || format!("{}:{}", config.host, config.port),
+                        |endpoints| endpoints.remote.to_string(),
+                    ),
+                    transport: if endpoints.is_some_and(|endpoints| endpoints.sctp) {
+                        "sctp"
+                    } else {
+                        "tcp"
+                    }
+                    .to_string(),
                     host: peer.remote_origin_host().unwrap_or_default().to_owned(),
                 };
                 let origin_host = config.origin_host.clone();

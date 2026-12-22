@@ -14,6 +14,17 @@
 //! - `outbound_gate_on_miss`: as `gate_on_miss` for a serialized frame, where
 //!   the Call-ID is found by a header scan first.
 //!
+//! The Diameter tap sits on every message of every Diameter connection:
+//!
+//! - `diameter_gate_off`: no call captured, one relaxed load.
+//! - `diameter_unbound`: a call captured, no session bound: a second load.
+//! - `diameter_other_session`: sessions bound, not this one: the Session-Id
+//!   read and a lookup.
+//! - `diameter_bound`: this session is bound: the lookup, the secret scan, a
+//!   copy and a push.
+//! - `mask_secrets_maa`: the secret scan alone on an MAA that carries an AKA
+//!   vector, the one case that copies.
+//!
 //! The gate-off row has to run before anything is captured, so the groups run
 //! in that order within one bench function.
 #![allow(clippy::disallowed_methods)] // test, bench and example code may block
@@ -24,9 +35,14 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use criterion::{criterion_group, criterion_main, Criterion};
+use siphon::diameter::codec::{
+    encode_avp_grouped_3gpp, encode_avp_octet_3gpp, encode_avp_u32, encode_avp_utf8,
+    encode_diameter_message,
+};
+use siphon::diameter::wire::{mask_secrets, Endpoints};
 use siphon::pcap_spool::{
-    begin_invite_capture, install, tap_inbound, tap_outbound, CaptureMode, LocalAddresses,
-    SpoolSettings, Wire,
+    begin_invite_capture, bind_diameter, install, tap_diameter, tap_inbound, tap_outbound,
+    CaptureMode, LocalAddresses, SpoolSettings, Wire,
 };
 use siphon::transport::Transport;
 
@@ -49,6 +65,40 @@ fn message(call_id: &str) -> Bytes {
     ))
 }
 
+/// An AAR of `session`, the size of a P-CSCF's.
+fn aar(session: &str) -> Vec<u8> {
+    let mut avps = encode_avp_utf8(263, session);
+    avps.extend_from_slice(&encode_avp_u32(258, 16_777_236));
+    avps.extend_from_slice(&encode_avp_utf8(
+        264,
+        "pcscf.ims.mnc001.mcc001.3gppnetwork.org",
+    ));
+    avps.extend_from_slice(&encode_avp_utf8(296, "ims.mnc001.mcc001.3gppnetwork.org"));
+    avps.extend_from_slice(&encode_avp_utf8(283, "ims.mnc001.mcc001.3gppnetwork.org"));
+    avps.extend_from_slice(&encode_avp_octet_3gpp(504, b"IMS Services"));
+    encode_diameter_message(0xc0, 265, 16_777_236, 1, 1, &avps)
+}
+
+/// A Cx MAA carrying one AKA vector.
+fn maa() -> Vec<u8> {
+    let mut item = encode_avp_octet_3gpp(609, &[0xaa; 32]);
+    item.extend_from_slice(&encode_avp_octet_3gpp(610, &[0x11; 8]));
+    item.extend_from_slice(&encode_avp_octet_3gpp(625, &[0x22; 16]));
+    item.extend_from_slice(&encode_avp_octet_3gpp(626, &[0x33; 16]));
+    let mut avps = encode_avp_utf8(263, "scscf;1;1");
+    avps.extend_from_slice(&encode_avp_u32(268, 2001));
+    avps.extend_from_slice(&encode_avp_grouped_3gpp(612, &item));
+    encode_diameter_message(0x40, 303, 16_777_216, 1, 1, &avps)
+}
+
+fn endpoints() -> Endpoints {
+    Endpoints {
+        local: "192.0.2.1:40000".parse().expect("address"),
+        remote: "192.0.2.20:3868".parse().expect("address"),
+        sctp: false,
+    }
+}
+
 fn wire() -> Wire {
     let peer: SocketAddr = "192.0.2.10:5060".parse().expect("address");
     Wire {
@@ -62,9 +112,20 @@ fn bench_tap(criterion: &mut Criterion) {
     let other = message(OTHER);
     let captured = message(CAPTURED);
 
+    let bound_aar = aar("bound;1;1");
+    let other_aar = aar("other;1;1");
+    let endpoints = endpoints();
+
     let mut group = criterion.benchmark_group("pcap_spool_tap");
     group.bench_function("gate_off", |bencher| {
         bencher.iter(|| tap_inbound(black_box(OTHER), wire(), black_box(&other)));
+    });
+    group.bench_function("diameter_gate_off", |bencher| {
+        bencher.iter(|| tap_diameter(true, &endpoints, black_box(&other_aar)));
+    });
+    let maa = maa();
+    group.bench_function("mask_secrets_maa", |bencher| {
+        bencher.iter(|| mask_secrets(black_box(&maa)).len());
     });
 
     let directory = tempfile::tempdir().expect("tempdir");
@@ -78,6 +139,7 @@ fn bench_tap(criterion: &mut Criterion) {
             // Room for the run: a full queue would measure the drop path.
             queue_messages: 4_000_000,
             close_linger: Duration::from_secs(2),
+            include_diameter: true,
             modes: Default::default(),
             media: Default::default(),
         },
@@ -106,6 +168,16 @@ fn bench_tap(criterion: &mut Criterion) {
     });
     group.bench_function("gate_on_hit", |bencher| {
         bencher.iter(|| tap_inbound(black_box(CAPTURED), wire(), black_box(&captured)));
+    });
+    group.bench_function("diameter_unbound", |bencher| {
+        bencher.iter(|| tap_diameter(true, &endpoints, black_box(&other_aar)));
+    });
+    assert!(bind_diameter("bound;1;1", CAPTURED));
+    group.bench_function("diameter_other_session", |bencher| {
+        bencher.iter(|| tap_diameter(true, &endpoints, black_box(&other_aar)));
+    });
+    group.bench_function("diameter_bound", |bencher| {
+        bencher.iter(|| tap_diameter(true, &endpoints, black_box(&bound_aar)));
     });
     group.finish();
     siphon::pcap_spool::shutdown();

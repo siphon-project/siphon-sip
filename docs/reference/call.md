@@ -384,6 +384,7 @@ capture:
     file_mode: "0600"            # octal strings; owner-only by default, whatever the umask
     directory_mode: "0700"
     queue_messages: 65536
+    include: [diameter]          # [] keeps Diameter out of the file
 ```
 
 A proxied call is one file: every SIP message of its one dialog, in order, in
@@ -436,7 +437,7 @@ could not be written (a full disk, a permission error) its leg is still listed,
 the write error is counted in `siphon_pcap_spool_write_errors_total` and logged,
 so a reader must check that the file exists. A leg siphon had no room to capture
 (`siphon_pcap_spool_uncaptured_calls_total`) is not listed. `packets` and `dropped` are this file's SIP messages written and
-lost to a full queue. `media` says what became of the leg's media: `merged`
+lost to a full queue, `diameter_messages` the Diameter messages written. `media` says what became of the leg's media: `merged`
 (folded into the pcap; `engine_node` and `media_packets` say from where),
 `sip_only` (no media was asked for), `left_separate` (the engine's file is
 beside the pcap, at `media_file` when its path is known: it was not readable
@@ -465,6 +466,39 @@ again with no file left behind. With `default: off` it opens when the script ask
 the held INVITE written first. `call.capture_start()` and `call.capture_stop()`
 start and stop a call that is already up; what came before the start is not in
 the file. `capture()` with no `capture.pcap` block raises `RuntimeError`.
+
+### Diameter in the call's file
+
+With `include: [diameter]` (the default), the Diameter sessions siphon runs for
+a captured call are written into the same file, in time order with its SIP and
+media: the Rx session of a P-CSCF, the Ro credit control, the Rf accounting.
+A session belongs to a call once it is bound to the call's SIP Call-ID, and
+from then on every message of its Session-Id that crosses one of siphon's
+Diameter connections is written, in either direction: the request, its answer,
+the peer's RAR or ASR, the STR.
+
+What binds a session:
+
+- `diameter.rx_aar(..., call_id=call.call_id)` and
+  `diameter.send_request(..., call_id=...)`: the script says which call.
+- Ro and Rf requests that name the call in IMS-Information's
+  `User-Session-Id`: `call.ro_authorize()`, the automatic Rf accounting, and
+  `diameter.ro_ccr_*` / `diameter.rf_acr_*` given `user_session_id=`.
+
+A B2BUA call binds to the leg it names: with the A-leg's Call-ID, the
+sessions are in the A-leg's file. A session is bound for as long as the
+capture is open (the call's two seconds of linger included); a message after
+that goes nowhere. A capture stopped with `call.capture_stop()` takes no new
+session.
+
+The messages are framed as their connection is: TCP on the connection's real
+addresses and ports, or SCTP (one DATA chunk per message, payload protocol 46,
+a valid CRC32c) for an SCTP peer, so Wireshark's Diameter dissector reads
+them either way. Key material is zeroed, at its length, before anything is
+written: SIP-Authorization (the XRES of an AKA vector), Confidentiality-Key
+and Integrity-Key in Cx, SWx and Zh; XRES, KASME, SRES and Kc in S6a; the NAF
+keys of Zn; EAP-Master-Session-Key. The CER/CEA and watchdog exchanges belong
+to no call and are not written.
 
 ### Capturing the media too
 
@@ -515,8 +549,9 @@ What the file is, and is not:
 - **TLS, WS and WSS are plaintext SIP** in a synthetic TCP stream: siphon holds
   the decrypted message, not the ciphertext, and the TLS and WebSocket framing
   is not reconstructed. Wireshark reads the TLS and WSS ports as SIP; for a
-  WS listener on another port use *Decode As... SIP*. SCTP and the in-process
-  app lane are written as UDP.
+  WS listener on another port use *Decode As... SIP*. SIP over SCTP and the
+  in-process app lane are written as UDP (Diameter over SCTP is real SCTP,
+  above).
 - **SRTP media is plaintext** RTP and RTCP: siphon-rtp writes it from the
   decrypted side, without the authentication tag (so the lengths are the
   plaintext's). The SDP in the same file still says `RTP/SAVP`, because the SIP

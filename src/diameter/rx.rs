@@ -296,6 +296,9 @@ pub struct RxSessionRequest<'a> {
     /// Reservation-Priority at command level: the priority of the AF session
     /// (clause 4.4.1). `None` sends none, which the PCRF reads as DEFAULT (0).
     pub reservation_priority: Option<ReservationPriority>,
+    /// The SIP Call-ID of the call this session is for. Not sent: a captured
+    /// call's file gets the session (AAR, RAR, ASR, STR) from here on.
+    pub sip_call_id: Option<&'a str>,
 }
 
 /// The value of a Reservation-Priority AVP: ETSI TS 183 017 clause 7.3.9
@@ -402,6 +405,9 @@ pub async fn send_aar(
         .session_id
         .map(String::from)
         .unwrap_or_else(|| peer.new_session_id());
+    if let Some(sip_call_id) = params.sip_call_id {
+        crate::pcap_spool::bind_diameter(&session_id, sip_call_id);
+    }
     let wire = encode_aar(peer.config(), hbh, e2e, &session_id, params);
 
     info!(session = %session_id, "Rx: sending AAR");
@@ -866,6 +872,106 @@ mod tests {
         assert!(UnknownSpecificAction(5).to_string().contains(" 5 "));
     }
 
+    // ── Per-call capture ────────────────────────────────────────────────
+
+    /// An AAR sent with the call's Call-ID, over a real TCP connection, is in
+    /// that call's capture file with the PCRF's answer, on the socket's
+    /// ports: the bind happens before the request leaves, and the reader
+    /// files the answer by its Session-Id.
+    #[tokio::test]
+    async fn an_aar_for_a_captured_call_lands_in_its_file_with_the_answer() {
+        use tokio::io::AsyncWriteExt;
+        let spool = crate::pcap_spool::test_support::install_global();
+        let call_id = "rx-aar-capture@example.test";
+        spool
+            .begin(crate::pcap_spool::CaptureMode::B2bua, call_id, None)
+            .expect("begins");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let pcrf_address = listener.local_addr().expect("address");
+        let pcrf = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accepts");
+            let request = read_diameter_message(&mut stream).await.expect("an AAR");
+            let decoded = decode_diameter(&request).expect("decodes");
+            let session = crate::diameter::wire::session_id(&request)
+                .expect("a Session-Id")
+                .to_string();
+            let mut avps = encode_avp_utf8(avp::SESSION_ID, &session);
+            avps.extend_from_slice(&encode_avp_u32(avp::RESULT_CODE, 2001));
+            let answer = encode_diameter_message(
+                0x40,
+                dictionary::CMD_AA,
+                dictionary::RX_APP_ID,
+                decoded.hop_by_hop,
+                decoded.end_to_end,
+                &avps,
+            );
+            stream.write_all(&answer).await.expect("answers");
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        });
+
+        let stream = tokio::net::TcpStream::connect(pcrf_address)
+            .await
+            .expect("connects");
+        let endpoints = crate::diameter::wire::ConnectionEndpoints::endpoints(&stream)
+            .expect("a socket has endpoints");
+        let (incoming, _requests) = tokio::sync::mpsc::channel(8);
+        let peer = crate::diameter::peer::spawn_connection_tasks_on(
+            test_peer_config(None),
+            stream,
+            incoming,
+            Some(endpoints),
+        );
+        assert_eq!(peer.endpoints(), Some(endpoints));
+        let params = RxSessionRequest {
+            session_id: None,
+            af_application_id: b"IMS Services",
+            media_components: &[],
+            specific_actions: &[],
+            rx_request_type: RxRequestType::InitialRequest,
+            framed_ip: Some(&[192, 0, 2, 1]),
+            framed_ipv6: None,
+            subscription_id: None,
+            service_urn: None,
+            mcptt_identifier: None,
+            mcvideo_identifier: None,
+            reservation_priority: None,
+            sip_call_id: Some(call_id),
+        };
+        let answer = send_aar(&peer, &params).await.expect("an AAA");
+        assert_eq!(answer.result_code, 2001);
+        let session = answer.session_id.expect("the session sent");
+
+        assert!(spool.end(call_id));
+        spool.flush();
+        pcrf.abort();
+        let files: Vec<_> = crate::pcap_spool::test_support::files_for(call_id)
+            .into_iter()
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "pcap")
+            })
+            .collect();
+        assert_eq!(files.len(), 1, "{files:?}");
+        let bytes = std::fs::read(&files[0]).expect("the file");
+        let occurrences = bytes
+            .windows(session.len())
+            .filter(|window| *window == session.as_bytes())
+            .count();
+        assert_eq!(occurrences, 2, "the AAR and the AAA");
+        let port = pcrf_address.port().to_be_bytes();
+        assert!(
+            bytes.windows(2).any(|window| window == port),
+            "the PCRF's port"
+        );
+        assert!(
+            !spool.bind_diameter(&session, call_id),
+            "the capture is gone and takes no new binding"
+        );
+    }
+
     // ── AAR encoding ────────────────────────────────────────────────────
 
     fn test_peer_config(destination_host: Option<&str>) -> PeerConfig {
@@ -901,6 +1007,7 @@ mod tests {
             mcptt_identifier: None,
             mcvideo_identifier: None,
             reservation_priority: None,
+            sip_call_id: None,
         };
         encode_aar(&test_peer_config(None), 7, 9, "pcscf;1;1", &params)
     }
@@ -919,6 +1026,7 @@ mod tests {
             mcptt_identifier: None,
             mcvideo_identifier: None,
             reservation_priority: None,
+            sip_call_id: None,
         };
         encode_aar(&test_peer_config(None), 7, 9, "pcscf;1;1", &params)
     }
@@ -1006,6 +1114,7 @@ mod tests {
             mcvideo_identifier,
             reservation_priority: reservation_priority
                 .map(|value| ReservationPriority::new(value).unwrap()),
+            sip_call_id: None,
         };
         encode_aar(&test_peer_config(None), 7, 9, "pcscf;1;1", &params)
     }
@@ -1221,6 +1330,7 @@ mod tests {
             mcptt_identifier: None,
             mcvideo_identifier: None,
             reservation_priority: None,
+            sip_call_id: None,
         };
         let wire = encode_aar(&config, 7, 9, "pcscf;1;1", &params);
 

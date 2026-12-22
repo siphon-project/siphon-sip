@@ -45,6 +45,7 @@ fn installed() -> &'static Installed {
                 open_call_max: Duration::from_millis(700),
                 queue_messages: 65_536,
                 close_linger: Duration::ZERO,
+                include_diameter: true,
                 modes: Default::default(),
                 media: Default::default(),
             },

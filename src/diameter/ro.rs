@@ -1190,6 +1190,14 @@ pub async fn send_ccr_with(
             &owned_session
         }
     };
+    // The call this credit is for, by the SIP Call-ID it names: a captured
+    // call's file gets the session (CCR and CCA, RAR, ASR) from this request on.
+    if let Some(sip_call_id) = params
+        .ims_data
+        .and_then(|data| data.user_session_id.as_deref())
+    {
+        crate::pcap_spool::bind_diameter(session_id, sip_call_id);
+    }
 
     let mut payload = Vec::with_capacity(512);
     payload.extend_from_slice(&encode_avp_utf8(avp::SESSION_ID, session_id));

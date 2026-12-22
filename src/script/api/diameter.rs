@@ -1715,6 +1715,10 @@ impl PyDiameter {
     ///         value of the Resource-Priority header (ETSI TS 183 017 §7.3.9).
     ///         ``None`` sends none, which the PCRF reads as 0. ``ValueError``
     ///         outside 0..15, ``TypeError`` for anything but an int.
+    ///     call_id: The SIP Call-ID of the call the session is for. Not sent:
+    ///         when that call is captured (``capture.pcap``), the session's
+    ///         messages from this AAR on (the AAA, the PCRF's RAR and ASR, the
+    ///         STR) are written into the call's pcap.
     ///
     /// The three are accepted on a modification too (``session_id`` set), which
     /// is how a priority change reaches the PCRF (§4.4.2). An initial AAR with
@@ -1740,6 +1744,7 @@ impl PyDiameter {
         mcptt_identifier=None,
         mcvideo_identifier=None,
         reservation_priority=None,
+        call_id=None,
     ))]
     fn rx_aar<'py>(
         &self,
@@ -1755,6 +1760,7 @@ impl PyDiameter {
         mcptt_identifier: Option<&str>,
         mcvideo_identifier: Option<&str>,
         reservation_priority: Option<&Bound<'py, PyAny>>,
+        call_id: Option<&str>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let client = match self
             .manager
@@ -1780,11 +1786,8 @@ impl PyDiameter {
             specific_actions,
             service_urn,
         )?
-        .with_mission_critical(
-            mcptt_identifier,
-            mcvideo_identifier,
-            reservation_priority,
-        )?;
+        .with_mission_critical(mcptt_identifier, mcvideo_identifier, reservation_priority)?
+        .for_call(call_id);
 
         crate::script::awaitable(python, async move {
             let answer = crate::diameter::rx::send_aar(client.peer(), &request.params()).await;
@@ -2938,6 +2941,10 @@ impl PyDiameter {
     ///         connected peer for the application).
     ///     timeout_ms: Per-request timeout (default 10000ms — the same
     ///         default the underlying peer applies).
+    ///     call_id: The SIP Call-ID of the call the request is for. Not sent:
+    ///         when that call is captured (``capture.pcap``), the request, its
+    ///         answer and anything else of its Session-Id are written into the
+    ///         call's pcap.
     ///
     /// Returns:
     ///     Dict with all answer AVPs (snake_case keys) plus
@@ -2955,6 +2962,7 @@ impl PyDiameter {
         application,
         peer=None,
         timeout_ms=10_000,
+        call_id=None,
         **avps,
     ))]
     fn send_request<'py>(
@@ -2964,6 +2972,7 @@ impl PyDiameter {
         application: &str,
         peer: Option<&str>,
         timeout_ms: u64,
+        call_id: Option<&str>,
         avps: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let (app_vendor, app_id) = dictionary::app_id_by_name(application).ok_or_else(|| {
@@ -2995,6 +3004,9 @@ impl PyDiameter {
         };
 
         let session_id = client.peer().new_session_id();
+        if let Some(sip_call_id) = call_id {
+            crate::pcap_spool::bind_diameter(&session_id, sip_call_id);
+        }
         let hbh = client.peer().next_hbh();
         let e2e = client.peer().next_e2e();
         let config = client.peer().config().clone();
@@ -3015,7 +3027,7 @@ impl PyDiameter {
         // Reserved kwargs siphon consumes itself never travel on the wire.
         avp_bytes.extend_from_slice(&encode_kwarg_avps(
             avps,
-            &["peer", "timeout_ms", "command", "application"],
+            &["peer", "timeout_ms", "command", "application", "call_id"],
             &[],
         )?);
 
@@ -4729,6 +4741,7 @@ mod tests {
                     None,
                     None,
                     None,
+                    None,
                 )
                 .unwrap();
             assert!(resolve(python, result).is_none());
@@ -4807,6 +4820,7 @@ mod tests {
                         None,
                         None,
                         None,
+                        None,
                     )
                     .unwrap_err();
                 assert!(
@@ -4835,6 +4849,7 @@ mod tests {
                         None,
                         None,
                         None,
+                        None,
                     )
                     .unwrap_err();
                 assert!(
@@ -4853,6 +4868,7 @@ mod tests {
                     "IMS Services",
                     None,
                     Some(huge.as_any()),
+                    None,
                     None,
                     None,
                     None,
@@ -5701,7 +5717,7 @@ mod tests {
         pyo3::Python::attach(|python| {
             for command in ["SLR", "Spending-Limit-Request", "SNR", "STR"] {
                 let result = py_diameter
-                    .send_request(python, command, "Sy", None, 10_000, None)
+                    .send_request(python, command, "Sy", None, 10_000, None, None)
                     .unwrap();
                 assert!(resolve(python, result).is_none(), "{command}");
             }
@@ -5750,7 +5766,7 @@ mod tests {
         let py_diameter = PyDiameter::new(manager);
         pyo3::Python::attach(|python| {
             let result = py_diameter
-                .send_request(python, "Re-Auth-Request", "Gx", None, 10_000, None)
+                .send_request(python, "Re-Auth-Request", "Gx", None, 10_000, None, None)
                 .unwrap();
             assert!(resolve(python, result).is_none());
         });
@@ -5768,6 +5784,7 @@ mod tests {
                 "S6c",
                 None,
                 10_000,
+                None,
                 None,
             );
             let error = result.expect_err("unknown command must error");
@@ -5788,6 +5805,7 @@ mod tests {
                 "BogusApp",
                 None,
                 10_000,
+                None,
                 None,
             );
             let error = result.expect_err("unknown app must error");
@@ -5866,6 +5884,7 @@ mod tests {
                     "S6c",
                     None,
                     10_000,
+                    None,
                     None,
                 )
                 .unwrap();

@@ -8,6 +8,7 @@ import sys
 
 import gen_media
 import harness
+import oracle_diameter
 import oracle_media
 import oracle_sip
 import pcapio
@@ -57,7 +58,8 @@ def streams_spec(role, rtcp="none", text=False, audio=True, audio_send=True):
 
 def run_pyua_call(ctx, mode="b2bua", default="sip_and_media", capture="", pcap_cfg=None, engine_extra="default",
                   rtcp="none", text=False, audio=True, hold_s=1.0, engine=True, media_cfg=None, use_media=True,
-                  uac_streams=None, uas_streams=None, config_hook=None, infos=None, env_extra=None):
+                  uac_streams=None, uas_streams=None, config_hook=None, infos=None, env_extra=None,
+                  after_siphon=None):
     ctx.start_wire_capture()
     if engine:
         extra = {"pcap_spool_dir": ctx.engine_spool_dir} if engine_extra == "default" else dict(engine_extra)
@@ -66,6 +68,8 @@ def run_pyua_call(ctx, mode="b2bua", default="sip_and_media", capture="", pcap_c
     if config_hook:
         config_hook(config)
     siphon = ctx.start_siphon(config, env=dict(call_env(capture, media=use_media), **(env_extra or {})))
+    if after_siphon:
+        after_siphon()
     target = f"sip:bob@{UAS_IP}:{ctx.uas_port};transport=udp"
     uas_spec = {"role": "uas", "local_ip": UAS_IP, "sip_port": ctx.uas_port, "siphon": [SIPHON_IP, ctx.siphon_port],
                 "log": ctx.path("uas.json"), "streams": uas_streams or streams_spec("uas", rtcp, text, audio)}
@@ -659,3 +663,86 @@ def _(ctx):
 def _(ctx):
     """Proxy, caller SDES-SRTP, callee RTP: the call's file holds decrypted media for both hops."""
     srtp_case(ctx, "proxy")
+
+
+def diameter_config(ctx):
+    """The rig's peer as PCRF (Rx), OCS (Ro) and CDF (Rf), with automatic Rf."""
+    def hook(config):
+        config["diameter"] = {
+            "origin_host": "siphon.rig.test",
+            "origin_realm": "rig.test",
+            "watchdog_interval": 30,
+            "peers": [{"name": "peer", "host": "127.0.0.1", "port": ctx.diameter_port,
+                       "destination_realm": "rig.test"}],
+            "routes": [{"application": application, "peers": ["peer"]} for application in ("rx", "ro", "rf")],
+        }
+        config["ro"] = {"enabled": True, "reauth_interval_secs": 60, "requested_seconds": 60, "charge": "orig",
+                        "node_functionality": "pcscf", "peer": "peer"}
+        config["rf"] = {"enabled": True, "auto_emit_b2bua": True, "interim_interval_secs": 0,
+                        "node_functionality": "pcscf", "peer": "peer"}
+    return hook
+
+
+def wait_for_capabilities(ctx):
+    """Wait until siphon's CER reached the peer, so the call finds the peer up."""
+    def has_cer():
+        try:
+            return any(oracle_diameter.command(message)[0] == 257 and inbound
+                       for _, inbound, message in oracle_diameter.peer_log(ctx.path("diameter.jsonl")))
+        except OSError:
+            return False
+    ok = harness.wait_for(has_cer, 15)
+    ctx.check("siphon opened its Diameter connection (CER at the peer)", ok, "")
+
+
+@mcase("media_b2bua_diameter_rx_ro_rf")
+def _(ctx):
+    """B2BUA call with media, Ro credit (call.ro_authorize), an Rx AAR naming the A-leg, automatic Rf, and an Rx AAR
+    naming the B-leg's Call-ID at answer: each leg's file holds every message of the sessions bound to it, byte for
+    byte as the peer saw them, on the wire's ports, and nothing of the other leg's sessions."""
+    ctx.start_diameter_peer()
+    info = run_pyua_call(ctx, config_hook=diameter_config(ctx), env_extra={"PCAP_E2E_DIAMETER": "1"},
+                         after_siphon=lambda: wait_for_capabilities(ctx))
+    finish(ctx, info, expect_final=nfiles("b2bua"))
+    files = leg_files(ctx, info)
+    a_leg = [(relative, doc) for relative, doc in files if doc.get("leg") == "a"]
+    b_leg = [(relative, doc) for relative, doc in files if doc.get("leg") != "a"]
+    ctx.check("an A-leg and a B-leg file", len(a_leg) == 1 and len(b_leg) == 1, f"{[f for f, _ in files]}")
+    if len(a_leg) != 1 or len(b_leg) != 1:
+        return
+    log_path = ctx.path("diameter.jsonl")
+    logged = oracle_diameter.peer_log(log_path)
+    sessions = {oracle_diameter.session_id(message) for _, _, message in logged
+                if oracle_diameter.command(message)[0] not in oracle_diameter.CONNECTION_COMMANDS}
+    sessions.discard(None)
+    # The script sends the A-leg's AAR at INVITE and the B-leg's at answer, so
+    # the second AAR the peer received is the B-leg's session.
+    aars = [oracle_diameter.session_id(message) for _, inbound, message in logged
+            if inbound and oracle_diameter.command(message) == (265, True)]
+    ctx.check("the peer saw two AARs (A-leg, then B-leg)", len(aars) == 2, f"{aars}")
+    if len(aars) != 2:
+        return
+    legs = (("A-leg", a_leg[0], sessions - {aars[1]},
+             {(265, True), (265, False), (258, True), (258, False), (272, True), (272, False), (271, True),
+              (271, False)}),
+            ("B-leg", b_leg[0], {aars[1]}, {(265, True), (265, False), (258, True), (258, False)}))
+    for name, (relative, doc), bound, wanted in legs:
+        path = os.path.join(ctx.spool_dir, relative)
+        failures, stats = oracle_diameter.compare(path, ctx.wire_path, log_path, ctx.diameter_port, bound)
+        ctx.note(f"diameter {name}: {stats}")
+        ctx.check(f"{name}: every Diameter message of its sessions is in the file, byte for byte, in order per "
+                  "direction, within 50 ms of the peer's time, on the wire's addresses; nothing else",
+                  not failures, "\n".join(failures[:12]))
+        ctx.check(f"{name}: the expected commands are all there (not vacuous)",
+                  wanted <= set(stats["commands"]), f"{stats['commands']}")
+        ctx.check(f"{name} sidecar counts the Diameter messages",
+                  doc.get("diameter_messages") == stats["spool"], f"{doc.get('diameter_messages')}")
+        # On 3868 tshark decodes it as Diameter by itself, as Wireshark will.
+        out, err = harness.run_tshark(path, ["-Y", "diameter", "-T", "fields", "-e", "diameter.Session-Id",
+                                             "-e", "diameter.cmd.code"])
+        rows = [line for line in out.splitlines() if line.strip()]
+        ctx.check(f"tshark decodes every Diameter message of the {name} file with no Decode As",
+                  len(rows) == stats["spool"], f"{len(rows)} {err[-300:]}")
+        verbose, _ = harness.run_tshark(path, ["-V"])
+        ctx.check(f"tshark: nothing malformed in the {name} file", "Malformed" not in verbose, "")
+    verify_media_file(ctx, info, POLICY_DEFAULT)

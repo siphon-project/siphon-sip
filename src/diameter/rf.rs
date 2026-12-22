@@ -291,6 +291,14 @@ pub async fn send_acr(
             &owned_session
         }
     };
+    // The call this record is about, by the SIP Call-ID it names
+    // (User-Session-Id): a captured call's file gets the session's ACR/ACA.
+    if let Some(sip_call_id) = params
+        .ims_data
+        .and_then(|data| data.user_session_id.as_deref())
+    {
+        crate::pcap_spool::bind_diameter(session_id, sip_call_id);
+    }
 
     let payload = encode_acr_payload(
         &config.origin_host,
