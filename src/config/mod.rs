@@ -45,7 +45,9 @@ pub use admin::{
 };
 pub use auth::{AkaCredential, AuthBackendType, AuthConfig, DatabaseAuthConfig, HttpAuthConfig};
 pub use b2bua::{B2buaConfig, InboundLimitConfig, SessionRefresher, SessionTimerConfig};
-pub use capture::{CaptureConfig, PcapCaptureConfig, PcapDefaultMode, PcapRetentionConfig};
+pub use capture::{
+    CaptureConfig, PcapCaptureConfig, PcapDefaultMode, PcapRetentionConfig, PcapSignalling,
+};
 pub use cdr::{CdrFileConfig, CdrHttpConfig, CdrSinkConfig, CdrSyslogConfig, CdrYamlConfig};
 pub use charging::{RfConfig, RoConfig};
 pub use control::{

@@ -109,6 +109,8 @@ async def on_invite_reply(request, reply):
     result = await diameter.rx_aar(
         framed_ip=source_ip,
         media_components=components,
+        # A captured call's pcap then holds the AAR/AAA, RAR and STR too.
+        call_id=call_id,
     )
     if result:
         await cache.store(QOS_CACHE, call_id, result["session_id"], ttl=QOS_TTL_SECS)

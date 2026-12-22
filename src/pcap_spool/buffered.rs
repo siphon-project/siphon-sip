@@ -76,6 +76,12 @@ pub(super) struct Buffered {
     spilled: bool,
     /// When the buffer last had nothing to lose: the open, or the last spill.
     clean_since: Instant,
+    /// The latest timestamp pushed, in microseconds since the epoch.
+    latest: u64,
+    /// A packet was pushed older than one before it: taps on several threads
+    /// (SIP, a Diameter connection) stamp, then queue, and can cross. The
+    /// records are put back in time order when they are taken.
+    out_of_order: bool,
 }
 
 impl Buffered {
@@ -89,12 +95,20 @@ impl Buffered {
             packets: 0,
             spilled: false,
             clean_since: Instant::now(),
+            latest: 0,
+            out_of_order: false,
         }
     }
 
     /// Append one packet stamped `timestamp`. Returns the bytes it took.
     pub(super) fn push(&mut self, timestamp: SystemTime, frame: &[u8]) -> usize {
         let since_epoch = timestamp.duration_since(UNIX_EPOCH).unwrap_or_default();
+        let stamp = since_epoch.as_secs() * 1_000_000 + u64::from(since_epoch.subsec_micros());
+        if stamp < self.latest {
+            self.out_of_order = true;
+        } else {
+            self.latest = stamp;
+        }
         let length = frame.len() as u32;
         let header = record_header(
             since_epoch.as_secs() as u32,
@@ -151,6 +165,9 @@ impl Buffered {
     }
 
     fn take(&mut self) -> Pending {
+        if std::mem::take(&mut self.out_of_order) {
+            self.records = in_time_order(&self.records);
+        }
         let packets = std::mem::take(&mut self.in_memory);
         Pending {
             directory: self.directory.clone(),
@@ -162,10 +179,75 @@ impl Buffered {
     }
 }
 
+/// `records` (libpcap records, native byte order) sorted by timestamp, equal
+/// ones in the order they came. A record cut short is kept, last.
+fn in_time_order(records: &[u8]) -> Vec<u8> {
+    let field = |at: usize| {
+        records.get(at..at + 4).map_or(0, |bytes| {
+            u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+        })
+    };
+    let mut spans = Vec::new();
+    let mut at = 0;
+    while at + 16 <= records.len() {
+        let end = (at + 16 + field(at + 8) as usize).min(records.len());
+        let stamp = u64::from(field(at)) * 1_000_000 + u64::from(field(at + 4));
+        spans.push((stamp, at, end));
+        at = end;
+    }
+    spans.sort_by_key(|(stamp, _, _)| *stamp);
+    let mut sorted = Vec::with_capacity(records.len());
+    for (_, start, end) in spans {
+        sorted.extend_from_slice(&records[start..end]);
+    }
+    sorted.extend_from_slice(&records[at..]);
+    sorted
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn packets_pushed_out_of_time_order_are_taken_in_it() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let mut capture = buffered(directory.path());
+        let at = |micros: u64| SystemTime::UNIX_EPOCH + Duration::from_micros(micros);
+        capture.push(at(1_000_002), &[2u8; 5]);
+        capture.push(at(1_000_001), &[1u8; 3]);
+        capture.push(at(2_000_000), &[3u8; 7]);
+        capture.push(at(1_000_002), &[4u8; 2]);
+        let pending = capture.into_pending();
+        let firsts: Vec<u8> = {
+            let mut found = Vec::new();
+            let mut offset = 0;
+            while offset < pending.records.len() {
+                let length = u32::from_ne_bytes(
+                    pending.records[offset + 8..offset + 12]
+                        .try_into()
+                        .expect("four bytes"),
+                ) as usize;
+                found.push(pending.records[offset + 16]);
+                offset += 16 + length;
+            }
+            found
+        };
+        assert_eq!(firsts, vec![1, 2, 4, 3], "by time, ties as they came");
+        assert_eq!(pending.packets, 4);
+    }
+
+    #[test]
+    fn packets_in_order_are_left_as_they_are() {
+        let records = {
+            let directory = tempfile::tempdir().expect("tempdir");
+            let mut capture = buffered(directory.path());
+            capture.push(SystemTime::UNIX_EPOCH + Duration::from_secs(1), &[1u8; 4]);
+            capture.push(SystemTime::UNIX_EPOCH + Duration::from_secs(2), &[2u8; 4]);
+            capture.into_pending().records
+        };
+        assert_eq!(in_time_order(&records), records);
+    }
 
     fn buffered(directory: &std::path::Path) -> Buffered {
         Buffered::new(

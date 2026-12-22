@@ -151,7 +151,12 @@ impl ServerHandshake {
         resolve: F,
     ) -> Result<(Arc<DiameterPeer>, AclMatch), HandshakeError>
     where
-        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        S: AsyncRead
+            + AsyncWrite
+            + Unpin
+            + Send
+            + crate::diameter::wire::ConnectionEndpoints
+            + 'static,
         F: FnOnce(&AclMatch, &str) -> CerDecision,
     {
         self.run_resolving(
@@ -174,7 +179,12 @@ impl ServerHandshake {
         resolve: F,
     ) -> Result<(Arc<DiameterPeer>, AclMatch), HandshakeError>
     where
-        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        S: AsyncRead
+            + AsyncWrite
+            + Unpin
+            + Send
+            + crate::diameter::wire::ConnectionEndpoints
+            + 'static,
         F: FnOnce(&AclMatch, &str) -> Fut,
         Fut: std::future::Future<Output = CerDecision>,
     {
@@ -290,7 +300,8 @@ impl ServerHandshake {
             }
         }
 
-        let admitted = peer::spawn_connection_tasks(conn_config, stream, incoming_tx);
+        let endpoints = stream.endpoints();
+        let admitted = peer::spawn_connection_tasks_on(conn_config, stream, incoming_tx, endpoints);
         admitted.set_remote_identity(&asserted, peer::identity_avp(&cer.avps, "Origin-Realm"));
         info!(
             tenant = %acl_match.tenant,

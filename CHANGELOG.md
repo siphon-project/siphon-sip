@@ -13,11 +13,18 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Added
+
+- Per-call pcap: the Diameter sessions of a captured call are written into its file, in time order with the SIP and media. A session is bound to the call by `diameter.rx_aar(call_id=...)` and `diameter.send_request(call_id=...)`, or by the `User-Session-Id` of an Ro or Rf request (`call.ro_authorize()`, automatic Rf, `ro_ccr_*`/`rf_acr_*` with `user_session_id=`); every message of its Session-Id is written from then on, either way, framed as TCP or as real SCTP (PPID 46, CRC32c) on the connection's addresses. Key material (XRES, CK, IK, KASME, SRES, Kc, NAF keys, EAP MSK) is zeroed. On by default; `capture.pcap.include: []` turns it off. The sidecar gains `diameter_messages`.
+
 ### Changed
 
 - SBI: the client speaks HTTP/2, as TS 29.500 §5.2 requires: `h2` by ALPN on `https`, h2c with prior knowledge on `http`. It spoke HTTP/1.1 only, which a PCF, BSF or SCP that serves HTTP/2 alone refused. A producer that only speaks HTTP/1.1 now needs `sbi.http_version: "1.1"`.
 
 ### Fixed
+
+- Per-call pcap: frames that taps on different threads queued out of time order are written in time order.
+- Diameter: an inbound request reaching `@diameter.on_request` on a client connection named its peer by the configured host and `tcp`; it now carries the socket's address and its real transport (`sctp` for an SCTP association).
 
 - SBI: the plain `sbi.notif_listen` listener accepts HTTP/2 (h2c with prior knowledge) next to HTTP/1.1. It took HTTP/1.1 only, so a PCF sending its notifications over HTTP/2 to an `http` notification URI never reached `@sbi.on_event` or `@sbi.on_terminate`. The TLS listener already negotiated `h2`.
 

@@ -26,8 +26,12 @@ RUNS_ROOT = os.environ.get("PCAP_E2E_RUNS", os.path.join(REPO, "target", "pcap-e
 
 SIP_PORT_LO, SIP_PORT_HI = 15000, 16999
 MEDIA_PORT_LO, MEDIA_PORT_HI = 20000, 25999
+# The Diameter peer sits on the IANA port, so Wireshark decodes the files as
+# Diameter with no Decode As; only the Diameter case starts it.
+DIAMETER_PORT = 3868
 CAPTURE_FILTER = (
-    f"(udp or tcp) and (portrange {SIP_PORT_LO}-{SIP_PORT_HI} or portrange {MEDIA_PORT_LO}-{MEDIA_PORT_HI})"
+    f"(udp or tcp) and (portrange {SIP_PORT_LO}-{SIP_PORT_HI} or portrange {MEDIA_PORT_LO}-{MEDIA_PORT_HI}"
+    f" or port {DIAMETER_PORT})"
 )
 
 # loopback aliases: a distinct address per role makes a wrong address observable
@@ -108,6 +112,11 @@ class Ctx:
     @property
     def uac_port(self):
         return self.sip_base + 4
+
+    @property
+    def diameter_port(self):
+        """The rig's Diameter peer, on the IANA Diameter port (RFC 6733)."""
+        return DIAMETER_PORT
 
     # control / metrics ports stay outside the capture filter ranges
     @property
@@ -204,6 +213,22 @@ class Ctx:
         proc = self._spawn(label, [self.siphon_bin, "-c", config_path], env=environment)
         self.wait_http(self.metrics_port, "/metrics", proc, 25)
         return proc
+
+    def start_diameter_peer(self):
+        """The stdlib PCRF/OCS/CDF (diameter_peer.py) on 127.0.0.1, logging every
+        message it reads and writes to diameter.jsonl."""
+        proc = self._spawn("diameter_peer", [sys.executable, "-I", os.path.join(HERE, "diameter_peer.py"),
+                                             "127.0.0.1", str(self.diameter_port), self.path("diameter.jsonl")])
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            try:
+                socket.create_connection(("127.0.0.1", self.diameter_port), timeout=0.5).close()
+                return proc
+            except OSError:
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.1)
+        raise RuntimeError("diameter peer did not start")
 
     def start_engine(self, extra=None, label="engine", node_id="e2e-node"):
         config = {

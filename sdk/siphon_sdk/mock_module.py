@@ -11803,6 +11803,7 @@ class MockDiameter:
                mcptt_identifier: Optional[str] = None,
                mcvideo_identifier: Optional[str] = None,
                reservation_priority: Optional[int] = None,
+               call_id: Optional[str] = None,
                ) -> Awaitable[Optional[dict]]:
         """Send an Rx AA-Request for QoS resource reservation.
 
@@ -11878,6 +11879,10 @@ class MockDiameter:
                 ``None`` sends none, which the PCRF reads as ``0``. The same
                 int given to ``sbi.create_session(res_prio=...)`` goes out as
                 ``PRIO_<n+1>``.
+            call_id: The SIP Call-ID of the call the session is for. Not
+                sent: when that call is captured (``capture.pcap``), the
+                session's messages from this AAR on (the AAA, the PCRF's RAR
+                and ASR, the STR) are written into the call's pcap.
 
         The three mission critical arguments are accepted on a modification
         too (``session_id`` set). That is how a priority change, such as a
@@ -11949,6 +11954,7 @@ class MockDiameter:
             "mcptt_identifier": mcptt_identifier,
             "mcvideo_identifier": mcvideo_identifier,
             "reservation_priority": reservation_priority,
+            "call_id": call_id,
         })
 
         async def _send() -> Optional[dict]:
@@ -13336,8 +13342,14 @@ class MockDiameter:
     async def send_request(self, command: str, application: str,
                      peer: Optional[str] = None,
                      timeout_ms: int = 10_000,
+                     call_id: Optional[str] = None,
                      **avps: Any) -> Optional[dict]:
         """Generic Diameter request by spec name.
+
+        ``call_id`` is the SIP Call-ID of the call the request is for. It is
+        not sent: when that call is captured (``capture.pcap``), the request,
+        its answer and anything else of its Session-Id are written into the
+        call's pcap.
 
         Each keyword is an AVP by its ``snake_case`` name, with a value of the
         AVP's type: ``str``, ``int``, ``bytes``, Unix seconds for a Time AVP,
@@ -13357,6 +13369,7 @@ class MockDiameter:
             "application": application,
             "peer": peer,
             "timeout_ms": timeout_ms,
+            "call_id": call_id,
             "avps": dict(avps),
         })
         if not hasattr(self, "_generic_responses"):

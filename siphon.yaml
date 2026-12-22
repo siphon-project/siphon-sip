@@ -1884,6 +1884,10 @@ auth:
 #                                           # a new capture is refused at 3/4 of the queue (or a full
 #                                           # finisher backlog), and a call whose capture cannot open counts in
 #                                           # siphon_pcap_spool_uncaptured_calls_total
+#     include: [diameter]                   # signalling besides SIP in a captured call's file:
+#                                           # the Diameter sessions bound to the call (Rx with
+#                                           # call_id=, Ro/Rf by User-Session-Id), key material
+#                                           # zeroed; [] keeps the file SIP and media only
 
 # ---------------------------------------------------------------------------
 # Server identity headers

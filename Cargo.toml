@@ -432,5 +432,5 @@ systemctl daemon-reload
 """
 
 [[bench]]
-name = "pcap_spool_tap"     # per-call pcap spool: the tap on every SIP message, gate off, on with a miss, on with a hit
+name = "pcap_spool_tap"     # per-call pcap spool: the SIP and Diameter taps, gate off, on with a miss, on with a hit; secret masking
 harness = false

@@ -234,6 +234,8 @@ pub struct DiameterPeer {
     /// Wakes the writer to flush what is queued and close (an answer to a
     /// Disconnect-Peer-Request has to leave before the socket does).
     flush_close: Arc<Notify>,
+    /// The socket's addresses and transport, when it is on one.
+    endpoints: Option<crate::diameter::wire::Endpoints>,
 }
 
 /// `remote_disconnect_cause` before a Disconnect-Peer-Request has arrived.
@@ -426,6 +428,11 @@ impl DiameterPeer {
         };
         self.shutdown();
         outcome
+    }
+
+    /// The connection's addresses and transport, when it is on a socket.
+    pub fn endpoints(&self) -> Option<crate::diameter::wire::Endpoints> {
+        self.endpoints
     }
 
     /// The Origin-Host the other end gave in the capabilities exchange.
@@ -630,6 +637,7 @@ impl DiameterPeer {
             watchdog: std::sync::Mutex::new(Watchdog::new(reopen_watchdog_answers)),
             watchdog_state: AtomicU8::new(WatchdogState::Okay.as_u8()),
             flush_close: Arc::new(Notify::new()),
+            endpoints: None,
         }
     }
 
@@ -835,12 +843,29 @@ async fn shutdown_requested(receiver: &mut watch::Receiver<bool>) {
     let _ = receiver.wait_for(|requested| *requested).await;
 }
 
-/// Spawn reader, writer, and watchdog tasks for an established connection.
-/// Returns the peer handle. Shared between client and server modes.
+/// Spawn reader, writer, and watchdog tasks for an established connection
+/// on an in-process stream (the tests' duplex pipes): nothing is tapped.
+#[cfg(test)]
 pub(crate) fn spawn_connection_tasks<S>(
     config: PeerConfig,
     stream: S,
     incoming_tx: mpsc::Sender<IncomingRequest>,
+) -> Arc<DiameterPeer>
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    spawn_connection_tasks_on(config, stream, incoming_tx, None)
+}
+
+/// Spawn reader, writer, and watchdog tasks for an established connection.
+/// Returns the peer handle. Shared between client and server modes.
+/// `endpoints` are the socket's addresses, which the per-call pcap frames the
+/// messages with; without them (an in-process stream) none is tapped.
+pub(crate) fn spawn_connection_tasks_on<S>(
+    config: PeerConfig,
+    stream: S,
+    incoming_tx: mpsc::Sender<IncomingRequest>,
+    endpoints: Option<crate::diameter::wire::Endpoints>,
 ) -> Arc<DiameterPeer>
 where
     S: AsyncRead + AsyncWrite + Send + 'static,
@@ -872,6 +897,7 @@ where
         watchdog: std::sync::Mutex::new(Watchdog::new(config.lifecycle.reopen_watchdog_answers)),
         watchdog_state: AtomicU8::new(WatchdogState::Okay.as_u8()),
         flush_close: Arc::new(Notify::new()),
+        endpoints,
     });
     crate::diameter::lifecycle::register(&peer);
 
@@ -889,6 +915,9 @@ where
                     // Whatever is queued (the DPA that answers a DPR) leaves
                     // before the socket closes.
                     while let Ok(data) = write_rx.try_recv() {
+                        if let Some(endpoints) = &endpoints {
+                            crate::pcap_spool::tap_diameter(true, endpoints, &data);
+                        }
                         if tokio::time::timeout(WRITE_TIMEOUT, writer.write_all(&data))
                             .await
                             .map_or(true, |written| written.is_err())
@@ -901,6 +930,9 @@ where
                 msg = write_rx.recv() => {
                     match msg {
                         Some(data) => {
+                            if let Some(endpoints) = &endpoints {
+                                crate::pcap_spool::tap_diameter(true, endpoints, &data);
+                            }
                             match tokio::time::timeout(
                                 WRITE_TIMEOUT,
                                 writer.write_all(&data),
@@ -945,6 +977,9 @@ where
                 result = codec::read_diameter_message(&mut reader) => {
                     match result {
                         Ok(msg_bytes) => {
+                            if let Some(endpoints) = &endpoints {
+                                crate::pcap_spool::tap_diameter(false, endpoints, &msg_bytes);
+                            }
                             let decoded = match codec::decode_diameter(&msg_bytes) {
                                 Some(d) => d,
                                 None => {
@@ -1197,7 +1232,8 @@ pub async fn connect_with_transport(
     );
 
     let (incoming_tx, incoming_rx) = mpsc::channel::<IncomingRequest>(dispatch_queue_capacity());
-    let peer = spawn_connection_tasks(config, stream, incoming_tx);
+    let endpoints = crate::diameter::wire::ConnectionEndpoints::endpoints(&stream);
+    let peer = spawn_connection_tasks_on(config, stream, incoming_tx, endpoints);
     peer.set_remote_identity(
         identity_avp(&cea.avps, "Origin-Host"),
         identity_avp(&cea.avps, "Origin-Realm"),
@@ -1300,7 +1336,8 @@ pub async fn accept(
     info!("Diameter: sent CEA to {} (result=2001)", peer_addr);
 
     let (incoming_tx, incoming_rx) = mpsc::channel::<IncomingRequest>(dispatch_queue_capacity());
-    let peer = spawn_connection_tasks(config, stream, incoming_tx);
+    let endpoints = crate::diameter::wire::ConnectionEndpoints::endpoints(&stream);
+    let peer = spawn_connection_tasks_on(config, stream, incoming_tx, endpoints);
     peer.set_remote_identity(
         identity_avp(&cer.avps, "Origin-Host"),
         identity_avp(&cer.avps, "Origin-Realm"),

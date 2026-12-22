@@ -28,6 +28,7 @@ use super::media::{
 use super::naming::capture_file_name;
 use crate::transport::Transport;
 
+mod signalling;
 mod writer;
 use writer::Worker;
 
@@ -78,6 +79,9 @@ pub struct SpoolSettings {
     pub modes: super::file::FileModes,
     /// The media half: defaults, per-kind policy, merge.
     pub media: MediaSettings,
+    /// Whether the Diameter sessions bound to a captured call are written
+    /// into its file (`capture.pcap.include`).
+    pub include_diameter: bool,
 }
 
 /// Where siphon's own end of a message is, for the synthetic headers.
@@ -170,6 +174,9 @@ pub struct CallPcap {
     media_refused: AtomicBool,
     /// A script's `capture_stop()`: nothing more is taken, in flight or not.
     stopped: AtomicBool,
+    /// The Diameter Session-Ids bound to this capture, so they are unbound
+    /// when it closes. `None` once it has: a late bind is refused.
+    diameter_sessions: Mutex<Option<Vec<String>>>,
 }
 
 impl CallPcap {
@@ -357,6 +364,9 @@ enum Command {
         destination: SocketAddr,
         transport: Transport,
         payload: Bytes,
+        /// A Diameter message rather than SIP: framed as its connection is
+        /// and counted apart in the sidecar.
+        diameter: bool,
     },
     End {
         call_id: u64,
@@ -390,6 +400,10 @@ enum Command {
 /// State shared by the SIP path and the writer thread.
 pub(super) struct Shared {
     calls: DashMap<String, Arc<CallPcap>>,
+    /// Diameter Session-Id to the capture its messages go to.
+    diameter_bindings: DashMap<String, Arc<CallPcap>>,
+    /// Entries in `diameter_bindings`, read without touching the map.
+    diameter_bound: AtomicUsize,
     pub(super) settings: SpoolSettings,
     /// `settings.default_on`, switchable so a test can run both defaults in
     /// one process.
@@ -563,6 +577,8 @@ impl Spool {
         let (sender, receiver) = flume::bounded(settings.queue_messages + CONTROL_HEADROOM);
         let shared = Arc::new(Shared {
             calls: DashMap::new(),
+            diameter_bindings: DashMap::new(),
+            diameter_bound: AtomicUsize::new(0),
             default_on: AtomicBool::new(settings.default_on),
             default_media: AtomicBool::new(settings.media.default_media),
             settings,
@@ -1130,6 +1146,7 @@ impl Spool {
                     media_requested: AtomicBool::new(false),
                     media_refused: AtomicBool::new(false),
                     stopped: AtomicBool::new(false),
+                    diameter_sessions: Mutex::new(Some(Vec::new())),
                 });
                 call.take_hold(branch);
                 call.group().add(&call);
@@ -1191,6 +1208,7 @@ impl Spool {
                     media_requested: AtomicBool::new(false),
                     media_refused: AtomicBool::new(false),
                     stopped: AtomicBool::new(false),
+                    diameter_sessions: Mutex::new(Some(Vec::new())),
                 });
                 leg.take_hold(None);
                 group.add(&leg);
@@ -1414,6 +1432,7 @@ impl Spool {
             destination,
             transport,
             payload: payload.clone(),
+            diameter: false,
         });
         if !queued {
             call.dropped.fetch_add(1, Ordering::Relaxed);
