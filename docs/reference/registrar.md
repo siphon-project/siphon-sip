@@ -70,7 +70,11 @@ registrar:
 - Except over IPsec: a REGISTER that arrived over a security association
   (sec-agree, TS 33.203) is capped at `registrar.max_expires` like any other
   contact, because the SA's hard lifetime follows the grant and would otherwise
-  run for days. It is still a push binding (Feature-Caps, asleep on close). An
+  run for days. At an S-CSCF the SA is the P-CSCF's, so a REGISTER whose
+  `Authorization` carries `integrity-protected="yes"` (TS 24.229 §5.4.1.2.2,
+  the P-CSCF's mark for one received over its SA) is capped the same way. Only
+  `"yes"` counts: `"no"`, `tls-yes`, `tls-pending`, `ip-assoc-yes`,
+  `ip-assoc-pending` and `auth-done` keep the push lifetime. It is still a push binding (Feature-Caps, asleep on close). An
   IMS UE's binding already outlives a closed flow through its SA, and woken by
   a push it registers again with fresh SAs.
 - When its connection closes it is kept **asleep**: no flow, so nothing is sent

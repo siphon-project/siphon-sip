@@ -34,6 +34,12 @@ fn registrar(push: bool) -> Arc<Registrar> {
 }
 
 fn register(contacts: &[&str]) -> PyRequest {
+    register_marked(contacts, None)
+}
+
+/// [`register`] as a P-CSCF forwards it: an `Authorization` carrying
+/// `integrity-protected="<mark>"` (TS 24.229 §5.2.2.1).
+fn register_marked(contacts: &[&str], integrity_protected: Option<&str>) -> PyRequest {
     let mut builder = SipMessageBuilder::new()
         .request(Method::Register, SipUri::new("example.com".to_string()))
         .via("SIP/2.0/TCP 198.51.100.20:40000;branch=z9hG4bK-push".to_string())
@@ -43,6 +49,15 @@ fn register(contacts: &[&str]) -> PyRequest {
         .cseq("1 REGISTER".to_string());
     for contact in contacts {
         builder = builder.header("Contact", (*contact).to_string());
+    }
+    if let Some(mark) = integrity_protected {
+        builder = builder.header(
+            "Authorization",
+            format!(
+                "Digest username=\"001010000000001@example.com\", realm=\"example.com\", \
+                 nonce=\"\", uri=\"sip:example.com\", response=\"\", integrity-protected=\"{mark}\""
+            ),
+        );
     }
     let message = builder
         .header("Expires", "604800".to_string())
@@ -269,4 +284,43 @@ fn an_ipsec_protected_push_binding_is_granted_at_most_max_expires() {
         reply_header(&mut request, "Feature-Caps").as_deref(),
         Some("*;+sip.pns=\"apns\";+sip.pns=\"fcm\"")
     );
+}
+
+/// At the S-CSCF the SA is the P-CSCF's, so the REGISTER says it rode one
+/// through the mark the P-CSCF forwards: `integrity-protected="yes"` (TS
+/// 24.229 §5.4.1.2.2) caps a push binding at `registrar.max_expires`, because
+/// the P-CSCF re-pins that SA to the grant. No mark, `"no"`, or a mark for
+/// anything but a sec-agree IPsec SA (`tls-yes`) leaves the push lifetime.
+/// Nothing is re-pinned here: the S-CSCF holds no SA.
+#[test]
+fn a_p_cscf_integrity_protected_register_is_capped_like_a_protected_flow() {
+    use super::protected_grant::test_hooks::REPINNED;
+
+    for (mark, granted) in [
+        (Some("yes"), 3600),
+        (Some("no"), 604_800),
+        (None, 604_800),
+        (Some("tls-yes"), 604_800),
+    ] {
+        let registrar = registrar(true);
+        let py_registrar = PyRegistrar::new(Arc::clone(&registrar));
+        let mut request = register_marked(&[APP], mark);
+        REPINNED.with(|repinned| repinned.set(None));
+
+        assert!(py_registrar
+            .save(&mut request, false, vec![], None)
+            .expect("answered"));
+
+        let contacts = registrar.lookup(AOR);
+        assert_eq!(
+            contacts[0].expires_secs, granted,
+            "integrity-protected={mark:?}"
+        );
+        assert!(registrar.is_push_binding(&contacts[0]), "{mark:?}");
+        assert_eq!(
+            REPINNED.with(std::cell::Cell::get),
+            None,
+            "{mark:?}: no SA here"
+        );
+    }
 }

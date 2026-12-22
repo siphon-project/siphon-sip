@@ -765,6 +765,8 @@ impl PyRegistrar {
         let mut granted_expires = 0u32;
         let mut push_contact = false;
         let protected_flow = protected_grant::protected_flow(request);
+        let ipsec_protected =
+            protected_flow.is_some() || protected_grant::forwarded_over_ipsec(&message);
         let mut updates = Vec::new();
 
         for nameaddr in parsed_contacts {
@@ -773,9 +775,7 @@ impl PyRegistrar {
 
             // This registrar owns the grant, so its cap applies: `max_expires`,
             // or `push.max_expires` for an RFC 8599 push binding not on an SA.
-            let cap = self
-                .inner
-                .grant_cap(&nameaddr.uri, protected_flow.is_some());
+            let cap = self.inner.grant_cap(&nameaddr.uri, ipsec_protected);
             let capped = std::cmp::min(expires, cap);
             granted_expires = std::cmp::max(granted_expires, capped);
             push_contact |= capped > 0 && self.inner.is_push_uri(&nameaddr.uri);
