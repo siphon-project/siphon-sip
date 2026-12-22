@@ -1,29 +1,11 @@
 //! The static bearer token on the wire, in the header the configuration names.
 use super::{SbiBearerHeader, SbiConfig, SbiManager};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// One request's head, as a loopback server received it, lower-cased.
-async fn request_head(header: SbiBearerHeader, name: &str) -> String {
+/// One request's headers, as a loopback producer received them.
+async fn request_headers(header: SbiBearerHeader, name: &str) -> http::HeaderMap {
     let path = std::env::temp_dir().join(format!("sbi-bearer-{}-{name}", std::process::id()));
     std::fs::write(&path, "t0ken-value\n").expect("token file");
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("loopback listener");
-    let address = listener.local_addr().expect("listener address");
-    let server = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.expect("one connection");
-        let mut head = Vec::new();
-        let mut byte = [0u8; 1];
-        while !head.ends_with(b"\r\n\r\n") {
-            stream.read_exact(&mut byte).await.expect("request bytes");
-            head.push(byte[0]);
-        }
-        stream
-            .write_all(b"HTTP/1.1 204 No Content\r\ncontent-length: 0\r\n\r\n")
-            .await
-            .expect("response");
-        String::from_utf8_lossy(&head).to_ascii_lowercase()
-    });
+    let (address, mut received) = super::test_server::spawn().await;
     let manager = SbiManager::new(SbiConfig {
         bearer_token_file: Some(path.to_string_lossy().into_owned()),
         bearer_token_header: header,
@@ -39,27 +21,31 @@ async fn request_head(header: SbiBearerHeader, name: &str) -> String {
         .send()
         .await
         .expect("request sent");
-    let head = server.await.expect("server");
+    let request = received.recv().await.expect("one request");
     let _ = std::fs::remove_file(&path);
-    head
+    request.headers
 }
 
 #[tokio::test]
 async fn the_token_is_sent_in_authorization_by_default() {
-    let head = request_head(SbiBearerHeader::Authorization, "authorization").await;
-    assert!(
-        head.contains("\r\nauthorization: bearer t0ken-value\r\n"),
-        "{head}"
+    let headers = request_headers(SbiBearerHeader::Authorization, "authorization").await;
+    assert_eq!(
+        headers.get("authorization").map(|value| value.as_bytes()),
+        Some(b"Bearer t0ken-value".as_slice()),
+        "{headers:?}"
     );
-    assert!(!head.contains("proxy-authorization"), "{head}");
+    assert!(!headers.contains_key("proxy-authorization"), "{headers:?}");
 }
 
 #[tokio::test]
 async fn a_token_for_the_scp_is_sent_in_proxy_authorization() {
-    let head = request_head(SbiBearerHeader::ProxyAuthorization, "proxy").await;
-    assert!(
-        head.contains("\r\nproxy-authorization: bearer t0ken-value\r\n"),
-        "{head}"
+    let headers = request_headers(SbiBearerHeader::ProxyAuthorization, "proxy").await;
+    assert_eq!(
+        headers
+            .get("proxy-authorization")
+            .map(|value| value.as_bytes()),
+        Some(b"Bearer t0ken-value".as_slice()),
+        "{headers:?}"
     );
-    assert!(!head.contains("\r\nauthorization:"), "{head}");
+    assert!(!headers.contains_key("authorization"), "{headers:?}");
 }

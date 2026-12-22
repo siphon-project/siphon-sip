@@ -38,6 +38,18 @@ matches = isc.evaluate(
 5G Service-Based Interface — N5/Npcf policy authorization plus Nbsf_Management
 PCF discovery.
 
+### HTTP version
+
+The SBI client speaks HTTP/2, the protocol TS 29.500 §5.2 mandates: `h2` by
+ALPN on `https` URLs, and h2c with prior knowledge on `http` URLs (no HTTP/1.1
+Upgrade). A producer or SCP that does not speak HTTP/2 refuses the connection
+rather than falling back. For one that only speaks HTTP/1.1:
+
+```yaml
+sbi:
+  http_version: "1.1"   # default: "2"
+```
+
 ### Outbound TLS
 
 Use HTTPS endpoint URLs for TLS on SBI (TS 33.501 clause 13.1). The optional
@@ -120,6 +132,9 @@ Rust consumers must supply their peer URLs in `SbiConfig` for this validation.
 ### PCF callbacks
 
 The PCF calls back on the address in `sbi.notif_listen` (plain HTTP by default).
+The listener takes HTTP/2 and HTTP/1.1 on the same port: by ALPN with
+`notif_tls`, and on plain TCP by the connection preface (h2c with prior
+knowledge, as TS 29.500 §5.2 has a PCF send it).
 Advertise the externally reachable callback base as `notif_uri`; the PCF appends the
 TS 29.514 suffix for each callback, so one listener serves both.
 

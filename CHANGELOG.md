@@ -13,6 +13,14 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Changed
+
+- SBI: the client speaks HTTP/2, as TS 29.500 §5.2 requires: `h2` by ALPN on `https`, h2c with prior knowledge on `http`. It spoke HTTP/1.1 only, which a PCF, BSF or SCP that serves HTTP/2 alone refused. A producer that only speaks HTTP/1.1 now needs `sbi.http_version: "1.1"`.
+
+### Fixed
+
+- SBI: the plain `sbi.notif_listen` listener accepts HTTP/2 (h2c with prior knowledge) next to HTTP/1.1. It took HTTP/1.1 only, so a PCF sending its notifications over HTTP/2 to an `http` notification URI never reached `@sbi.on_event` or `@sbi.on_terminate`. The TLS listener already negotiated `h2`.
+
 ## [1.25.3] — 2026-12-21
 
 ### Fixed

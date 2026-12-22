@@ -110,6 +110,10 @@ impl LoadedTls {
         timeout: std::time::Duration,
     ) -> Result<reqwest::Client, String> {
         let mut builder = reqwest::Client::builder().timeout(timeout);
+        builder = match config.http_version {
+            super::SbiHttpVersion::Http2 => builder.http2_prior_knowledge(),
+            super::SbiHttpVersion::Http11 => builder.http1_only(),
+        };
         if let Some(tls) = &config.tls {
             builder = builder.tls_built_in_root_certs(tls.trust_public_roots);
         }

@@ -332,6 +332,11 @@ pub struct SbiYamlConfig {
     /// `proxy-authorization` (a token for the SCP).
     #[serde(default)]
     pub bearer_token_header: crate::sbi::SbiBearerHeader,
+    /// The HTTP version the SBI client speaks: "2" (default, TS 29.500 §5.2:
+    /// h2c with prior knowledge on http, h2 by ALPN on https) or "1.1" for a
+    /// producer or SCP that only speaks HTTP/1.1.
+    #[serde(default)]
+    pub http_version: crate::sbi::SbiHttpVersion,
     /// Outbound SBI TLS trust anchors and optional client identity.
     pub tls: Option<crate::sbi::SbiTlsConfig>,
     /// NRF discovery endpoint URL.
@@ -391,6 +396,7 @@ impl SbiYamlConfig {
                 .clone()
                 .filter(|path| !path.trim().is_empty()),
             bearer_token_header: self.bearer_token_header,
+            http_version: self.http_version,
             npcf_url: self.npcf_url.clone(),
             bsf_url: self.bsf_url.clone(),
             nchf_url: self.nchf_url.clone(),
