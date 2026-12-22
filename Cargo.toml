@@ -116,8 +116,9 @@ serde-saphyr = { version = "2.0.0", default-features = false, features = ["deser
 serde_path_to_error = "0.1.20"
 clap = { version = "4", features = ["derive"] }
 
-# HTTP client (APIBAN, HTTP auth backend)
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json", "multipart", "stream"] }
+# HTTP client (APIBAN, HTTP auth backend, SBI). `http2` is the SBI transport
+# (TS 29.500 §5.2); it adds an edge to `h2`, already in the tree via hyper.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json", "multipart", "stream", "http2"] }
 
 # Crypto (Milenage AKA key derivation for IMS IPsec)
 aes = "0.9"

@@ -74,7 +74,7 @@ pub fn rf_timestamps_for_session(
 }
 
 /// Spawn ACR-EVENT for an INVITE that got a final non-2xx (TS 32.260
-/// §5.2.2.1 — "unsuccessful session establishment").
+/// §5.2 — "unsuccessful session establishment").
 ///
 /// This is the only Rf record a failed call ever produces: no accounting
 /// session is opened, so there is no START/STOP pair, and it is the only place

@@ -3,7 +3,6 @@
 use siphon::config::SbiYamlConfig;
 use siphon::sbi::{SbiConfig, SbiManager};
 use std::{sync::Arc, time::Duration};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_rustls::rustls;
 
 fn parse(yaml: &str) -> Result<SbiYamlConfig, serde_saphyr::Error> {
@@ -157,27 +156,42 @@ async fn private_ca_mutual_tls() {
     let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots))
         .build()
         .unwrap();
-    let server = rustls::ServerConfig::builder()
+    let mut server = rustls::ServerConfig::builder()
         .with_client_cert_verifier(verifier)
         .with_single_cert(
             vec![pki.server.der().clone()],
             rustls::pki_types::PrivatePkcs8KeyDer::from(pki.server_key.serialize_der()).into(),
         )
         .unwrap();
+    server.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("https://{}/", listener.local_addr().unwrap());
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server));
+    let (versions, mut negotiated) = tokio::sync::mpsc::unbounded_channel();
     let task = tokio::spawn(async move {
         loop {
             let (tcp, _) = listener.accept().await.unwrap();
             let acceptor = acceptor.clone();
+            let versions = versions.clone();
             tokio::spawn(async move {
-                if let Ok(mut stream) = acceptor.accept(tcp).await {
-                    let mut buf = [0; 4096];
-                    if stream.read(&mut buf).await.is_ok() {
-                        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
-                    }
-                }
+                let Ok(stream) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                let alpn = stream.get_ref().1.alpn_protocol().map(<[u8]>::to_vec);
+                let service = hyper::service::service_fn(
+                    move |request: http::Request<hyper::body::Incoming>| {
+                        let _ = versions.send((alpn.clone(), request.version()));
+                        async {
+                            http::Response::builder()
+                                .body(http_body_util::Full::new(bytes::Bytes::from_static(b"ok")))
+                        }
+                    },
+                );
+                let _ = hyper_util::server::conn::auto::Builder::new(
+                    hyper_util::rt::TokioExecutor::new(),
+                )
+                .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
+                .await;
             });
         }
     });
@@ -193,6 +207,11 @@ async fn private_ca_mutual_tls() {
     assert_eq!(
         client.get(&url).send().await.unwrap().text().await.unwrap(),
         "ok"
+    );
+    // TS 29.500 §5.2: h2 by ALPN on https.
+    assert_eq!(
+        negotiated.try_recv().unwrap(),
+        (Some(b"h2".to_vec()), http::Version::HTTP_2)
     );
     assert!(no_identity.client().get(&url).send().await.is_err());
     assert!(public.client().get(&url).send().await.is_err());

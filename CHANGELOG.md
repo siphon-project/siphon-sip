@@ -13,6 +13,14 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Changed
+
+- SBI: the client speaks HTTP/2, as TS 29.500 §5.2 requires: `h2` by ALPN on `https`, h2c with prior knowledge on `http`. It spoke HTTP/1.1 only, which a PCF, BSF or SCP that serves HTTP/2 alone refused. A producer that only speaks HTTP/1.1 now needs `sbi.http_version: "1.1"`.
+
+### Fixed
+
+- SBI: the plain `sbi.notif_listen` listener accepts HTTP/2 (h2c with prior knowledge) next to HTTP/1.1. It took HTTP/1.1 only, so a PCF sending its notifications over HTTP/2 to an `http` notification URI never reached `@sbi.on_event` or `@sbi.on_terminate`. The TLS listener already negotiated `h2`.
+
 ## [1.25.3] — 2026-12-21
 
 ### Fixed
@@ -12782,7 +12790,7 @@ _Codename: kees._
   either, so an unanswered or rejected call was simply absent from the stream —
   and since `Cause-Code` was hard-set to 0 on every STOP, no record anywhere
   distinguished a successful call from a failed one. Unsuccessful session
-  establishment now emits ACR-EVENT per TS 32.260 §5.2.2.1, carrying the ICID and
+  establishment now emits ACR-EVENT per TS 32.260 §5.2, carrying the ICID and
   the SIP status as a negative `Cause-Code` (TS 32.299 §7.2.35). 401/407 are
   excluded — the UA re-sends against a challenge and the retry is the same call
   attempt — while 487 is included, a caller who hung up during alerting being a

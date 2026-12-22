@@ -1,4 +1,8 @@
 //! Startup TLS material and per-connection serving for PCF notifications.
+//!
+//! Both listeners serve HTTP/2 and HTTP/1.1 on one port: TLS by ALPN, plain
+//! TCP by the connection preface (h2c with prior knowledge, TS 29.500
+//! §5.2), which is what a PCF sends on an `http` notification URI.
 use std::{sync::Arc, time::Duration};
 
 use axum::Router;
@@ -109,6 +113,29 @@ pub(super) async fn serve(listener: TcpListener, app: Router, acceptor: TlsAccep
                 .await
             {
                 debug!(%peer, %error, "SBI TLS connection failed");
+            }
+        });
+    }
+}
+
+/// Serve plain TCP, HTTP/2 (h2c prior knowledge) or HTTP/1.1 per connection.
+pub(super) async fn serve_plain(listener: TcpListener, app: Router) {
+    loop {
+        let (stream, peer) = match listener.accept().await {
+            Ok(connection) => connection,
+            Err(error) => {
+                warn!(%error, "SBI accept failed");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let service = TowerToHyperService::new(app.clone());
+        tokio::spawn(async move {
+            if let Err(error) = Builder::new(TokioExecutor::new())
+                .serve_connection(TokioIo::new(stream), service)
+                .await
+            {
+                debug!(%peer, %error, "SBI connection failed");
             }
         });
     }

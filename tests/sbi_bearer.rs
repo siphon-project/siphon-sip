@@ -9,7 +9,6 @@ use siphon::{
     },
 };
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn parse(yaml: &str) -> SbiYamlConfig {
     serde_saphyr::from_str(yaml).unwrap()
@@ -127,44 +126,7 @@ async fn wire_npcf_nbsf_defaults_explicit_override_and_cached_token() {
         let manager = SbiManager::new(parse(&yaml).to_sbi_config()).unwrap();
         std::fs::remove_file(path).unwrap();
         let bsf_http = manager.client_with_timeout(Duration::from_secs(2)).unwrap();
-        let server = tokio::spawn(async move {
-            for index in 0..3 {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut bytes = Vec::new();
-                loop {
-                    let mut buffer = [0; 1024];
-                    let read = socket.read(&mut buffer).await.unwrap();
-                    assert_ne!(read, 0);
-                    bytes.extend_from_slice(&buffer[..read]);
-                    if bytes.windows(4).any(|part| part == b"\r\n\r\n") {
-                        break;
-                    }
-                }
-                let request = String::from_utf8(bytes).unwrap().to_ascii_lowercase();
-                let auth: Vec<_> = request
-                    .lines()
-                    .filter(|line| line.starts_with("authorization:"))
-                    .collect();
-                if index == 2 {
-                    assert_eq!(auth, ["authorization: bearer explicit"]);
-                } else if enabled {
-                    assert_eq!(auth, ["authorization: bearer secret-token=="]);
-                } else {
-                    assert!(auth.is_empty());
-                }
-                if index == 0 {
-                    assert!(request.starts_with(
-                        "post /npcf-policyauthorization/v1/app-sessions/session/delete "
-                    ));
-                } else if index == 1 {
-                    assert!(request.starts_with("get /nbsf-management/v1/pcfbindings?"));
-                }
-                socket
-                    .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
-                    .await
-                    .unwrap();
-            }
-        });
+        let mut received = recording_producer(listener).await;
         NpcfClient::new(&url, manager.client().clone())
             .delete_app_session("session")
             .await
@@ -180,9 +142,73 @@ async fn wire_npcf_nbsf_defaults_explicit_override_and_cached_token() {
             .send()
             .await
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), server)
-            .await
-            .unwrap()
-            .unwrap();
+        for index in 0..3 {
+            let (request, auth) = received.try_recv().unwrap();
+            if index == 2 {
+                assert_eq!(auth, ["bearer explicit"]);
+            } else if enabled {
+                assert_eq!(auth, ["bearer secret-token=="]);
+            } else {
+                assert!(auth.is_empty());
+            }
+            if index == 0 {
+                assert_eq!(
+                    request,
+                    "POST /npcf-policyauthorization/v1/app-sessions/session/delete"
+                );
+            } else if index == 1 {
+                assert!(
+                    request.starts_with("GET /nbsf-management/v1/pcfBindings?"),
+                    "{request}"
+                );
+            }
+        }
+        assert!(received.try_recv().is_err());
     }
+}
+
+/// A loopback producer speaking HTTP/2 (h2c prior knowledge) and HTTP/1.1:
+/// records "METHOD path?query" and every lower-cased Authorization value,
+/// answers 204.
+async fn recording_producer(
+    listener: tokio::net::TcpListener,
+) -> tokio::sync::mpsc::UnboundedReceiver<(String, Vec<String>)> {
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let sender = sender.clone();
+            tokio::spawn(async move {
+                let service = hyper::service::service_fn(
+                    move |request: http::Request<hyper::body::Incoming>| {
+                        let line = format!(
+                            "{} {}",
+                            request.method(),
+                            request
+                                .uri()
+                                .path_and_query()
+                                .map(ToString::to_string)
+                                .unwrap_or_default()
+                        );
+                        let auth = request
+                            .headers()
+                            .get_all("authorization")
+                            .iter()
+                            .map(|value| String::from_utf8_lossy(value.as_bytes()).to_lowercase())
+                            .collect();
+                        let _ = sender.send((line, auth));
+                        async {
+                            http::Response::builder()
+                                .status(204)
+                                .body(http_body_util::Empty::<bytes::Bytes>::new())
+                        }
+                    },
+                );
+                let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    receiver
 }

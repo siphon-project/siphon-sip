@@ -10,9 +10,13 @@
 pub(crate) mod bearer;
 #[cfg(test)]
 mod bearer_tests;
+#[cfg(test)]
+mod http_version_tests;
 pub mod nbsf;
 pub mod nchf;
 pub mod npcf;
+#[cfg(test)]
+pub(crate) mod test_server;
 mod tls;
 pub use tls::SbiTlsConfig;
 
@@ -27,6 +31,58 @@ pub enum SbiBearerHeader {
     #[default]
     Authorization,
     ProxyAuthorization,
+}
+
+/// The HTTP version the SBI client speaks (`sbi.http_version`).
+///
+/// TS 29.500 §5.2 makes HTTP/2 the SBI protocol, so `Http2` is the default:
+/// h2c with prior knowledge on `http` URLs (§5.2 leaves no room for an
+/// HTTP/1.1 Upgrade) and `h2` by ALPN on `https`, refusing a producer that
+/// does not speak it. `Http11` is for a producer or SCP that only speaks
+/// HTTP/1.1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SbiHttpVersion {
+    #[default]
+    Http2,
+    Http11,
+}
+
+impl SbiHttpVersion {
+    fn parse(value: &str) -> Result<Self, String> {
+        match value.trim() {
+            "2" | "2.0" => Ok(Self::Http2),
+            "1.1" => Ok(Self::Http11),
+            other => Err(format!(
+                "sbi.http_version must be \"2\" or \"1.1\", not \"{other}\""
+            )),
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for SbiHttpVersion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = SbiHttpVersion;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("\"2\" or \"1.1\"")
+            }
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                SbiHttpVersion::parse(value).map_err(E::custom)
+            }
+            // Unquoted YAML `2` and `1.1` are numbers.
+            fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                SbiHttpVersion::parse(&value.to_string()).map_err(E::custom)
+            }
+            fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                SbiHttpVersion::parse(&value.to_string()).map_err(E::custom)
+            }
+            fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Self::Value, E> {
+                SbiHttpVersion::parse(&value.to_string()).map_err(E::custom)
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
 }
 
 /// SBI communication model (TS 29.500 §6.10).
@@ -72,6 +128,8 @@ pub struct SbiConfig {
     pub bearer_token_file: Option<String>,
     /// The header the bearer token is sent in.
     pub bearer_token_header: SbiBearerHeader,
+    /// The HTTP version the client speaks.
+    pub http_version: SbiHttpVersion,
     /// Peer URLs used for startup transport validation with bearer authentication.
     pub npcf_url: Option<String>,
     pub bsf_url: Option<String>,
@@ -91,6 +149,7 @@ impl Default for SbiConfig {
             tls: None,
             bearer_token_file: None,
             bearer_token_header: SbiBearerHeader::Authorization,
+            http_version: SbiHttpVersion::Http2,
             npcf_url: None,
             bsf_url: None,
             nchf_url: None,

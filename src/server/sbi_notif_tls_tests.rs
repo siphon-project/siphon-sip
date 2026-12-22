@@ -221,3 +221,58 @@ async fn https_h2_callback_mutual_tls_and_plain_rejection() {
         }
     }).await.unwrap();
 }
+
+/// A PCF on an `http` notification URI sends h2c with prior knowledge
+/// (TS 29.500 §5.2); an older one sends HTTP/1.1. The plain listener takes
+/// both on one port.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plain_listener_serves_h2c_prior_knowledge_and_http1() {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let recording = recording("on_event");
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(super::sbi_notif_tls::serve_plain(
+            listener,
+            super::sbi_callbacks::router(recording.script_state.clone()),
+        ));
+        for h2 in [true, false] {
+            let request = http::Request::post("http://notif.example.net/sbi/events/notify")
+                .header("content-type", "application/json")
+                .body(http_body_util::Full::new(bytes::Bytes::from_static(
+                    b"{\"evSubsUri\":\"http://pcf.example.net/events\"}",
+                )))
+                .unwrap();
+            let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
+            let status = if h2 {
+                let (mut sender, connection) =
+                    hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tcp))
+                        .await
+                        .unwrap();
+                tokio::spawn(async move {
+                    let _ = connection.await;
+                });
+                sender.send_request(request).await.unwrap().status()
+            } else {
+                let (mut sender, connection) =
+                    hyper::client::conn::http1::handshake(TokioIo::new(tcp))
+                        .await
+                        .unwrap();
+                tokio::spawn(async move {
+                    let _ = connection.await;
+                });
+                sender.send_request(request).await.unwrap().status()
+            };
+            assert_eq!(status, http::StatusCode::NO_CONTENT, "h2={h2}");
+        }
+        assert_eq!(recording.received().len(), 2);
+        assert_eq!(
+            recording.received()[0].1["evSubsUri"],
+            "http://pcf.example.net/events"
+        );
+        task.abort();
+    })
+    .await
+    .unwrap();
+}

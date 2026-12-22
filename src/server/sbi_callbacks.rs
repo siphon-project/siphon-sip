@@ -74,8 +74,8 @@ pub(super) fn spawn_listener(
                 );
                 if let Some(acceptor) = acceptor {
                     super::sbi_notif_tls::serve(listener, app, acceptor).await;
-                } else if let Err(error) = axum::serve(listener, app).await {
-                    error!("SBI callback server failed: {error}");
+                } else {
+                    super::sbi_notif_tls::serve_plain(listener, app).await;
                 }
             }
             Err(error) => {
