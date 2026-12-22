@@ -142,7 +142,7 @@ fn ring_with(
     strategy: OriginateGroupStrategy,
     total_timeout_secs: u32,
 ) -> (String, Arc<Recorder>) {
-    let targets = dial_targets_for_aor(aor).expect("the AoR has contacts");
+    let targets = dial_targets_for_aor(aor, None).expect("the AoR has contacts");
     let recorder = Arc::new(Recorder::default());
     let group_id = create_originate_group(
         state,
@@ -1184,7 +1184,7 @@ async fn the_answer_is_reported_once_the_leg_is_answered_and_a_late_180_cannot_u
         &dispatcher.state,
         OriginateGroupSpec {
             params: anchored_params(aor),
-            targets: dial_targets_for_aor(aor).expect("the AoR has contacts"),
+            targets: dial_targets_for_aor(aor, None).expect("the AoR has contacts"),
             strategy: OriginateGroupStrategy::Parallel,
             total_timeout_secs: 30,
             answers: OriginateGroupAnswers::First,
@@ -1421,7 +1421,7 @@ fn a_contact_naming_websocket_is_webrtc_however_its_register_arrived() {
     );
     register_over(aor, "sip:wa320@198.51.100.62:5060", Transport::Udp);
     register_over(aor, "sip:wa320@198.51.100.63:5060", Transport::Tcp);
-    let targets = dial_targets_for_aor(aor).expect("the AoR has contacts");
+    let targets = dial_targets_for_aor(aor, None).expect("the AoR has contacts");
     let webrtc: std::collections::HashMap<_, _> = targets
         .iter()
         .map(|target| {
@@ -1482,7 +1482,7 @@ async fn a_target_naming_a_generated_profile_is_refused() {
         ws_uri: None,
         engine_offer: false,
     };
-    let mut targets = dial_targets_for_aor(aor).expect("the AoR has contacts");
+    let mut targets = dial_targets_for_aor(aor, None).expect("the AoR has contacts");
     targets[0].profile = Some("extension#webrtc-both".to_string());
     let error = create_originate_group(
         &dispatcher.state,
@@ -1502,4 +1502,120 @@ async fn a_target_naming_a_generated_profile_is_refused() {
         error.to_string().contains("extension#webrtc-both"),
         "{error}"
     );
+}
+
+/// One device of an AoR, chosen by its `+sip.instance` and `reg-id`, is rung
+/// over its own flow, and the AoR's other device is not rung at all: the
+/// INVITE goes out on the chosen connection only, and the call answers there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_binding_selector_rings_only_the_chosen_flow() {
+    let aor = "sip:3007@siphon.example.com";
+    let registrar = crate::script::api::test_registrar();
+    for (contact, source, connection_id, instance) in [
+        (
+            "sip:3007@app.invalid;transport=tcp",
+            "203.0.113.81:41000",
+            4243,
+            "<urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6>",
+        ),
+        (
+            "sip:3007@desk.invalid;transport=tcp",
+            "203.0.113.82:41000",
+            4244,
+            "<urn:uuid:00000000-0000-1000-8000-00a0c91e6bf6>",
+        ),
+    ] {
+        registrar
+            .save_full(
+                aor,
+                parse_uri_standalone(contact).expect("a contact URI"),
+                3600,
+                1.0,
+                format!("register-{contact}"),
+                1,
+                Some(socket(source)),
+                Some(Transport::Tcp),
+                Some(instance.to_string()),
+                Some(1),
+                Vec::new(),
+                crate::registrar::FlowCapture {
+                    flow_token: None,
+                    inbound_local_addr: Some(socket("192.0.2.1:5060")),
+                    inbound_connection_id: Some(connection_id),
+                    client_transport: None,
+                },
+                Vec::new(),
+            )
+            .expect("the binding saves");
+    }
+    let engine = NativeTestEngine::start().await;
+    let (dispatcher, stream) = with_stream_egress(anchored_dispatcher(&engine));
+
+    let selector = BindingSelector::new("urn:uuid:F81D4FAE-7DEC-11D0-A765-00A0C91E6BF6", Some(1));
+    let targets = dial_targets_for_aor(aor, Some(&selector)).expect("the device is registered");
+    assert_eq!(targets.len(), 1, "one branch, the chosen device");
+    let recorder = Arc::new(Recorder::default());
+    let group_id = create_originate_group(
+        &dispatcher.state,
+        OriginateGroupSpec {
+            params: anchored_params(aor),
+            targets,
+            strategy: OriginateGroupStrategy::Parallel,
+            total_timeout_secs: 30,
+            answers: OriginateGroupAnswers::First,
+            early_offer: None,
+            media_flags: None,
+        },
+        Arc::clone(&recorder) as Arc<dyn OriginateGroupSink>,
+    )
+    .expect("the group is created");
+    start_originate_group(&dispatcher.state, &group_id).expect("the group starts");
+
+    let invites: Vec<_> = drain(&stream)
+        .into_iter()
+        .filter(|frame| frame.is(Method::Invite))
+        .collect();
+    assert_eq!(invites.len(), 1, "only the chosen device is rung");
+    let invite = &invites[0];
+    assert_eq!(
+        invite.connection_id,
+        ConnectionId(4243),
+        "on its own connection"
+    );
+    assert_eq!(invite.destination, socket("203.0.113.81:41000"));
+    assert_eq!(
+        request_uri(&invite.message),
+        "sip:3007@app.invalid;transport=tcp"
+    );
+    assert!(
+        drain(&dispatcher.udp).is_empty(),
+        "nothing goes out over UDP"
+    );
+
+    dispatcher.state.stream_connections.register(
+        socket("203.0.113.81:41000"),
+        Transport::Tcp,
+        ConnectionId(4243),
+    );
+    let answer = phone_response(
+        &invite.message,
+        200,
+        "OK",
+        "app-tag",
+        "sip:3007@app.invalid;transport=tcp",
+        Some(&phone_offer("203.0.113.81")),
+    );
+    phone_sends(&dispatcher.state, socket("203.0.113.81:41000"), &answer);
+    let sent = drain(&stream);
+    assert!(
+        sent.iter()
+            .all(|frame| frame.connection_id == ConnectionId(4243)),
+        "nothing reaches the other device"
+    );
+    assert_eq!(sent.iter().filter(|frame| frame.is(Method::Ack)).count(), 1);
+    assert!(recorder
+        .take()
+        .iter()
+        .any(|reported| matches!(reported, Reported::Answered(_))));
+    assert_drained(&dispatcher);
 }

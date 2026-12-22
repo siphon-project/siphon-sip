@@ -398,7 +398,12 @@ impl Call {
     /// a URI: it is dialled over the flow its phone registered on, the only
     /// way to reach one on TCP, TLS or WebSocket. Nobody registered raises
     /// `not_found`; several registered contacts all ring, the first to answer
-    /// is kept and the rest are CANCELled. `from_uri`,
+    /// is kept and the rest are CANCELled. `instance=` (a `+sip.instance`, in
+    /// any quoting) and `reg_id=` (an int, needs `instance=`) narrow `aor` to
+    /// that one registered device, over its own flow: the app a push just
+    /// woke, once it has registered again. No such binding, or one with no
+    /// flow, raises `not_found`; either without `aor` raises `ValueError`.
+    /// `from_uri`,
     /// `from_display`, `p_asserted_identity`, `privacy` and `headers` are the
     /// identity arguments `dial` takes, for the leg the transfer dials.
     /// `route=` is the route set that leg's INVITE carries, a list of Route
@@ -430,7 +435,8 @@ impl Call {
         target=None, next_hop=None, mode=None, profile=None, *, aor=None, from_uri=None,
         from_display=None, p_asserted_identity=None, privacy=None, headers=None, timeout=None,
         number_policy=None, format=None, route=None, contact_host=None, contact_user=None,
-        session_modification=None, gateway_group=None, credentials=None,
+        session_modification=None, gateway_group=None, credentials=None, instance=None,
+        reg_id=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn accept_refer<'py>(
@@ -455,6 +461,8 @@ impl Call {
         session_modification: Option<String>,
         gateway_group: Option<String>,
         credentials: Option<Bound<'py, PyAny>>,
+        instance: Option<String>,
+        reg_id: Option<u32>,
     ) -> PyResult<Bound<'py, PyAny>> {
         if mode.as_deref() == Some("controller") {
             let dials_a_leg = target.is_some()
@@ -472,7 +480,9 @@ impl Call {
                 || format.is_some()
                 || route.is_some()
                 || contact_host.is_some()
-                || contact_user.is_some();
+                || contact_user.is_some()
+                || instance.is_some()
+                || reg_id.is_some();
             if dials_a_leg {
                 return Err(pyo3::exceptions::PyValueError::new_err(
                     "accept_refer mode \"controller\" dials no leg: it takes timeout only",
@@ -490,7 +500,7 @@ impl Call {
                 "accept_refer timeout applies to mode \"controller\"",
             ));
         }
-        let target = transfer_target("accept_refer", target, aor, route)?;
+        let target = transfer_target("accept_refer", target, aor, route, instance, reg_id)?;
         let dial = TransferDial {
             next_hop,
             from: from_uri,
@@ -661,7 +671,9 @@ impl Call {
     /// Pass `aor=` instead of `target` to dial a registered address-of-record
     /// over the flow its phone registered on (`not_found` when nobody is
     /// registered; several registered contacts all ring, the first to answer
-    /// is kept and the rest are CANCELled). `route=` is the route set the new
+    /// is kept and the rest are CANCELled). `instance=` and `reg_id=` narrow
+    /// `aor=` to one registered device, as on `accept_refer`. `route=` is the
+    /// route set the new
     /// leg's INVITE carries, a list of Route values in name-addr form
     /// (`"<sip:scscf.example;lr>"`), topmost first, as a `dial` target's `route`
     /// is: the INVITE goes to the topmost entry unless `next_hop` pins it, and
@@ -682,7 +694,8 @@ impl Call {
         target=None, next_hop=None, replace_a_leg=None, profile=None, timeout=None, *, aor=None,
         from_uri=None, from_display=None, p_asserted_identity=None, privacy=None, headers=None,
         number_policy=None, format=None, route=None, contact_host=None, contact_user=None,
-        session_modification=None, gateway_group=None, credentials=None,
+        session_modification=None, gateway_group=None, credentials=None, instance=None,
+        reg_id=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn replace_peer<'py>(
@@ -707,8 +720,11 @@ impl Call {
         session_modification: Option<String>,
         gateway_group: Option<String>,
         credentials: Option<Bound<'py, PyAny>>,
+        instance: Option<String>,
+        reg_id: Option<u32>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let Some(target) = transfer_target("replace_peer", target, aor, route)? else {
+        let Some(target) = transfer_target("replace_peer", target, aor, route, instance, reg_id)?
+        else {
             return Err(pyo3::exceptions::PyValueError::new_err(
                 "replace_peer requires a target URI or aor=",
             ));

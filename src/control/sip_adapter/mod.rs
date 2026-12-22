@@ -14,6 +14,9 @@ use super::protocol::{ControlErrorCode, ControlResult};
 use super::registry::ChannelRef;
 use super::{AdapterCommand, AdapterSchema, ControlAdapter, ResolvedTarget, VerbSchema};
 
+mod binding;
+#[cfg(test)]
+mod binding_tests;
 mod bridge;
 mod call;
 mod caller_contact;

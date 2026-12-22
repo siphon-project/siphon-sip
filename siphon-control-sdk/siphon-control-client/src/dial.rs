@@ -122,6 +122,11 @@ pub enum DialTarget {
         /// over its own flow, not as an account. See
         /// [`DialTarget::credentials`].
         credentials: Option<crate::Credentials>,
+        /// Ring only the binding of this device: its `+sip.instance` (RFC 5626
+        /// §4.1), in any quoting. See [`DialTarget::aor_binding`].
+        instance: Option<String>,
+        /// With `instance`, only that device's flow of this `reg-id`.
+        reg_id: Option<u32>,
     },
 }
 
@@ -278,6 +283,57 @@ impl DialTarget {
             verify_server: None,
             session_modification: None,
             credentials: None,
+            instance: None,
+            reg_id: None,
+        }
+    }
+
+    /// One registered device of an AoR: only the binding whose `+sip.instance`
+    /// is `instance` (and, given `reg_id`, whose `reg-id` is that), over its
+    /// own flow.
+    ///
+    /// For ringing the app a push just woke (RFC 8599) once it has registered
+    /// again, and not every phone at the AoR. The server compares instances as
+    /// URNs, whatever their quoting or case. A binding with no flow (an asleep
+    /// push binding) is never rung, and no matching binding contributes no
+    /// branch, so a dial with nothing else to ring answers `not_found`.
+    pub fn aor_binding(
+        aor: impl Into<String>,
+        instance: impl Into<String>,
+        reg_id: Option<u32>,
+    ) -> Self {
+        match Self::aor(aor) {
+            Self::Aor {
+                aor,
+                headers,
+                identity,
+                to,
+                contact_host,
+                contact_user,
+                reroute_after_progress,
+                profile,
+                offer,
+                verify_server,
+                session_modification,
+                credentials,
+                ..
+            } => Self::Aor {
+                aor,
+                headers,
+                identity,
+                to,
+                contact_host,
+                contact_user,
+                reroute_after_progress,
+                profile,
+                offer,
+                verify_server,
+                session_modification,
+                credentials,
+                instance: Some(instance.into()),
+                reg_id,
+            },
+            uri => uri,
         }
     }
 
@@ -606,8 +662,16 @@ impl DialTarget {
                 verify_server,
                 session_modification,
                 credentials,
+                instance,
+                reg_id,
             } => {
                 object.insert("aor".to_string(), json!(aor));
+                if let Some(instance) = instance {
+                    object.insert("instance".to_string(), json!(instance));
+                }
+                if let Some(reg_id) = reg_id {
+                    object.insert("reg_id".to_string(), json!(reg_id));
+                }
                 if let Some(credentials) = credentials {
                     object.insert("credentials".to_string(), credentials.to_json());
                 }
@@ -1330,6 +1394,33 @@ mod tests {
         assert_eq!(payload.branches.len(), 1);
         assert_eq!(payload.branches[0].leg_sip_call_id, "b1@host");
         assert!(failed.is_dial_final());
+    }
+
+    /// One device of an AoR carries its instance and, when given, its reg-id
+    /// beside the AoR, and keeps the per-target overrides of an AoR target.
+    #[test]
+    fn a_binding_target_names_its_instance_and_reg_id() {
+        let instance = "<urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6>";
+        assert_eq!(
+            DialTarget::aor_binding("sip:204@pbx.example", instance, Some(1))
+                .profile("latching")
+                .to_json(),
+            json!({
+                "aor": "sip:204@pbx.example",
+                "instance": instance,
+                "reg_id": 1,
+                "profile": "latching",
+            })
+        );
+        assert_eq!(
+            DialTarget::aor_binding("sip:204@pbx.example", instance, None).to_json(),
+            json!({ "aor": "sip:204@pbx.example", "instance": instance })
+        );
+        assert_eq!(
+            DialTarget::aor("sip:204@pbx.example").to_json(),
+            json!({ "aor": "sip:204@pbx.example" }),
+            "a plain AoR target names neither"
+        );
     }
 
     /// A target with no overrides stays a bare string, which is the shape the

@@ -193,7 +193,7 @@ fn dial_two_on(
     let _ = wire(&call.dispatcher);
 
     // The contacts as the control plane resolves an `{aor}` target.
-    let contacts = dial_targets_for_aor(call.c.0).expect("the AoR is registered");
+    let contacts = dial_targets_for_aor(call.c.0, None).expect("the AoR is registered");
     assert_eq!(contacts.len(), 2, "two registered contacts");
     let (target, dial) = ReplacementDial::to_contacts(contacts, DialShaping::default(), Vec::new())
         .expect("a first contact");

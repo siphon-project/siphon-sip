@@ -46,6 +46,17 @@ pub enum TransferTarget {
     /// registered contacts rings them all: the first to answer is the party
     /// brought into the call, and the server CANCELs the rest.
     Aor(String),
+    /// One registered device of an AoR: only the binding whose `+sip.instance`
+    /// is `instance` (and, given `reg_id`, whose `reg-id` is that), over its
+    /// own flow. Built by [`TransferTarget::aor_binding`].
+    AorBinding {
+        /// The registered address-of-record.
+        aor: String,
+        /// The device's `+sip.instance` (RFC 5626 §4.1), in any quoting.
+        instance: String,
+        /// With `instance`, only that device's flow of this `reg-id`.
+        reg_id: Option<u32>,
+    },
 }
 
 impl TransferTarget {
@@ -85,12 +96,41 @@ impl TransferTarget {
         TransferTarget::Aor(aor.into())
     }
 
+    /// One registered device of an AoR, by its `+sip.instance` and, given,
+    /// its `reg-id`: the app a push just woke (RFC 8599), once it has
+    /// registered again, and not every phone at the AoR.
+    ///
+    /// The server compares instances as URNs, whatever their quoting or case.
+    /// No matching binding, or one with no flow (an asleep push binding), is
+    /// refused `not_found`, as an AoR nobody is registered at is.
+    pub fn aor_binding(
+        aor: impl Into<String>,
+        instance: impl Into<String>,
+        reg_id: Option<u32>,
+    ) -> Self {
+        TransferTarget::AorBinding {
+            aor: aor.into(),
+            instance: instance.into(),
+            reg_id,
+        }
+    }
+
     fn to_json(&self) -> serde_json::Value {
         match self {
             TransferTarget::Uri(uri) => json!(uri),
             TransferTarget::UriRouted { uri, route } if route.is_empty() => json!(uri),
             TransferTarget::UriRouted { uri, route } => json!({ "uri": uri, "route": route }),
             TransferTarget::Aor(aor) => json!({ "aor": aor }),
+            TransferTarget::AorBinding {
+                aor,
+                instance,
+                reg_id: None,
+            } => json!({ "aor": aor, "instance": instance }),
+            TransferTarget::AorBinding {
+                aor,
+                instance,
+                reg_id: Some(reg_id),
+            } => json!({ "aor": aor, "instance": instance, "reg_id": reg_id }),
         }
     }
 }
@@ -459,6 +499,21 @@ mod tests {
         assert_eq!(
             TransferTarget::aor("sip:204@example.com").to_json(),
             json!({ "aor": "sip:204@example.com" })
+        );
+    }
+
+    /// One device of an AoR is the `{aor, instance, reg_id?}` object the
+    /// server reads, `reg_id` only when given.
+    #[test]
+    fn a_binding_target_names_its_instance_and_reg_id() {
+        let instance = "<urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6>";
+        assert_eq!(
+            TransferTarget::aor_binding("sip:204@example.com", instance, Some(2)).to_json(),
+            json!({ "aor": "sip:204@example.com", "instance": instance, "reg_id": 2 })
+        );
+        assert_eq!(
+            TransferTarget::aor_binding("sip:204@example.com", instance, None).to_json(),
+            json!({ "aor": "sip:204@example.com", "instance": instance })
         );
     }
 

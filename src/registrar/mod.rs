@@ -1932,17 +1932,7 @@ impl Registrar {
 
     /// Look up contacts by `+sip.instance` for an AoR (GRUU resolution).
     pub fn lookup_by_instance(&self, aor: &str, sip_instance: &str) -> Vec<Contact> {
-        let instance = sip_instance
-            .trim()
-            .strip_prefix('"')
-            .unwrap_or(sip_instance.trim())
-            .strip_suffix('"')
-            .unwrap_or(sip_instance.trim())
-            .strip_prefix('<')
-            .unwrap_or(sip_instance.trim())
-            .strip_suffix('>')
-            .unwrap_or(sip_instance.trim());
-
+        let instance = push::normalise_instance(sip_instance);
         let primary = self.resolve_fresh(aor);
         match self.bindings.get(primary.as_str()) {
             Some(entry) => entry
@@ -1951,12 +1941,9 @@ impl Registrar {
                 .filter(|c| {
                     !c.is_expired()
                         && c.kind == ContactKind::Ue
-                        && c.sip_instance.as_deref().map(|s| {
-                            let s = s.strip_prefix('"').unwrap_or(s);
-                            let s = s.strip_suffix('"').unwrap_or(s);
-                            let s = s.strip_prefix('<').unwrap_or(s);
-                            s.strip_suffix('>').unwrap_or(s)
-                        }) == Some(instance)
+                        && c.sip_instance
+                            .as_deref()
+                            .is_some_and(|stored| push::normalise_instance(stored) == instance)
                 })
                 .cloned()
                 .collect(),

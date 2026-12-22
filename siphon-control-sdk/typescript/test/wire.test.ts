@@ -748,6 +748,49 @@ describe("Call verbs map to the in-process-mirrored wire verbs", () => {
     ]);
   });
 
+  it("an aor target names one registered device by instance and regId", async () => {
+    const instance = "<urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6>";
+    const transport = new RecordingTransport({ channel: "ch1", state: "dialing", targets: 1 });
+    const call = makeCall(transport);
+    await call.dial([
+      { aor: "sip:204@pbx.example", instance, regId: 2 },
+      { aor: "sip:205@pbx.example", instance, regId: 0 },
+      { aor: "sip:206@pbx.example", instance },
+    ]);
+    await call.acceptRefer({ target: { aor: "sip:204@example.com", instance, regId: 1 } });
+    await call.replacePeer({ aor: "sip:204@example.com", instance });
+    expect(transport.calls.map((recorded) => recorded.args)).toEqual([
+      {
+        targets: [
+          { aor: "sip:204@pbx.example", instance, reg_id: 2 },
+          { aor: "sip:205@pbx.example", instance, reg_id: 0 },
+          { aor: "sip:206@pbx.example", instance },
+        ],
+      },
+      { target: { aor: "sip:204@example.com", instance, reg_id: 1 } },
+      { target: { aor: "sip:204@example.com", instance } },
+    ]);
+
+    // Without an aor, a regId without an instance, or a malformed one, never goes out.
+    const sent = transport.calls.length;
+    for (const bad of [
+      { uri: "sip:204@pbx.example", instance },
+      { aor: "sip:204@pbx.example", regId: 1 },
+      { aor: "sip:204@pbx.example", instance, regId: -1 },
+      { aor: "sip:204@pbx.example", instance, regId: 1.5 },
+      { aor: "sip:204@pbx.example", instance: "" },
+    ]) {
+      await expect(call.dial([bad as never])).rejects.toThrow(/instance|regId/);
+    }
+    await expect(
+      call.acceptRefer({ target: { uri: "sip:c@example.com", instance } as never }),
+    ).rejects.toThrow(/instance/);
+    await expect(
+      call.replacePeer({ aor: "sip:204@example.com", regId: 1 } as never),
+    ).rejects.toThrow(/regId/);
+    expect(transport.calls.length).toBe(sent);
+  });
+
   it("a transfer names the Contact host and user its new leg presents", async () => {
     const transport = new RecordingTransport();
     const call = makeCall(transport);
