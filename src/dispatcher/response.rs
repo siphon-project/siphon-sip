@@ -1115,7 +1115,7 @@ pub(super) fn handle_response(
 
                         // Rf ACR-EVENT for the forked failure, at the same
                         // convergence point and under the same once-only rule
-                        // (TS 32.260 §5.2).
+                        // (TS 32.260 §5.2.2.1).
                         if let Some(invite) = &rf_fail_request {
                             spawn_rf_proxy_event_on_failed_invite(
                                 state,
@@ -1187,7 +1187,7 @@ pub(super) fn handle_response(
                 && server_key.method == crate::sip::message::Method::Invite
             {
                 // Rf ACR-EVENT on unsuccessful session establishment
-                // (TS 32.260 §5.2). Without it, moving ACR-START to the 2xx
+                // (TS 32.260 §5.2.2.1). Without it, moving ACR-START to the 2xx
                 // would drop every unanswered and rejected call from the record
                 // set entirely — and it is the only record that ever carries a
                 // non-zero Cause-Code.

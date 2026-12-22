@@ -12790,7 +12790,7 @@ _Codename: kees._
   either, so an unanswered or rejected call was simply absent from the stream —
   and since `Cause-Code` was hard-set to 0 on every STOP, no record anywhere
   distinguished a successful call from a failed one. Unsuccessful session
-  establishment now emits ACR-EVENT per TS 32.260 §5.2, carrying the ICID and
+  establishment now emits ACR-EVENT per TS 32.260 §5.2.2.1, carrying the ICID and
   the SIP status as a negative `Cause-Code` (TS 32.299 §7.2.35). 401/407 are
   excluded — the UA re-sends against a challenge and the retry is the same call
   attempt — while 487 is included, a caller who hung up during alerting being a

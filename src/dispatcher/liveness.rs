@@ -872,7 +872,7 @@ pub(super) fn build_dereg_register(
     // The S-CSCF skips the IMS-AKA re-challenge on a re-/de-REGISTER only when
     // it arrives integrity-protected (TS 24.229 §5.4.1.2.2): a real UE de-REG
     // rides the IPsec SA and the P-CSCF stamps `integrity-protected="yes"`
-    // (§5.2, table 7.2A.2; `auth.stamp_integrity_protected`).  This
+    // (§5.2.2.1, table 7.2A.2; `auth.stamp_integrity_protected`).  This
     // synthesized de-REGISTER asserts that same protection on the
     // (now-torn-down) SA's behalf — the P-CSCF *was* the entity holding the
     // SA — so it must carry the marker; without it the S-CSCF challenges
