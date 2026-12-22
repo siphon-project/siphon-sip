@@ -74,6 +74,22 @@ impl RegistrarConfig {
         })
     }
 
+    /// The registrar section, checked: no `backend: python`, and a sound
+    /// `push` block ([`Self::validate_push`]).
+    pub fn validate(&self) -> crate::error::Result<()> {
+        if self.backend == RegistrarBackendType::Python {
+            return Err(crate::error::SiphonError::Config(
+                "registrar.backend: python selects a custom-hook backend that does not exist — \
+                 there are no `@registrar.on_save` / `@registrar.on_lookup` hooks, and the \
+                 setting silently behaved as `memory`, so registrations were not persisted. \
+                 Use \"redis\" or \"postgres\" for shared persistence, or \"memory\" to be \
+                 explicit about keeping bindings in-process."
+                    .to_string(),
+            ));
+        }
+        self.validate_push()
+    }
+
     /// `registrar.push`, checked: at least one provider, each an RFC 3261 token
     /// (RFC 8599 §4.1.1), and a lifetime no registration could be refused for
     /// as too brief.
