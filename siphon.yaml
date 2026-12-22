@@ -512,6 +512,23 @@ registrar:
   #   required_for_readiness: false   # as for redis: retried in the background,
   #   # true holds /admin/ready at 503 until the first connection
 
+  # RFC 8599 push notifications: a mobile app the OS suspends closes its
+  # connection and can then only be woken by a push. A binding whose Contact
+  # URI carries a listed pn-provider is a push binding: it is granted up to
+  # push.max_expires (not max_expires), its 200 OK carries
+  # `Feature-Caps: *;+sip.pns="apns";...`, and when its connection closes it is
+  # kept asleep (no flow) instead of removed, liveness on or off. Nothing is
+  # sent to an asleep binding (dial, fork, lookup() and NAT keepalive skip it)
+  # until the app registers again on a new connection. A REGISTER naming an
+  # unlisted pn-provider is answered 555 Push Notification Service Not
+  # Supported (RFC 8599 §5.2). siphon does not send the push itself: a
+  # controller (RegistrationChanged `asleep`, contact `push`) or a script
+  # (`registrar.lookup(aor, include_asleep=True)`, `Contact.push`) does.
+  # Without this block pn-* parameters are opaque, as before.
+  # push:
+  #   providers: [apns, fcm]       # pn-provider tokens this deployment pushes through
+  #   max_expires: 604800          # longest push-binding lifetime (default 7 days)
+
   # Registration liveness — network-initiated deregistration when a UE
   # vanishes without a SIP de-REGISTER (default off until proven in the field).
   # With it off, siphon behaves exactly as before (Expires-only).

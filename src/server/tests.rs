@@ -538,24 +538,29 @@ fn registration_events_carry_the_release_18_register_causes() {
             aor: aor(),
             exchange: None
         }),
-        -1
+        Some(-1)
     );
     assert_eq!(
         registration_cause_code(&RegistrationEvent::Refreshed {
             aor: aor(),
             exchange: None
         }),
-        -1
+        Some(-1)
     );
     assert_eq!(
         registration_cause_code(&RegistrationEvent::Deregistered {
             aor: aor(),
             exchange: None
         }),
-        -3
+        Some(-3)
     );
     assert_eq!(
         registration_cause_code(&RegistrationEvent::Expired { aor: aor() }),
-        -3
+        Some(-3)
+    );
+    // A push binding going to sleep is no REGISTER transaction: no ACR-EVENT.
+    assert_eq!(
+        registration_cause_code(&RegistrationEvent::Asleep { aor: aor() }),
+        None
     );
 }

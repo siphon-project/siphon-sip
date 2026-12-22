@@ -54,7 +54,7 @@ pub(super) async fn init_registrar_backend(config: &Config) -> Option<Arc<Backen
                 shard_count: redis_cfg.shard_count,
                 ttl_slack_secs: redis_cfg.ttl_slack_secs as u64,
             };
-            let max_expires = u64::from(config.registrar.max_expires);
+            let max_expires = u64::from(config.registrar.longest_binding_secs());
             let connect = move || {
                 let backend_config = backend_config.clone();
                 async move {
@@ -85,7 +85,7 @@ pub(super) async fn init_registrar_backend(config: &Config) -> Option<Arc<Backen
                 table: postgres_cfg.table.clone(),
                 shard_count: 0,
             };
-            let max_expires = u64::from(config.registrar.max_expires);
+            let max_expires = u64::from(config.registrar.longest_binding_secs());
             let connect = move || {
                 let backend_config = backend_config.clone();
                 async move {

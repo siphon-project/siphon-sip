@@ -53,6 +53,38 @@ pub(super) fn parse_all(contact_values: &[String]) -> Result<Vec<NameAddr>, BadC
     Ok(parsed)
 }
 
+/// What a Contact entry says about its binding beyond the URI: its
+/// `+sip.instance` (RFC 5626 §4.1), its `reg-id`, and every other Contact
+/// parameter (RFC 3840 feature tags and the like), kept verbatim so reg-event
+/// NOTIFY bodies can surface them. The first two are left out of the third.
+pub(super) struct ContactIdentity {
+    pub(super) sip_instance: Option<String>,
+    pub(super) reg_id: Option<u32>,
+    pub(super) params: Vec<(String, Option<String>)>,
+}
+
+impl ContactIdentity {
+    pub(super) fn of(nameaddr: &NameAddr) -> Self {
+        let named = |wanted: &str| {
+            nameaddr
+                .other_params
+                .iter()
+                .find(|(name, _)| name == wanted)
+                .and_then(|(_, value)| value.clone())
+        };
+        Self {
+            sip_instance: named("+sip.instance"),
+            reg_id: named("reg-id").and_then(|value| value.parse::<u32>().ok()),
+            params: nameaddr
+                .other_params
+                .iter()
+                .filter(|(name, _)| name != "+sip.instance" && name != "reg-id")
+                .cloned()
+                .collect(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

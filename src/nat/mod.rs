@@ -99,6 +99,18 @@ fn lookup_tls_connection(
     stream_connections.get(&addr, Transport::Tls)
 }
 
+/// The bindings a keepalive sweep pings: every live one but an asleep RFC 8599
+/// push binding, which has no connection to ping over (opening one to its
+/// address reaches nothing until the app wakes) and would otherwise be reaped
+/// by its keepalive failures before it could be pushed.
+fn keepalive_targets(
+    registrar: &Registrar,
+) -> Vec<(crate::registrar::Aor, crate::registrar::Contact)> {
+    let mut contacts = registrar.all_contacts();
+    contacts.retain(|(_, contact)| !registrar.is_asleep(contact));
+    contacts
+}
+
 /// Send OPTIONS pings to all registered contacts with a source address.
 async fn ping_all_contacts(
     registrar: &Registrar,
@@ -107,7 +119,7 @@ async fn ping_all_contacts(
     tracker: &FailureTracker,
     threshold: u32,
 ) {
-    let contacts = registrar.all_contacts();
+    let contacts = keepalive_targets(registrar);
     let nat_count = contacts
         .iter()
         .filter(|(_, c)| c.source_addr.is_some())
@@ -305,6 +317,66 @@ mod tests {
             crate::config::IdentityHeaders::default().shared(),
         ));
         (sender, vec![udp_rx, tcp_rx, tls_rx, ws_rx, wss_rx, sctp_rx])
+    }
+
+    /// An asleep RFC 8599 push binding has no connection to ping over; a
+    /// keepalive sweep leaves it out (its failures would reap it before it
+    /// could be pushed) and keeps pinging every other binding.
+    #[test]
+    fn a_keepalive_sweep_leaves_out_an_asleep_push_binding() {
+        use crate::registrar::{FlowCapture, PushPolicy};
+        use crate::transport::Transport;
+
+        let registrar = make_registrar();
+        registrar.set_push_policy(PushPolicy {
+            providers: vec!["fcm".to_string()],
+            max_expires: 604_800,
+        });
+        let app: SipUri = crate::sip::parser::parse_uri_standalone(
+            "sip:alice@192.0.2.40;transport=tcp;pn-provider=fcm;pn-prid=token-2",
+        )
+        .unwrap();
+        registrar
+            .save_full(
+                "sip:alice@example.com",
+                app,
+                3600,
+                1.0,
+                "call-app".to_string(),
+                1,
+                Some("192.0.2.40:40000".parse().unwrap()),
+                Some(Transport::Tcp),
+                None,
+                None,
+                Vec::new(),
+                FlowCapture {
+                    inbound_local_addr: Some("192.0.2.1:5060".parse().unwrap()),
+                    inbound_connection_id: Some(11),
+                    ..FlowCapture::default()
+                },
+                Vec::new(),
+            )
+            .unwrap();
+        let desk: SipUri =
+            crate::sip::parser::parse_uri_standalone("sip:alice@192.0.2.41").unwrap();
+        registrar
+            .save_with_source(
+                "sip:alice@example.com",
+                desk,
+                3600,
+                1.0,
+                "call-desk".to_string(),
+                1,
+                Some("192.0.2.41:5060".parse().unwrap()),
+                Some(Transport::Udp),
+            )
+            .unwrap();
+        assert_eq!(keepalive_targets(&registrar).len(), 2, "both awake");
+
+        registrar.close_flow_keeping_push(11, Default::default());
+        let targets = keepalive_targets(&registrar);
+        assert_eq!(targets.len(), 1, "the asleep app is not pinged");
+        assert_eq!(targets[0].1.uri.to_string(), "sip:alice@192.0.2.41");
     }
 
     #[test]

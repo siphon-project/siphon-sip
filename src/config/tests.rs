@@ -1023,6 +1023,54 @@ registrar:
     assert_eq!(config.registrar.default_expires, 300);
 }
 
+/// `registrar.push` (RFC 8599): off by default, a provider list with a
+/// seven-day default lifetime, and refused at load when it cannot work.
+#[test]
+fn registrar_push_parses_and_rejects_what_cannot_work() {
+    let base = r#"
+listen:
+  udp:
+    - "0.0.0.0:5060"
+domain:
+  local:
+    - "example.com"
+script:
+  path: "scripts/proxy_default.py"
+registrar:
+  backend: memory
+"#;
+    let config = Config::from_str(base).unwrap();
+    assert!(config.registrar.push.is_none(), "off unless configured");
+    assert_eq!(
+        config.registrar.longest_binding_secs(),
+        config.registrar.max_expires
+    );
+
+    let config = Config::from_str(&format!("{base}  push:\n    providers: [apns, fcm]\n")).unwrap();
+    let push = config.registrar.push.as_ref().unwrap();
+    assert_eq!(push.providers, vec!["apns".to_string(), "fcm".to_string()]);
+    assert_eq!(push.max_expires, 604_800);
+    assert_eq!(config.registrar.longest_binding_secs(), 604_800);
+
+    for (block, needle) in [
+        ("  push:\n    providers: []\n", "providers is empty"),
+        ("  push:\n    providers: [\"a b\"]\n", "not a token"),
+        (
+            "  min_expires: 600\n  push:\n    providers: [apns]\n    max_expires: 300\n",
+            "below registrar.min_expires",
+        ),
+        (
+            "  push:\n    providers: [apns]\n    expires: 300\n",
+            "unknown field",
+        ),
+    ] {
+        let error = Config::from_str(&format!("{base}{block}"))
+            .expect_err(block)
+            .to_string();
+        assert!(error.contains(needle), "{block}: {error}");
+    }
+}
+
 #[test]
 fn registrar_event_capacity_defaults_and_overrides() {
     let base = r#"

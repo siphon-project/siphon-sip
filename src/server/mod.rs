@@ -1617,14 +1617,20 @@ impl SiphonServer {
         // task drains the channel and calls `Registrar::unregister_flow`.
         // Left `None` when liveness is disabled so transports never enqueue
         // (an unbounded channel with no receiver would otherwise grow).
-        let connection_close_tx: Option<flume::Sender<u64>> = if config.registrar.liveness.enabled {
+        // RFC 8599 push bindings need the close too (to go asleep), liveness or not.
+        let liveness_enabled = config.registrar.liveness.enabled;
+        let connection_close_tx: Option<flume::Sender<u64>> = if liveness_enabled
+            || config.registrar.push.is_some()
+        {
             let liveness = &config.registrar.liveness;
             tracing::info!(
+                liveness_enabled,
+                push = config.registrar.push.is_some(),
                 keepalive_interval_secs = liveness.keepalive_interval_secs,
                 idle_multiplier = liveness.idle_multiplier,
                 probe_timeout_ms = liveness.probe_timeout_ms,
                 dereg_mode = ?liveness.dereg_mode,
-                "registrar liveness ENABLED — flow-failure dereg (non-IPsec stream) + IPsec SA-idle sweep active"
+                "stream close handling ENABLED (liveness: flow-failure dereg + IPsec SA-idle sweep; push: bindings kept asleep)"
             );
             let dereg_mode = liveness.dereg_mode;
             let (close_tx, close_rx) = flume::unbounded::<u64>();
@@ -1634,7 +1640,11 @@ impl SiphonServer {
                 // deregisters non-IPsec bindings immediately — see
                 // `dispatcher::liveness_on_flow_close`.
                 while let Ok(connection_id) = close_rx.recv_async().await {
-                    crate::dispatcher::liveness_on_flow_close(connection_id, dereg_mode).await;
+                    if liveness_enabled {
+                        crate::dispatcher::liveness_on_flow_close(connection_id, dereg_mode).await;
+                    } else {
+                        crate::dispatcher::push_on_flow_close(connection_id);
+                    }
                 }
             });
             Some(close_tx)

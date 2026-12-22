@@ -69,6 +69,10 @@ static REGISTRANT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// the binding. `auth_user` is the identity it authenticated as (what
 /// `enforce_auth_aor_match` compared), `auth_username` and `auth_realm` the
 /// digest credential it verified with, verbatim; each is absent when not known.
+/// `flow` is `connected` while the binding has the flow its REGISTER arrived on
+/// and `none` once that is gone (an RFC 8599 push binding asleep after its
+/// connection closed); `push` carries the Contact URI's RFC 8599 parameters,
+/// absent when it names no `pn-provider`.
 pub fn contact_payload(contact: &Contact) -> Value {
     let mut payload = json!({
         "uri": contact.uri.to_string(),
@@ -81,7 +85,15 @@ pub fn contact_payload(contact: &Contact) -> Value {
         "path": contact.path.iter().map(|hop| hop.as_ref()).collect::<Vec<&str>>(),
         "call_id": contact.call_id.as_ref(),
         "cseq": contact.cseq,
+        "flow": if contact.flow().is_some() { "connected" } else { "none" },
     });
+    if let Some(push) = contact.push_params() {
+        payload["push"] = json!({
+            "provider": push.provider,
+            "prid": push.prid,
+            "param": push.param,
+        });
+    }
     if let Some(client_transport) = contact
         .client_transport
         .filter(|client| Some(*client) != contact.source_transport)

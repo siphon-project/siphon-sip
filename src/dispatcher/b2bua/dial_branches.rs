@@ -198,11 +198,24 @@ fn binding_transport(contact: &crate::registrar::Contact) -> Option<crate::trans
 /// only reachable over the connection it registered on, so DNS-resolving its
 /// Contact URI (what `originate` does with a bare URI) reaches nothing. Mirrors
 /// what a script gets from `call.fork(registrar.lookup(aor))`.
+///
+/// An asleep RFC 8599 push binding is left out: its connection is gone and
+/// nothing answers at its address until the app, woken by a push, registers
+/// again. An AoR with nothing but asleep bindings has no contact to ring.
 pub fn dial_targets_for_aor(aor: &str) -> Result<Vec<DialTarget>, DialError> {
     let Some(registrar) = crate::script::api::registrar_arc() else {
         return Err(DialError::NoContacts(aor.to_string()));
     };
-    let contacts = registrar.lookup(aor);
+    dial_targets_in(registrar, aor)
+}
+
+/// [`dial_targets_for_aor`] against a given registrar.
+fn dial_targets_in(
+    registrar: &crate::registrar::Registrar,
+    aor: &str,
+) -> Result<Vec<DialTarget>, DialError> {
+    let mut contacts = registrar.lookup(aor);
+    contacts.retain(|contact| !registrar.is_asleep(contact));
     if contacts.is_empty() {
         return Err(DialError::NoContacts(aor.to_string()));
     }
@@ -293,6 +306,65 @@ mod tests {
             dial_branch_summary(&branch(None)).get("aor").is_none(),
             "a raw URI names no AoR"
         );
+    }
+
+    /// An asleep RFC 8599 push binding is not rung: its connection is gone.
+    /// The desk beside it is; an AoR with nothing but the asleep app has no
+    /// contact to ring at all.
+    #[test]
+    fn an_asleep_push_binding_is_not_rung() {
+        use crate::registrar::{FlowCapture, PushPolicy, Registrar, RegistrarConfig};
+        use crate::transport::Transport;
+
+        let uri = |text: &str| crate::sip::parser::parse_uri_standalone(text).unwrap();
+        let registrar = Registrar::new(RegistrarConfig::default());
+        registrar.set_push_policy(PushPolicy {
+            providers: vec!["apns".to_string()],
+            max_expires: 604_800,
+        });
+        let connection_id = 7;
+        for aor in ["sip:3201@example.com", "sip:3202@example.com"] {
+            registrar
+                .save_full(
+                    aor,
+                    uri("sip:3201@192.0.2.30;transport=tcp;pn-provider=apns;pn-prid=token-1"),
+                    3600,
+                    1.0,
+                    "call-app".to_string(),
+                    1,
+                    Some("192.0.2.30:40000".parse().unwrap()),
+                    Some(Transport::Tcp),
+                    None,
+                    None,
+                    Vec::new(),
+                    FlowCapture {
+                        inbound_local_addr: Some("192.0.2.1:5060".parse().unwrap()),
+                        inbound_connection_id: Some(connection_id),
+                        ..FlowCapture::default()
+                    },
+                    Vec::new(),
+                )
+                .unwrap();
+        }
+        registrar
+            .save(
+                "sip:3201@example.com",
+                uri("sip:3201@192.0.2.31"),
+                3600,
+                1.0,
+                "call-desk".to_string(),
+                1,
+            )
+            .unwrap();
+        registrar.close_flow_keeping_push(connection_id, Default::default());
+
+        let targets = dial_targets_in(&registrar, "sip:3201@example.com").unwrap();
+        assert_eq!(targets.len(), 1, "only the desk is rung");
+        assert_eq!(targets[0].uri, "sip:3201@192.0.2.31");
+        assert!(matches!(
+            dial_targets_in(&registrar, "sip:3202@example.com"),
+            Err(DialError::NoContacts(_))
+        ));
     }
 
     #[test]

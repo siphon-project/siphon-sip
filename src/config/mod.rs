@@ -94,7 +94,7 @@ pub use registrant::{
 };
 pub use registrar::{
     LivenessDeregMode, PostgresBackendConfig, RedisBackendConfig, RegistrarBackendType,
-    RegistrarConfig, RegistrarLivenessConfig,
+    RegistrarConfig, RegistrarLivenessConfig, RegistrarPushConfig,
 };
 pub use script::{
     coroutine_timeout, DirectDispatch, ReloadMode, ScriptConfig, ScriptGcConfig, GC_THRESHOLD_MAX,
@@ -542,6 +542,7 @@ impl Config {
         let document = yaml::parse_value(yaml).map_err(invalid)?;
         config.read_untyped_sections(&document)?;
         config.validate_backends()?;
+        config.registrar.validate_push()?;
         config.validate_auth_algorithms()?;
         config
             .auth

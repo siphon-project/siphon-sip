@@ -315,7 +315,8 @@ pub(crate) async fn liveness_on_flow_close(
 
     let keep = flow_close_keep_set(&registrar.bindings_for_connection(connection_id), &sa_ips);
     let retained = keep.len();
-    let removed = registrar.close_flow(connection_id, &keep);
+    // RFC 8599 push bindings are kept too, asleep, for the app to be woken.
+    let removed = registrar.close_flow_keeping_push(connection_id, keep);
 
     if retained > 0 {
         tracing::info!(
@@ -332,6 +333,23 @@ pub(crate) async fn liveness_on_flow_close(
             "registrar liveness: flow-failure deregistration (non-IPsec stream connection closed)"
         );
         liveness_flow_failure_network_dereg(removed, dereg_mode).await;
+    }
+}
+
+/// Handle a stream connection close when registrar liveness is off but
+/// `registrar.push` is set: the RFC 8599 push bindings on it go asleep (kept,
+/// no flow) and every other binding is left as liveness-off always left it.
+pub(crate) fn push_on_flow_close(connection_id: u64) {
+    let Some(registrar) = crate::script::api::registrar_arc() else {
+        return;
+    };
+    let asleep = registrar.detach_push_bindings(connection_id);
+    if asleep > 0 {
+        tracing::info!(
+            connection_id,
+            asleep,
+            "push binding(s) asleep: stream connection closed"
+        );
     }
 }
 

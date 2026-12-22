@@ -14,6 +14,7 @@ import type {
   Call,
   DialogStateChangedPayload,
   RegistrationChangedPayload,
+  RegistrationPush,
 } from "../src/index";
 import { ControlStub, waitFor } from "./helpers";
 
@@ -233,13 +234,15 @@ describe("registration state on SipClient", () => {
       payload: {
         seq: 42,
         aor: "sip:201@example.com",
-        event: "refreshed",
+        event: "asleep",
         contacts: [
           {
-            uri: "sip:201@203.0.113.40",
+            uri: "sip:201@203.0.113.40;transport=tcp;pn-provider=apns;pn-prid=ab",
             expires: 600,
             q: 1,
             received: "sip:192.0.2.50:41000;transport=tcp",
+            flow: "none",
+            push: { provider: "apns", prid: "ab", param: null },
           },
         ],
       },
@@ -249,6 +252,11 @@ describe("registration state on SipClient", () => {
     const payload = events[0]?.payload as RegistrationChangedPayload;
     expect(payload.seq).toBe(42);
     expect(payload.contacts[0]?.received).toBe("sip:192.0.2.50:41000;transport=tcp");
+    expect(payload.event).toBe("asleep");
+    expect(payload.contacts[0]?.flow).toBe("none");
+    const push: RegistrationPush | undefined = payload.contacts[0]?.push;
+    expect(push?.provider).toBe("apns");
+    expect(push?.prid).toBe("ab");
 
     const registrations = await sip.registrations();
     expect(registrations.seq).toBe(41);

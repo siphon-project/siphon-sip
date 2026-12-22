@@ -918,7 +918,7 @@ The payload of a `RegistrationChanged`:
 | `seq` | per-process number, one higher on every `RegistrationChanged` siphon publishes (every subscribed app sees every one, so the numbers an app receives are contiguous unless one was lost) |
 | `instance_epoch` | this process's boot epoch (the `instance_epoch` on the bindings it accepts), new at every start: `seq` restarts with it, so a changed epoch means start over with `registrations`. It identifies a boot, it does not order two. `null` without a registrar identity |
 | `aor` | the registered AoR, by its registrar key |
-| `event` | `registered`, `refreshed`, `deregistered`, `expired` or `snapshot`. `snapshot` is not a change: when siphon's registration event task fell so far behind the registrar that events were lost, it re-reports every registered AoR with its current contacts under `snapshot` |
+| `event` | `registered`, `refreshed`, `deregistered`, `expired`, `asleep` or `snapshot`. `asleep` (only with `registrar.push`): the connection of one or more RFC 8599 push bindings closed and they are kept with no flow; push the app (its contact's `push`) and it registers again, which reports `refreshed`. `snapshot` is not a change: when siphon's registration event task fell so far behind the registrar that events were lost, it re-reports every registered AoR with its current contacts under `snapshot` |
 | `contacts` | the AoR's bindings now (empty once it has none), each as below |
 
 A contact:
@@ -937,6 +937,8 @@ A contact:
 | `call_id` / `cseq` | the Call-ID and CSeq number of the REGISTER that last wrote the binding |
 | `auth_user` | the identity that REGISTER authenticated as (its `request.auth_user`, what `registrar.enforce_auth_aor_match` compared); absent when it did not authenticate |
 | `auth_username` / `auth_realm` | the digest username the device answered with, verbatim, and the realm; absent when no digest verified. With several credentials registering one AoR, this is what tells the devices apart |
+| `flow` | `connected` while the connection the REGISTER arrived on is open (or for a connectionless binding with a captured flow), `none` otherwise. An asleep push binding reads `none` and nothing is sent to it |
+| `push` | the Contact URI's RFC 8599 parameters, `{"provider", "prid", "param"}` (`param` may be `null`), percent-decoded; absent when the URI has no `pn-provider` |
 
 **Staying whole.** Events can be lost: a connection's queue drops its oldest
 event when it overflows (`slow_consumer: drop_oldest`), siphon's own event task

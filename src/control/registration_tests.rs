@@ -100,6 +100,35 @@ fn a_contact_without_a_source_or_a_differing_front_omits_them() {
     assert!(contact_payload(&same).get("client_transport").is_none());
 }
 
+/// RFC 8599: a binding says whether it still has its flow, and a push binding
+/// carries the parameters a controller pushes the app through.
+#[test]
+fn a_contact_reports_its_flow_and_its_push_parameters() {
+    let mut connected = binding("alice");
+    connected.inbound_local_addr = Some("192.0.2.1:5060".parse().expect("an address"));
+    connected.inbound_connection_id = Some(7);
+    let payload = contact_payload(&connected);
+    assert_eq!(payload["flow"], "connected");
+    assert!(payload.get("push").is_none(), "no pn-provider, no push");
+
+    let mut asleep = binding("bob");
+    asleep.uri = crate::sip::parser::parse_uri_standalone(
+        "sip:bob@203.0.113.40;transport=tcp;pn-provider=apns;pn-prid=00fc13ad%3A1;pn-param=topic.voip",
+    )
+    .expect("a SIP URI");
+    asleep.inbound_local_addr = Some("192.0.2.1:5060".parse().expect("an address"));
+    asleep.inbound_connection_id = None;
+    let payload = contact_payload(&asleep);
+    assert_eq!(
+        payload["flow"], "none",
+        "a stream binding with no connection"
+    );
+    assert_eq!(
+        payload["push"],
+        serde_json::json!({"provider": "apns", "prid": "00fc13ad:1", "param": "topic.voip"})
+    );
+}
+
 /// A binding names the identity it authenticated as and the credential it
 /// verified with, so a controller can tell which device it is.
 #[test]

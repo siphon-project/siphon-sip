@@ -1112,6 +1112,27 @@ export interface RegistrationContact {
   auth_username?: string;
   /** The realm of that digest. */
   auth_realm?: string;
+  /**
+   * `connected` while the binding has the flow its REGISTER arrived on, `none`
+   * once that is gone: an RFC 8599 push binding asleep after its connection
+   * closed, which nothing reaches until the app registers again.
+   */
+  flow?: "connected" | "none";
+  /** The Contact URI's RFC 8599 push parameters, when it names a `pn-provider`. */
+  push?: RegistrationPush;
+}
+
+/**
+ * The RFC 8599 §4.1.1 parameters of a binding's Contact URI, `%XX`-decoded:
+ * what a controller pushes a suspended app through.
+ */
+export interface RegistrationPush {
+  /** `pn-provider`, lowercase (`apns`, `fcm`, ...). */
+  provider: string;
+  /** `pn-prid`: the device's registration id at that service. */
+  prid: string | null;
+  /** `pn-param`: the service-specific parameter. */
+  param: string | null;
 }
 
 /**
@@ -1131,8 +1152,10 @@ export interface RegistrationChangedPayload {
   instance_epoch?: string | null;
   aor: string;
   /**
-   * `registered`, `refreshed`, `deregistered`, `expired` or `snapshot` (a
-   * re-report after the server's event task fell behind, not a change).
+   * `registered`, `refreshed`, `deregistered`, `expired`, `asleep` (an RFC 8599
+   * push binding's connection closed and it was kept without a flow) or
+   * `snapshot` (a re-report after the server's event task fell behind, not a
+   * change).
    */
   event: string;
   /** The AoR's bindings now; empty once it has none. */

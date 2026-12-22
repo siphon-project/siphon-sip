@@ -564,10 +564,30 @@ class Contact:
     """RFC 5626 ``reg-id`` Contact parameter the binding was registered with,
     or ``None``.  Like ``+sip.instance`` it is kept out of :attr:`params`."""
 
+    asleep: bool = False
+    """True for an RFC 8599 push binding (``registrar.push`` lists its
+    ``pn-provider``) whose connection closed: it has no :attr:`flow`, and
+    nothing is sent to it until the app, woken by a push, registers again.
+    ``registrar.lookup()`` leaves it out unless ``include_asleep=True``."""
+
     _sip_instance: Optional[str] = field(default=None, repr=False, compare=False)
     """RFC 5627 ``+sip.instance`` the binding was registered with, read
     through :attr:`sip_instance`.  The mock registrar replaces a binding by
     instance before URI the way the engine does."""
+
+    @property
+    def push(self) -> Optional[dict]:
+        """The Contact URI's RFC 8599 push parameters,
+        ``{"provider": "apns", "prid": "...", "param": "..."}`` (``prid`` and
+        ``param`` ``None`` when absent, values ``%XX``-decoded), or ``None``
+        when it names no ``pn-provider``::
+
+            for contact in registrar.lookup(aor, include_asleep=True):
+                if contact.asleep and contact.push:
+                    notify(contact.push["provider"], contact.push["prid"])"""
+        from siphon_sdk.mock_module import _push_params_of
+
+        return _push_params_of(self.uri)
 
     @property
     def sip_instance(self) -> Optional[str]:

@@ -632,8 +632,8 @@ pub(crate) use b2bua::{
 };
 pub(crate) use charging::{ro_answer_ocs_request, ro_bind_call, RO_CONTROL};
 pub use charging::{ro_authorize_b2bua, RoAuthorizeOutcome};
-pub(crate) use liveness::liveness_on_flow_close;
 pub(crate) use liveness::network_deregister;
+pub(crate) use liveness::{liveness_on_flow_close, push_on_flow_close};
 pub use media_init::{init_rtpengine, spawn_rtpengine_health_check};
 pub(crate) use proxy_release::proxy_release_call;
 pub(crate) use state::ProxyRfState;
@@ -1143,6 +1143,16 @@ pub(crate) fn inject_python_singletons_with_cache(
         Registrar::new(registrar_config)
             .with_event_capacity(config.registrar.effective_event_capacity()),
     );
+    if let Some(push) = &config.registrar.push {
+        registrar.set_push_policy(crate::registrar::PushPolicy {
+            providers: push
+                .providers
+                .iter()
+                .map(|provider| provider.to_ascii_lowercase())
+                .collect(),
+            max_expires: push.max_expires,
+        });
+    }
     let py_registrar = PyRegistrar::new(Arc::clone(&registrar));
 
     // Build PyAuth from config

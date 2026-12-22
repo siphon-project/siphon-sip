@@ -106,6 +106,7 @@ export type {
   DialogIdentity,
   DialogStateChangedPayload,
   RegistrationContact,
+  RegistrationPush,
   RegistrationChangedPayload,
   RegistrationsReply,
   OutboundRegistration,

@@ -14,6 +14,7 @@ mod credential_bindings;
 pub mod event_hold;
 mod late_attach;
 pub(crate) mod proxy_grant;
+pub mod push;
 pub mod reginfo;
 pub mod restore_eviction;
 mod shared;
@@ -31,6 +32,7 @@ use tokio::sync::broadcast;
 pub use aor::{normalize_aor, normalize_aor_cow, Aor};
 pub use credential_bindings::RemovedBinding;
 pub use event_hold::{RegisterEventHold, RegisterExchange};
+pub use push::{PushParams, PushPolicy};
 pub(crate) use shared::block_on_shared;
 pub use shared::SharedReader;
 
@@ -59,6 +61,19 @@ pub enum RegistrationEvent {
     },
     /// Contacts expired during cleanup.
     Expired { aor: String },
+    /// A push binding's connection closed and it was kept without a flow
+    /// (RFC 8599; [`push`]).
+    Asleep { aor: String },
+}
+
+impl RegistrationEvent {
+    /// The AoR the change is for.
+    pub fn aor(&self) -> &str {
+        match self {
+            Self::Registered { aor, .. } | Self::Refreshed { aor, .. } => aor,
+            Self::Deregistered { aor, .. } | Self::Expired { aor } | Self::Asleep { aor } => aor,
+        }
+    }
 }
 
 /// Whether a contact's `source_transport` is a connection-oriented (stream)
@@ -575,6 +590,8 @@ pub struct Registrar {
     /// at startup; `None` means scripts can't tell who owns a binding (the
     /// pre-Tier-2 default).
     instance_identity: OnceLock<Arc<InstanceIdentity>>,
+    /// `registrar.push` (RFC 8599), set once at startup ([`push`]).
+    push: OnceLock<push::PushPolicy>,
 }
 
 impl std::fmt::Debug for Registrar {
@@ -611,6 +628,7 @@ impl Registrar {
             shared: OnceLock::new(),
             shared_fetched: DashMap::new(),
             instance_identity: OnceLock::new(),
+            push: OnceLock::new(),
         }
     }
 
@@ -947,7 +965,7 @@ impl Registrar {
         flow: FlowCapture,
         params: Vec<(String, Option<String>)>,
     ) -> Result<(), RegistrarError> {
-        let capped = std::cmp::min(expires_secs, self.config.max_expires);
+        let capped = std::cmp::min(expires_secs, self.max_expires_for(&uri));
         self.save_full_uncapped(
             aor,
             uri,
@@ -1082,8 +1100,11 @@ impl Registrar {
     /// and a binding another instance accepted stays in a shared backend.
     pub fn evict_connection_oriented(&self) -> usize {
         let own_epoch = self.instance_epoch();
+        // A push binding is kept, without a flow, for the app to be woken.
+        self.sleep_restored_push_bindings(own_epoch.as_deref());
         self.evict_restored(|contact| {
             needs_connection(contact)
+                && !self.is_push_binding(contact)
                 && !matches!(
                     (own_epoch.as_deref(), contact.instance_epoch()),
                     (Some(own), Some(accepted)) if own == accepted
@@ -1886,10 +1907,10 @@ impl Registrar {
             }
             // Only write through / announce a deregistration when a binding was
             // actually removed or the AoR emptied.  A pure detach mutates only
-            // the process-local `inbound_connection_id` (never part of
-            // `StoredContact`), so it must NOT touch the backend or emit an
-            // event — otherwise a benign flow recovery would look like a
-            // deregistration to watchers and the backend.
+            // the process-local `inbound_connection_id` (stored, but cleared
+            // by a restore that keeps it), so it must NOT touch the backend or
+            // emit an event here: a push binding's `Asleep` is emitted by the
+            // caller, and an IPsec flow recovery must not look like a dereg.
             if changed || emptied {
                 self.persist_aor(&aor, stored, sequence);
                 deregistered.push(aor);
@@ -2185,6 +2206,8 @@ pub enum RegistrarError {
     /// AoR is not safe to use as a storage key (collides with the reserved
     /// `state:` namespace or contains control characters).
     InvalidAor,
+    /// A Contact names a `pn-provider` `registrar.push` does not list (RFC 8599 §5.2).
+    PushNotSupported,
 }
 
 impl std::fmt::Display for RegistrarError {
@@ -2198,6 +2221,9 @@ impl std::fmt::Display for RegistrarError {
             }
             RegistrarError::InvalidAor => {
                 write!(f, "invalid AoR (unsafe storage key)")
+            }
+            RegistrarError::PushNotSupported => {
+                write!(f, "push notification service not supported")
             }
         }
     }

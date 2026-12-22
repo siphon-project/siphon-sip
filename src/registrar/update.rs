@@ -85,6 +85,7 @@ impl RegistrarError {
             RegistrarError::IntervalTooBrief { .. } => "interval_too_brief",
             RegistrarError::TooManyContacts { .. } => "too_many_contacts",
             RegistrarError::InvalidAor => "invalid_aor",
+            RegistrarError::PushNotSupported => "push_not_supported",
         }
     }
 }
@@ -269,6 +270,9 @@ impl Registrar {
             return Err(RegistrarError::IntervalTooBrief {
                 min_expires: self.config.min_expires,
             });
+        }
+        if expires_secs > 0 {
+            self.refuse_unlisted_push_provider(&uri)?;
         }
 
         let uri_string = uri.to_string();

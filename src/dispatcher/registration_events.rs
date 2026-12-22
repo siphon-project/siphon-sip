@@ -75,6 +75,7 @@ impl RegistrarChange {
             RegistrationEvent::Refreshed { aor, exchange } => (aor, "refreshed", exchange),
             RegistrationEvent::Deregistered { aor, exchange } => (aor, "deregistered", exchange),
             RegistrationEvent::Expired { aor } => (aor, "expired", None),
+            RegistrationEvent::Asleep { aor } => (aor, "asleep", None),
         };
         Self {
             aor,

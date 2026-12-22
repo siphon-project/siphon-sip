@@ -351,8 +351,12 @@ impl ControlClient {
     /// Each contact carries `uri`, `expires`, `q`, `received` (where the
     /// REGISTER came from), `transport`, `client_transport` (only when a front
     /// declared a different one), `instance`, `reg_id`, `path`, `call_id`,
-    /// `cseq`, and when it authenticated `auth_user`, `auth_username` (the
-    /// digest username, verbatim) and `auth_realm`. Every page is fetched and merged, keeping the first page's
+    /// `cseq`, `flow` (`"connected"`, or `"none"` for an RFC 8599 push binding
+    /// asleep after its connection closed), `push` (`{"provider", "prid",
+    /// "param"}`, only when the Contact URI names a `pn-provider`), and when it
+    /// authenticated `auth_user`, `auth_username` (the digest username,
+    /// verbatim) and `auth_realm`. A `RegistrationChanged` with event `asleep`
+    /// says a push binding lost its connection. Every page is fetched and merged, keeping the first page's
     /// `seq`. Ask on connecting and whenever a `RegistrationChanged` `seq`
     /// skips a number: replace your copy with the reply and apply only events
     /// numbered above its `seq`.
