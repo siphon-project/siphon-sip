@@ -34,9 +34,96 @@ pub struct RegistrarConfig {
     /// IPsec SA on UDP).  Default off.
     #[serde(default)]
     pub liveness: RegistrarLivenessConfig,
+    /// RFC 8599 push-notification bindings. Absent (the default): pn-*
+    /// Contact URI parameters are opaque, as they always were.
+    pub push: Option<RegistrarPushConfig>,
+}
+
+/// `registrar.push`: which push notification services this deployment can wake
+/// a suspended app through (RFC 8599).
+///
+/// A binding whose Contact URI carries a listed `pn-provider` is a push
+/// binding: it is granted up to `max_expires` (instead of
+/// `registrar.max_expires`), its REGISTER is answered with
+/// `Feature-Caps: *;+sip.pns="<provider>"`, and when its connection closes it
+/// is kept asleep (no flow) instead of being removed, so a controller can push
+/// the app and ring it once it registers again. A `pn-provider` that is not
+/// listed is refused `555 Push Notification Service Not Supported` (RFC 8599
+/// §5.2).
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RegistrarPushConfig {
+    /// `pn-provider` values (`apns`, `fcm`, `webpush`, ...): RFC 8599 §4.1.1 tokens.
+    pub providers: Vec<String>,
+    /// The longest lifetime a push binding is granted, in seconds. Default
+    /// 604800 (seven days): an app the OS suspended refreshes rarely.
+    #[serde(default = "default_push_max_expires")]
+    pub max_expires: u32,
+}
+
+fn default_push_max_expires() -> u32 {
+    604_800
 }
 
 impl RegistrarConfig {
+    /// The longest lifetime any binding is granted: `max_expires`, or
+    /// `push.max_expires` when that is longer. What a backend key must outlive.
+    pub fn longest_binding_secs(&self) -> u32 {
+        self.push.as_ref().map_or(self.max_expires, |push| {
+            push.max_expires.max(self.max_expires)
+        })
+    }
+
+    /// The registrar section, checked: no `backend: python`, and a sound
+    /// `push` block ([`Self::validate_push`]).
+    pub fn validate(&self) -> crate::error::Result<()> {
+        if self.backend == RegistrarBackendType::Python {
+            return Err(crate::error::SiphonError::Config(
+                "registrar.backend: python selects a custom-hook backend that does not exist — \
+                 there are no `@registrar.on_save` / `@registrar.on_lookup` hooks, and the \
+                 setting silently behaved as `memory`, so registrations were not persisted. \
+                 Use \"redis\" or \"postgres\" for shared persistence, or \"memory\" to be \
+                 explicit about keeping bindings in-process."
+                    .to_string(),
+            ));
+        }
+        self.validate_push()
+    }
+
+    /// `registrar.push`, checked: at least one provider, each an RFC 3261 token
+    /// (RFC 8599 §4.1.1), and a lifetime no registration could be refused for
+    /// as too brief.
+    pub fn validate_push(&self) -> crate::error::Result<()> {
+        let Some(push) = &self.push else {
+            return Ok(());
+        };
+        let invalid = |reason: String| {
+            Err(crate::error::SiphonError::Config(format!(
+                "registrar.push: {reason}"
+            )))
+        };
+        if push.providers.is_empty() {
+            return invalid("providers is empty; list the pn-provider values to support".into());
+        }
+        let token = |provider: &str| {
+            !provider.is_empty()
+                && provider
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-.!%*_+`'~".contains(&byte))
+        };
+        if let Some(bad) = push.providers.iter().find(|provider| !token(provider)) {
+            return invalid(format!("provider {bad:?} is not a token (RFC 8599 §4.1.1)"));
+        }
+        let min_expires = self.min_expires.unwrap_or(60);
+        if push.max_expires < min_expires {
+            return invalid(format!(
+                "max_expires {} is below registrar.min_expires {min_expires}",
+                push.max_expires
+            ));
+        }
+        Ok(())
+    }
+
     /// The state-change channel capacity: `event_capacity`, else
     /// [`crate::registrar::Registrar::DEFAULT_EVENT_CAPACITY`]. The registrar
     /// raises anything below its floor.
@@ -59,6 +146,7 @@ impl Default for RegistrarConfig {
             redis: None,
             postgres: None,
             liveness: RegistrarLivenessConfig::default(),
+            push: None,
         }
     }
 }

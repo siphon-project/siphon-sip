@@ -96,7 +96,7 @@ pub use registrant::{
 };
 pub use registrar::{
     LivenessDeregMode, PostgresBackendConfig, RedisBackendConfig, RegistrarBackendType,
-    RegistrarConfig, RegistrarLivenessConfig,
+    RegistrarConfig, RegistrarLivenessConfig, RegistrarPushConfig,
 };
 pub use script::{
     coroutine_timeout, DirectDispatch, ReloadMode, ScriptConfig, ScriptGcConfig, GC_THRESHOLD_MAX,
@@ -543,6 +543,7 @@ impl Config {
         let mut config: Self = yaml::from_str(yaml).map_err(invalid)?;
         let document = yaml::parse_value(yaml).map_err(invalid)?;
         config.read_untyped_sections(&document)?;
+        config.registrar.validate()?;
         config.validate_backends()?;
         config.validate_auth_algorithms()?;
         config
@@ -970,17 +971,6 @@ impl Config {
     /// the first request rather than at startup, which is the wrong end: an
     /// option an operator can select has to either work or refuse to boot.
     fn validate_backends(&self) -> Result<()> {
-        if self.registrar.backend == RegistrarBackendType::Python {
-            return Err(SiphonError::Config(
-                "registrar.backend: python selects a custom-hook backend that does not exist — \
-                 there are no `@registrar.on_save` / `@registrar.on_lookup` hooks, and the \
-                 setting silently behaved as `memory`, so registrations were not persisted. \
-                 Use \"redis\" or \"postgres\" for shared persistence, or \"memory\" to be \
-                 explicit about keeping bindings in-process."
-                    .to_string(),
-            ));
-        }
-
         match self.auth.backend {
             AuthBackendType::Static | AuthBackendType::Http => Ok(()),
             AuthBackendType::Database => self.validate_database_auth(),

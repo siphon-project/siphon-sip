@@ -522,6 +522,10 @@
         "doc": "Seconds since this binding was created or last refreshed.",
         "kind": "getset_descriptor"
       },
+      "asleep": {
+        "doc": "True for a push binding (``registrar.push`` lists its provider) whose",
+        "kind": "getset_descriptor"
+      },
       "auth_user": {
         "doc": "Identity the REGISTER that stored this binding authenticated as: its",
         "kind": "getset_descriptor"
@@ -568,6 +572,10 @@
       },
       "path": {
         "doc": "RFC 3327 Path headers stored with this contact binding.",
+        "kind": "getset_descriptor"
+      },
+      "push": {
+        "doc": "The Contact URI's RFC 8599 push parameters as a dict",
         "kind": "getset_descriptor"
       },
       "q": {
@@ -1801,7 +1809,7 @@
       "lookup": {
         "doc": "Look up contacts for a URI string or SipUri.",
         "kind": "method_descriptor",
-        "sig": "($self, uri)"
+        "sig": "($self, uri, include_asleep=False)"
       },
       "lookup_by_token": {
         "doc": "Look up a binding by the opaque token previously attached via",

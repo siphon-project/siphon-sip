@@ -27,10 +27,12 @@ kept, and with `force=True` the existing bindings stay.
 | An AoR that is not a safe storage key | `404 Not Found` (RFC 3261 §10.3 step 3) |
 | A Contact entry that cannot be parsed | `400 Bad Request` (RFC 3261 §10.3 step 6, §21.4.1). A quoted parameter value may hold commas, as several ICSIs in one `+g.3gpp.icsi-ref` do (RFC 3840 §9); that is one entry |
 | `Contact: *` beside another Contact entry (on the same line or another), or with an `Expires` that is absent or not zero | `400 Bad Request` (RFC 3261 §10.3 step 6); only `Contact: *` alone with `Expires: 0` removes every binding |
+| A Contact URI naming a `pn-provider` that `registrar.push.providers` does not list (only with `registrar.push` set) | `555 Push Notification Service Not Supported` with `Feature-Caps` naming the listed providers (RFC 8599 §5.2) |
 
 Each refusal is logged at warn and counted in
 `siphon_registrar_refusals_total{reason}` (`interval_too_brief`,
-`too_many_contacts`, `invalid_aor`, `invalid_wildcard`, `bad_contact`). `registrar.save_proxy()` never answers a
+`too_many_contacts`, `invalid_aor`, `invalid_wildcard`, `bad_contact`,
+`push_not_supported`). `registrar.save_proxy()` never answers a
 request, so it still raises `ValueError` for the same conditions, and `registrar.save_pending()`
 raises `ValueError` for an unparsable Contact.
 
@@ -41,6 +43,61 @@ the reply's Contact for that binding (matched by URI), else the reply's
 to a de-REGISTER that carries only `Contact: <...>;expires=0` clears the
 binding. It raises `ValueError`, caching nothing, only when a contact has
 neither.
+
+## Push notification bindings (RFC 8599)
+
+A mobile app that its OS suspends closes its TCP/TLS connection, and can then
+only be reached through a push notification. It says so in its REGISTER, with
+the RFC 8599 parameters on its Contact URI:
+
+```
+Contact: <sip:1001@192.0.2.20;transport=tcp;pn-provider=apns;pn-prid=00fc13adff78512;pn-param=ABCD1234.com.example.voip>
+```
+
+With `registrar.push` set, a binding whose `pn-provider` is listed is a **push
+binding**:
+
+```yaml
+registrar:
+  push:
+    providers: [apns, fcm]
+    max_expires: 604800      # default: seven days
+```
+
+- It is granted up to `push.max_expires` instead of `registrar.max_expires`, and
+  the 200 OK carries `Feature-Caps: *;+sip.pns="apns";+sip.pns="fcm"` (RFC 8599
+  §5.3.1).
+- Except over IPsec: a REGISTER that arrived over a security association
+  (sec-agree, TS 33.203) is capped at `registrar.max_expires` like any other
+  contact, because the SA's hard lifetime follows the grant and would otherwise
+  run for days. At an S-CSCF the SA is the P-CSCF's, so a REGISTER whose
+  `Authorization` carries `integrity-protected="yes"` (TS 24.229 §5.4.1.2.2,
+  the P-CSCF's mark for one received over its SA) is capped the same way. Only
+  `"yes"` counts: `"no"`, `tls-yes`, `tls-pending`, `ip-assoc-yes`,
+  `ip-assoc-pending` and `auth-done` keep the push lifetime. It is still a push binding (Feature-Caps, asleep on close). An
+  IMS UE's binding already outlives a closed flow through its SA, and woken by
+  a push it registers again with fresh SAs.
+- When its connection closes it is kept **asleep**: no flow, so nothing is sent
+  to it. This happens with `registrar.liveness` on or off; with liveness off
+  every other binding on a closed connection is left as before. A restart keeps
+  it asleep too (the connection belonged to the earlier process).
+- Dial and transfer `{aor}` targets, `originate {aor}`, `registrar.lookup()`,
+  `lookup_contact()`, `lookup_by_token()` and the NAT keepalive all skip an
+  asleep binding. An AoR with nothing but asleep bindings has no contact to
+  ring.
+- The app, woken by a push, registers again on a new connection, which repoints
+  the binding (`refreshed`, flow connected).
+
+siphon does not send the push. A controller sees a `RegistrationChanged` with
+event `asleep` and each contact's `flow` (`connected` / `none`) and `push`
+(`{provider, prid, param}`); a script uses
+`registrar.lookup(aor, include_asleep=True)`, `Contact.asleep` and
+`Contact.push`. A Contact naming an unlisted provider is refused 555 (above).
+Without `registrar.push`, pn-* parameters are opaque and nothing changes.
+
+`registrar.save_proxy()` keeps a push binding asleep the same way, but grants
+and answers nothing: it caches what the registrar of record's 2xx granted (and
+re-pins the SA to that), and the 2xx and any 555 come from that registrar.
 
 ## `registrar` namespace
 

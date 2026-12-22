@@ -15,7 +15,12 @@ use crate::registrar::{normalize_aor, proxy_grant, reginfo, Contact, Registrar, 
 use crate::sip::headers::nameaddr::{contact_wildcard, ContactWildcard, NameAddr};
 use crate::sip::message::SipMessage;
 
+mod protected_grant;
+#[cfg(test)]
+mod push_tests;
 mod register_contacts;
+
+use protected_grant::repin_protected_sa;
 
 /// Grace seconds added to the registrar's granted Expires when caching a
 /// binding on a proxy. Sized to one SIP non-INVITE transaction timeout
@@ -23,24 +28,6 @@ mod register_contacts;
 /// emitted by the registrar of record at expiry has a full retransmission
 /// window to land before the proxy's cached binding evaporates.
 const PROXY_BINDING_GRACE_SECS: u32 = 32;
-
-/// Re-pin the IPsec SA pair bound to a REGISTER's UE flow to the granted
-/// binding lifetime (`granted_expires + PROXY_BINDING_GRACE_SECS`), so an
-/// IPsec-protected registration's SA tracks its binding across no-AKA
-/// refreshes (3GPP TS 33.203 §7.4).  Shared by [`save`](PyRegistrar::save)
-/// and [`save_proxy`](PyRegistrar::save_proxy).
-///
-/// No-op when the request did not arrive on a protected port or no SA
-/// matches (`protected_ue_flow` returns `None`) — i.e. every non-IMS,
-/// non-IPsec deployment.  The underlying `ipsec::repin_sa_for_ue` is itself
-/// fire-and-forget and guards against a missing IPsec manager / Tokio
-/// runtime, so this is safe to call unconditionally on the REGISTER path.
-fn repin_protected_sa(request: &PyRequest, granted_expires: u32) {
-    if let Some((ue_addr, ue_port_c)) = request.protected_ue_flow() {
-        let hard_lifetime = u64::from(granted_expires) + u64::from(PROXY_BINDING_GRACE_SECS);
-        super::ipsec::repin_sa_for_ue(&ue_addr, ue_port_c, hard_lifetime);
-    }
-}
 
 /// Python-visible contact object returned from `registrar.lookup()`.
 /// Opaque view of an inbound flow captured at REGISTER time.  Carries the
@@ -222,6 +209,9 @@ pub struct PyContact {
     /// Transport the client used to reach the front, when a PROXY header
     /// declared one that differs from the hop the REGISTER arrived on.
     client_transport_value: Option<String>,
+    /// The Contact URI's RFC 8599 parameters, and whether it is an asleep push binding.
+    push_value: Option<crate::registrar::PushParams>,
+    asleep_value: bool,
 }
 
 #[pymethods]
@@ -424,6 +414,30 @@ impl PyContact {
         self.reg_id_value
     }
 
+    /// The Contact URI's RFC 8599 push parameters as a dict
+    /// (``{"provider": "apns", "prid": "...", "param": "..."}``, ``prid`` and
+    /// ``param`` ``None`` when absent), or ``None`` when it names no
+    /// ``pn-provider``.
+    #[getter]
+    fn push(&self, python: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        let Some(push) = &self.push_value else {
+            return Ok(None);
+        };
+        let dict = pyo3::types::PyDict::new(python);
+        dict.set_item("provider", &push.provider)?;
+        dict.set_item("prid", push.prid.as_deref())?;
+        dict.set_item("param", push.param.as_deref())?;
+        Ok(Some(dict.into_any().unbind()))
+    }
+
+    /// True for a push binding (``registrar.push`` lists its provider) whose
+    /// connection closed: it has no :attr:`flow` and nothing is sent to it
+    /// until the app, woken by a push, registers again.
+    #[getter]
+    fn asleep(&self) -> bool {
+        self.asleep_value
+    }
+
     fn __str__(&self) -> &str {
         &self.uri_string
     }
@@ -506,6 +520,8 @@ impl PyContact {
             auth_username_value: contact.auth_username().map(str::to_string),
             sip_instance_value: contact.sip_instance.as_deref().map(str::to_string),
             reg_id_value: contact.reg_id,
+            push_value: contact.push_params(),
+            asleep_value: registrar.is_some_and(|registrar| registrar.is_asleep(contact)),
         }
     }
 }
@@ -747,39 +763,23 @@ impl PyRegistrar {
 
         // Track the granted expires (capped by max_expires) for the response.
         let mut granted_expires = 0u32;
+        let mut push_contact = false;
+        let protected_flow = protected_grant::protected_flow(request);
+        let ipsec_protected =
+            protected_flow.is_some() || protected_grant::forwarded_over_ipsec(&message);
         let mut updates = Vec::new();
 
         for nameaddr in parsed_contacts {
             let expires = nameaddr.expires.unwrap_or(default_expires);
             let q = nameaddr.q.unwrap_or(1.0);
 
-            // This registrar owns the grant, so its max_expires cap applies.
-            let capped = std::cmp::min(expires, self.inner.config.max_expires);
+            // This registrar owns the grant, so its cap applies: `max_expires`,
+            // or `push.max_expires` for an RFC 8599 push binding not on an SA.
+            let cap = self.inner.grant_cap(&nameaddr.uri, ipsec_protected);
+            let capped = std::cmp::min(expires, cap);
             granted_expires = std::cmp::max(granted_expires, capped);
-
-            // Extract +sip.instance and reg-id from Contact header params
-            // (RFC 5627 §3) for GRUU support and contact replacement.
-            let sip_instance = nameaddr
-                .other_params
-                .iter()
-                .find(|(name, _)| name == "+sip.instance")
-                .and_then(|(_, value)| value.clone());
-            let reg_id = nameaddr
-                .other_params
-                .iter()
-                .find(|(name, _)| name == "reg-id")
-                .and_then(|(_, value)| value.as_ref()?.parse::<u32>().ok());
-
-            // Remaining Contact params (RFC 3840 feature tags etc.)
-            // are stored verbatim on the binding so reg-event NOTIFY
-            // bodies can surface them to watchers.  Skip the two we
-            // already broke out into typed fields to avoid duplication.
-            let extra_params: Vec<(String, Option<String>)> = nameaddr
-                .other_params
-                .iter()
-                .filter(|(name, _)| name != "+sip.instance" && name != "reg-id")
-                .cloned()
-                .collect();
+            push_contact |= capped > 0 && self.inner.is_push_uri(&nameaddr.uri);
+            let identity = register_contacts::ContactIdentity::of(&nameaddr);
 
             updates.push(ContactUpdate {
                 uri: nameaddr.uri,
@@ -789,11 +789,11 @@ impl PyRegistrar {
                 cseq: cseq_seq,
                 source_addr,
                 source_transport,
-                sip_instance,
-                reg_id,
+                sip_instance: identity.sip_instance,
+                reg_id: identity.reg_id,
                 path: path.clone(),
                 flow: flow_capture.clone(),
-                params: extra_params,
+                params: identity.params,
                 // This REGISTER's authenticated user only, never carried over.
                 auth_user: request.get_auth_user().map(str::to_string),
                 auth_credential: request
@@ -826,7 +826,7 @@ impl PyRegistrar {
         // (granted_expires == 0): that tears the binding (and its SA) down via
         // the dedicated paths, not a lifetime bump.  No-op for non-IPsec saves.
         if granted_expires > 0 {
-            repin_protected_sa(request, granted_expires);
+            protected_grant::repin(protected_flow, granted_expires);
         }
 
         // Declare the implicit registration set (3GPP TS 23.228) — each
@@ -848,6 +848,10 @@ impl PyRegistrar {
                 value.push_str(&format!(";q={}", binding.q));
             }
             request.push_reply_header_add("Contact", value);
+        }
+        // RFC 8599 §5.3.1: the push services this registrar supports.
+        if let Some(policy) = self.inner.push_policy().filter(|_| push_contact) {
+            request.push_reply_header_replace("Feature-Caps", policy.feature_caps());
         }
 
         // Send 200 OK — build_response() includes the Expires header set above
@@ -993,24 +997,7 @@ impl PyRegistrar {
             }
             let contact_expires = granted_expires.saturating_add(PROXY_BINDING_GRACE_SECS);
             let q = nameaddr.q.unwrap_or(1.0);
-
-            let sip_instance = nameaddr
-                .other_params
-                .iter()
-                .find(|(name, _)| name == "+sip.instance")
-                .and_then(|(_, value)| value.clone());
-            let reg_id = nameaddr
-                .other_params
-                .iter()
-                .find(|(name, _)| name == "reg-id")
-                .and_then(|(_, value)| value.as_ref()?.parse::<u32>().ok());
-
-            let extra_params: Vec<(String, Option<String>)> = nameaddr
-                .other_params
-                .iter()
-                .filter(|(name, _)| name != "+sip.instance" && name != "reg-id")
-                .cloned()
-                .collect();
+            let identity = register_contacts::ContactIdentity::of(&nameaddr);
 
             self.inner
                 .save_full_uncapped(
@@ -1022,11 +1009,11 @@ impl PyRegistrar {
                     cseq_seq,
                     source_addr,
                     source_transport,
-                    sip_instance,
-                    reg_id,
+                    identity.sip_instance,
+                    identity.reg_id,
                     path.clone(),
                     flow_capture.clone(),
-                    extra_params,
+                    identity.params,
                 )
                 .map_err(|error| match error {
                     RegistrarError::IntervalTooBrief { min_expires } => {
@@ -1041,9 +1028,7 @@ impl PyRegistrar {
                             "too many contacts (max: {max})"
                         ))
                     }
-                    RegistrarError::InvalidAor => pyo3::exceptions::PyValueError::new_err(
-                        "invalid AoR (unsafe storage key)".to_string(),
-                    ),
+                    other => pyo3::exceptions::PyValueError::new_err(other.to_string()),
                 })?;
         }
 
@@ -1175,9 +1160,7 @@ impl PyRegistrar {
                                 "too many contacts (max: {max})"
                             ))
                         }
-                        RegistrarError::InvalidAor => pyo3::exceptions::PyValueError::new_err(
-                            "invalid AoR (unsafe storage key)".to_string(),
-                        ),
+                        other => pyo3::exceptions::PyValueError::new_err(other.to_string()),
                     })?;
                 wrote = wrote || saved;
             }
@@ -1250,27 +1233,12 @@ impl PyRegistrar {
                 "restore: the Contact names no address",
             ));
         }
-        let capped = std::cmp::min(expires, self.inner.config.max_expires);
         let path: Vec<String> = path.into_iter().filter(|entry| !entry.is_empty()).collect();
         let updates = nameaddrs
             .into_iter()
             .map(|nameaddr| {
-                let sip_instance = nameaddr
-                    .other_params
-                    .iter()
-                    .find(|(name, _)| name == "+sip.instance")
-                    .and_then(|(_, value)| value.clone());
-                let reg_id = nameaddr
-                    .other_params
-                    .iter()
-                    .find(|(name, _)| name == "reg-id")
-                    .and_then(|(_, value)| value.as_ref()?.parse::<u32>().ok());
-                let params: Vec<(String, Option<String>)> = nameaddr
-                    .other_params
-                    .iter()
-                    .filter(|(name, _)| name != "+sip.instance" && name != "reg-id")
-                    .cloned()
-                    .collect();
+                let identity = register_contacts::ContactIdentity::of(&nameaddr);
+                let capped = expires.min(self.inner.max_expires_for(&nameaddr.uri));
                 ContactUpdate {
                     q: nameaddr.q.unwrap_or(1.0),
                     uri: nameaddr.uri,
@@ -1280,11 +1248,11 @@ impl PyRegistrar {
                     // No REGISTER reached this node: no source, no flow.
                     source_addr: None,
                     source_transport: None,
-                    sip_instance,
-                    reg_id,
+                    sip_instance: identity.sip_instance,
+                    reg_id: identity.reg_id,
                     path: path.clone(),
                     flow: crate::registrar::FlowCapture::default(),
-                    params,
+                    params: identity.params,
                     auth_user: auth_user.clone(),
                     auth_credential: None,
                 }
@@ -1308,13 +1276,17 @@ impl PyRegistrar {
     ///
     /// Returns a list of `Contact` objects sorted by q-value descending.
     /// Accepts either a string ("sip:alice@example.com") or a SipUri object.
-    fn lookup(&self, uri: &Bound<'_, PyAny>) -> PyResult<Vec<PyContact>> {
+    /// An asleep RFC 8599 push binding (``Contact.asleep``) is left out, since
+    /// nothing reaches it, unless ``include_asleep=True`` (to find whom to push).
+    #[pyo3(signature = (uri, include_asleep=false))]
+    fn lookup(&self, uri: &Bound<'_, PyAny>, include_asleep: bool) -> PyResult<Vec<PyContact>> {
         let uri_string = extract_uri_string(uri)?;
         let aor = normalize_aor(&uri_string);
         let inner = &self.inner;
         Ok(inner
             .lookup(&aor)
             .iter()
+            .filter(|contact| include_asleep || !inner.is_asleep(contact))
             .map(|c| PyContact::from_rust_contact_with_registrar(c, Some(inner)))
             .collect())
     }
@@ -1335,6 +1307,7 @@ impl PyRegistrar {
     fn lookup_by_token(&self, token: &str) -> Option<PyContact> {
         let inner = &self.inner;
         let (_aor, contact) = inner.lookup_by_token(token)?;
+        (!inner.is_asleep(&contact)).then_some(())?;
         Some(PyContact::from_rust_contact_with_registrar(
             &contact,
             Some(inner),
@@ -1471,6 +1444,7 @@ impl PyRegistrar {
         Ok(inner
             .lookup_contact(&uri_string)
             .iter()
+            .filter(|contact| !inner.is_asleep(contact))
             .map(|c| PyContact::from_rust_contact_with_registrar(c, Some(inner)))
             .collect())
     }
@@ -1728,7 +1702,7 @@ fn answer_refusal(
     let limit = match refusal {
         RegistrarError::IntervalTooBrief { min_expires } => Some(u64::from(*min_expires)),
         RegistrarError::TooManyContacts { max } => u64::try_from(*max).ok(),
-        RegistrarError::InvalidAor => None,
+        RegistrarError::InvalidAor | RegistrarError::PushNotSupported => None,
     };
     tracing::warn!(
         aor = %aor.escape_debug(),
@@ -1763,6 +1737,13 @@ fn answer_refusal(
         // RFC 3261 §10.3 step 3: an address-of-record this registrar cannot
         // serve is answered 404.
         RegistrarError::InvalidAor => request.set_reply(404, "Not Found".to_string()),
+        // RFC 8599 §5.2, with the services that are supported.
+        RegistrarError::PushNotSupported => {
+            if let Some(policy) = registrar.push_policy() {
+                request.push_reply_header_replace("Feature-Caps", policy.feature_caps());
+            }
+            request.set_reply(555, "Push Notification Service Not Supported".to_string());
+        }
     }
 }
 
@@ -2661,6 +2642,8 @@ mod tests {
             auth_username_value: None,
             sip_instance_value: None,
             reg_id_value: None,
+            push_value: None,
+            asleep_value: false,
         };
         assert_eq!(contact.__str__(), "sip:alice@10.0.0.1");
         assert!(contact.__repr__().contains("q=1"));
@@ -3805,6 +3788,7 @@ mod tests {
                     RegistrationEvent::Refreshed { .. } => "refreshed",
                     RegistrationEvent::Deregistered { .. } => "deregistered",
                     RegistrationEvent::Expired { .. } => "expired",
+                    RegistrationEvent::Asleep { .. } => "asleep",
                 });
             }
             seen

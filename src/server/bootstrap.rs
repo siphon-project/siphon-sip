@@ -445,7 +445,8 @@ pub(super) async fn init_ifc_redis_backend(
     // long as the longest registration this node grants plus the registrar's
     // TTL slack, and every store of the profile (each SAR) renews it, so a
     // profile outlives its registration by at most that and no longer.
-    let ttl_secs = u64::from(config.registrar.max_expires).saturating_add(ttl_slack_secs);
+    let ttl_secs =
+        u64::from(config.registrar.longest_binding_secs()).saturating_add(ttl_slack_secs);
     let writer =
         crate::ifc::spawn_ifc_backend_writer_with_connection(connection, ifc_key_prefix, ttl_secs);
     ifc_store.set_backend_writer(writer);
@@ -880,7 +881,6 @@ pub(super) fn spawn_rf_register_emitter(
 ) {
     use crate::diameter::ro::{ImsChargingData, NodeRole};
     use crate::metrics::event_lag::{record_lag, LaggedConsumer};
-    use crate::registrar::RegistrationEvent;
 
     tokio::spawn(async move {
         info!("rf: registrar ACR-EVENT emitter started");
@@ -894,12 +894,11 @@ pub(super) fn spawn_rf_register_emitter(
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             };
-            let cause_code = registration_cause_code(&event);
-            let aor = match &event {
-                RegistrationEvent::Registered { aor, .. }
-                | RegistrationEvent::Refreshed { aor, .. }
-                | RegistrationEvent::Deregistered { aor, .. }
-                | RegistrationEvent::Expired { aor } => aor.clone(),
+            // A push binding going to sleep is no REGISTER: nothing to charge.
+            let (aor, Some(cause_code)) =
+                (event.aor().to_string(), registration_cause_code(&event))
+            else {
+                continue;
             };
             let ims_data = ImsChargingData {
                 calling_party: vec![aor.clone()],
@@ -924,11 +923,12 @@ pub(super) fn spawn_rf_register_emitter(
 /// REGISTER dialog: "-3 End of REGISTER dialog". 0 is "Normal end of session",
 /// a session's, and the -200 and -487 sent before were negated SIP statuses
 /// that a Release 18 CDF reads as successful causes it does not know.
-pub(super) fn registration_cause_code(event: &crate::registrar::RegistrationEvent) -> i32 {
+pub(super) fn registration_cause_code(event: &crate::registrar::RegistrationEvent) -> Option<i32> {
     use crate::registrar::RegistrationEvent;
     match event {
-        RegistrationEvent::Registered { .. } | RegistrationEvent::Refreshed { .. } => -1,
-        RegistrationEvent::Deregistered { .. } | RegistrationEvent::Expired { .. } => -3,
+        RegistrationEvent::Registered { .. } | RegistrationEvent::Refreshed { .. } => Some(-1),
+        RegistrationEvent::Deregistered { .. } | RegistrationEvent::Expired { .. } => Some(-3),
+        RegistrationEvent::Asleep { .. } => None,
     }
 }
 

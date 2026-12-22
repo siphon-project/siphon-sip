@@ -3319,6 +3319,26 @@ def _received_of(request: Any) -> str:
 
 
 # The engine's ``registrar:`` limits when siphon.yaml leaves them out.
+def _push_params_of(uri: str) -> Optional[dict]:
+    """The RFC 8599 ``pn-provider`` / ``pn-prid`` / ``pn-param`` URI
+    parameters of ``uri``, ``%XX``-decoded, or ``None`` without a provider."""
+    from urllib.parse import unquote
+
+    text = str(uri).strip().lstrip("<").rstrip(">").split("?", 1)[0]
+    params: dict[str, str] = {}
+    for part in text.split(";")[1:]:
+        name, _, value = part.partition("=")
+        params.setdefault(name.strip().lower(), unquote(value.strip()))
+    provider = params.get("pn-provider")
+    if not provider:
+        return None
+    return {
+        "provider": provider.lower(),
+        "prid": params.get("pn-prid") or None,
+        "param": params.get("pn-param") or None,
+    }
+
+
 _REGISTRAR_DEFAULTS = {
     "default_expires": 3600,
     "max_expires": 7200,
@@ -3559,6 +3579,10 @@ class MockRegistrar:
         self._max_expires: int = _REGISTRAR_DEFAULTS["max_expires"]
         self._min_expires: int = _REGISTRAR_DEFAULTS["min_expires"]
         self._max_contacts: int = _REGISTRAR_DEFAULTS["max_contacts"]
+        # ``registrar.push`` (RFC 8599): listed providers and their lifetime cap,
+        # ``None`` when not configured (pn-* parameters are then opaque).
+        self._push_providers: Optional[list[str]] = None
+        self._push_max_expires: int = 604800
 
     @staticmethod
     def _normalize_aor(uri: str) -> str:
@@ -3598,6 +3622,8 @@ class MockRegistrar:
         max_expires: Optional[int] = None,
         min_expires: Optional[int] = None,
         max_contacts: Optional[int] = None,
+        push_providers: Optional[list[str]] = None,
+        push_max_expires: Optional[int] = None,
     ) -> None:
         """Set the registrar limits :meth:`save` enforces (test helper).
 
@@ -3614,6 +3640,13 @@ class MockRegistrar:
                 ``423 Interval Too Brief``.
             max_contacts: Bindings one AoR may hold; a new binding past it is
                 answered ``503 Service Unavailable``.
+            push_providers: ``registrar.push.providers`` (RFC 8599): the
+                ``pn-provider`` values a push binding may name.  Once set, a
+                Contact URI naming another provider is answered ``555 Push
+                Notification Service Not Supported``, and the ``200 OK`` to a
+                push binding carries ``Feature-Caps: *;+sip.pns="<provider>"``.
+            push_max_expires: ``registrar.push.max_expires``: the longest
+                lifetime a push binding is granted (default 604800).
 
         Example::
 
@@ -3632,6 +3665,55 @@ class MockRegistrar:
             self._min_expires = min_expires
         if max_contacts is not None:
             self._max_contacts = max_contacts
+        if push_providers is not None:
+            self._push_providers = [provider.lower() for provider in push_providers]
+        if push_max_expires is not None:
+            self._push_max_expires = push_max_expires
+
+    def _push_cap(self, uri: str) -> Optional[int]:
+        """``push_max_expires`` when ``uri`` names a listed ``pn-provider``;
+        ``-1`` when it names one that is not listed; ``None`` otherwise."""
+        provider = _push_params_of(uri)
+        if self._push_providers is None or provider is None:
+            return None
+        if provider["provider"] in self._push_providers:
+            return self._push_max_expires
+        return -1
+
+    def is_asleep(self, contact: Contact) -> bool:
+        """Whether ``contact`` is an asleep RFC 8599 push binding: nothing
+        is sent to it until the app registers again."""
+        return bool(getattr(contact, "asleep", False))
+
+    def sleep(self, aor: Union[str, SipUri]) -> int:
+        """Close the connection of ``aor``'s push bindings (test helper).
+
+        What siphon does when a suspended app's TCP/TLS connection closes and
+        ``registrar.push`` lists its provider: each push binding is kept, its
+        :attr:`~siphon_sdk.types.Contact.flow` cleared and
+        :attr:`~siphon_sdk.types.Contact.asleep` set, and
+        ``@registrar.on_change`` fires with ``"asleep"``.  Bindings that are not
+        push bindings are left alone.  Returns how many went to sleep.
+
+        Example::
+
+            registrar.configure(push_providers=["apns"])
+            harness.send_request("REGISTER", ..., headers={
+                "Contact": "<sip:1001@192.0.2.20;transport=tcp;pn-provider=apns;pn-prid=ab>"})
+            registrar.sleep("sip:1001@example.com")
+            assert registrar.lookup("sip:1001@example.com") == []
+            assert registrar.lookup("sip:1001@example.com", include_asleep=True)[0].asleep
+        """
+        key = self._resolve_alias(self._normalize_aor(str(aor)))
+        count = 0
+        for contact in self._store.get(key, []):
+            if self._push_cap(contact.uri) not in (None, -1) and not contact.asleep:
+                contact.asleep = True
+                contact.flow = None
+                count += 1
+        if count:
+            self._fire_on_change(key, "asleep")
+        return count
 
     def save(
         self,
@@ -3778,6 +3860,14 @@ class MockRegistrar:
             self._tokens[flow_token] = aor
         if aliases:
             self.set_associated_uris(aor, list(aliases))
+        # RFC 8599 §5.3.1: a REGISTER that bound a push binding learns the
+        # push services this registrar supports.
+        if (
+            any(asked > 0 and self._push_cap(uri) not in (None, -1)
+                for uri, asked, *_ in updates)
+            and hasattr(request, "set_reply_header")
+        ):
+            request.set_reply_header("Feature-Caps", self._feature_caps())
         # Automatically reply 200 OK on behalf of the script — matches the
         # real Rust registrar.save() behaviour (the script must NOT also
         # call request.reply()).
@@ -3910,9 +4000,12 @@ class MockRegistrar:
         accepted.  ``staged`` is a copy; on a refusal the caller drops it.
         """
         for uri, asked, q, instance, params, reg_id in updates:
-            expires = min(asked, self._max_expires)
+            push_cap = self._push_cap(uri)
+            expires = min(asked, push_cap if push_cap not in (None, -1) else self._max_expires)
             if 0 < expires < self._min_expires:
                 return "interval_too_brief"
+            if expires > 0 and push_cap == -1:
+                return "push_not_supported"
             staged[:] = [held for held in staged if held.expires > 0]
             if expires == 0:
                 staged[:] = [
@@ -3990,12 +4083,21 @@ class MockRegistrar:
             live = [held.expires for held in self._store.get(aor, []) if held.expires > 0]
             retry_after = min(max(min(live), 1), ceiling) if live else ceiling
             header = ("Retry-After", str(retry_after))
+        elif reason == "push_not_supported":
+            # RFC 8599 §5.2, naming the services that are supported.
+            code, phrase = 555, "Push Notification Service Not Supported"
+            header = ("Feature-Caps", self._feature_caps())
         else:
             code, phrase = 404, "Not Found"
         if header is not None and hasattr(request, "set_reply_header"):
             request.set_reply_header(*header)
         if hasattr(request, "reply"):
             request.reply(code, phrase)
+
+    def _feature_caps(self) -> str:
+        """``*;+sip.pns="apns";+sip.pns="fcm"``: the listed push services
+        (RFC 8599 §5.3.1)."""
+        return "*" + "".join(f';+sip.pns="{provider}"' for provider in self._push_providers or [])
 
     def _drop_bindings(self, aor: str) -> None:
         """Remove an AoR's bindings and the flow tokens pointing at it."""
@@ -4125,8 +4227,17 @@ class MockRegistrar:
             for binding in self.lookup(uri)
         )
 
-    def lookup(self, uri: Union[str, SipUri]) -> list[Contact]:
+    def lookup(self, uri: Union[str, SipUri], include_asleep: bool = False) -> list[Contact]:
         """Look up routable contacts for an address-of-record.
+
+        An asleep RFC 8599 push binding (:attr:`Contact.asleep`: its
+        connection closed and nothing reaches it until the app registers
+        again) is left out unless ``include_asleep=True``, which is how a
+        script finds the apps to push::
+
+            for contact in registrar.lookup(aor, include_asleep=True):
+                if contact.asleep:
+                    wake(contact.push["provider"], contact.push["prid"])
 
         Returns only UE-side bindings (``kind == "ue"``).  AS-side
         capability records — captured via :meth:`save_as_contact` —
@@ -4140,6 +4251,7 @@ class MockRegistrar:
 
         Args:
             uri: AoR as string or :class:`SipUri`.
+            include_asleep: Also return asleep push bindings.
 
         Returns:
             List of UE-side :class:`Contact` objects sorted by q-value
@@ -4149,6 +4261,7 @@ class MockRegistrar:
         contacts = [
             c for c in self._store.get(key, [])
             if getattr(c, "kind", "ue") == "ue"
+            and (include_asleep or not self.is_asleep(c))
         ]
         return sorted(contacts, key=lambda c: c.q, reverse=True)
 
@@ -4200,6 +4313,7 @@ class MockRegistrar:
             for c in contacts
             if getattr(c, "kind", "ue") == "ue"
             and device(str(c.uri)) == target
+            and not self.is_asleep(c)
         ]
         return sorted(matches, key=lambda c: c.q, reverse=True)
 
@@ -4346,7 +4460,7 @@ class MockRegistrar:
         if aor is None:
             return None
         for contact in self._store.get(aor, []):
-            if contact.flow_token == token:
+            if contact.flow_token == token and not self.is_asleep(contact):
                 return contact
         return None
 
@@ -4778,6 +4892,8 @@ class MockRegistrar:
         self._aliases.clear()
         self._tokens.clear()
         self.configure(**_REGISTRAR_DEFAULTS)
+        self._push_providers = None
+        self._push_max_expires = 604800
         for aor in aors:
             self._fire_on_change(aor, "deregistered")
 

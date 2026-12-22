@@ -13,7 +13,7 @@ pub use crate::split::{WsSplitChannel, WsSplitEndedPayload, WsSplitStartedPayloa
 pub use crate::app_event::{
     DialogDirection, DialogIdentity, DialogState, DialogStateChangedPayload, OutboundRegistration,
     OutboundRegistrationsReply, RegistrantChangedPayload, Registration, RegistrationChangedPayload,
-    RegistrationContact, RegistrationsReply,
+    RegistrationContact, RegistrationPush, RegistrationsReply,
 };
 
 /// A verb the built-in SIP adapter (`module = "sip"`) accepts.

@@ -216,6 +216,29 @@ pub struct RegistrationContact {
     /// The realm of that digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_realm: Option<String>,
+    /// `connected` while the binding has the flow its REGISTER arrived on,
+    /// `none` once that is gone: an RFC 8599 push binding asleep after its
+    /// connection closed, which nothing reaches until the app registers again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<String>,
+    /// The Contact URI's RFC 8599 push parameters, when it names a
+    /// `pn-provider`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<RegistrationPush>,
+}
+
+/// The RFC 8599 §4.1.1 parameters of a binding's Contact URI, `%XX`-decoded:
+/// what a controller pushes a suspended app through.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegistrationPush {
+    /// `pn-provider`, lowercase (`apns`, `fcm`, ...).
+    pub provider: String,
+    /// `pn-prid`: the device's registration id at that service.
+    #[serde(default)]
+    pub prid: Option<String>,
+    /// `pn-param`: the service-specific parameter.
+    #[serde(default)]
+    pub param: Option<String>,
 }
 
 /// The `payload` of a `RegistrationChanged` event (`events: [registration]`):
@@ -236,9 +259,10 @@ pub struct RegistrationChangedPayload {
     pub instance_epoch: Option<String>,
     /// The registered AoR, by its registrar key.
     pub aor: String,
-    /// `registered`, `refreshed`, `deregistered`, `expired` or `snapshot` (a
-    /// re-report of held state after the server's event task fell behind, not
-    /// a change).
+    /// `registered`, `refreshed`, `deregistered`, `expired`, `asleep` (an
+    /// RFC 8599 push binding's connection closed and it was kept without a
+    /// flow) or `snapshot` (a re-report of held state after the server's event
+    /// task fell behind, not a change).
     pub event: String,
     /// The AoR's bindings now; empty once it has none.
     #[serde(default)]
@@ -394,6 +418,33 @@ mod tests {
     }
 
     #[test]
+    fn an_asleep_push_binding_reads_its_flow_and_push_parameters() {
+        let payload: RegistrationChangedPayload = serde_json::from_value(json!({
+            "aor": "sip:1001@example.com",
+            "event": "asleep",
+            "contacts": [{
+                "uri": "sip:1001@192.0.2.20;transport=tcp;pn-provider=apns;pn-prid=ab",
+                "expires": 604000,
+                "q": 1.0,
+                "flow": "none",
+                "push": {"provider": "apns", "prid": "ab", "param": null}
+            }]
+        }))
+        .expect("parses");
+        assert_eq!(payload.event, "asleep");
+        let contact = &payload.contacts[0];
+        assert_eq!(contact.flow.as_deref(), Some("none"));
+        assert_eq!(
+            contact.push,
+            Some(RegistrationPush {
+                provider: "apns".into(),
+                prid: Some("ab".into()),
+                param: None,
+            })
+        );
+    }
+
+    #[test]
     fn an_older_server_s_payload_still_parses() {
         let payload: RegistrationChangedPayload = serde_json::from_value(json!({
             "aor": "sip:201@example.com",
@@ -406,6 +457,8 @@ mod tests {
         assert_eq!(payload.contacts[0].received, None);
         assert!(payload.contacts[0].path.is_empty());
         assert_eq!(payload.contacts[0].auth_username, None);
+        assert_eq!(payload.contacts[0].flow, None);
+        assert_eq!(payload.contacts[0].push, None);
     }
 
     #[test]

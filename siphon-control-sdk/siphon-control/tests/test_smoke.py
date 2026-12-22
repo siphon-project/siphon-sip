@@ -145,6 +145,8 @@ async def _stub_handler(websocket):
                                     "path": [],
                                     "call_id": "reg-1",
                                     "cseq": 3,
+                                    "flow": "none",
+                                    "push": {"provider": "fcm", "prid": "ab", "param": None},
                                 }
                             ],
                         }
@@ -261,6 +263,8 @@ def test_registration_state_verbs():
             contact = registrations["registrations"][1]["contacts"][0]
             assert contact["received"] == "sip:192.0.2.50:41000;transport=tcp"
             assert contact["cseq"] == 3
+            assert contact["flow"] == "none", "an RFC 8599 push binding asleep"
+            assert contact["push"] == {"provider": "fcm", "prid": "ab", "param": None}
 
             outbound = await client.outbound_registrations()
             assert outbound["seq"] == 7
