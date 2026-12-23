@@ -693,18 +693,17 @@ pub async fn dial_bridge_join(
             )
             .await
         }
-        None => {
-            bridge_calls_with_state(
-                state,
-                BridgeParams {
-                    anchor_sip_call_id: caller_sip_call_id.to_string(),
-                    peer_sip_call_id: winner.sip_call_id.clone(),
-                    on_peer_hangup: crate::b2bua::bridge::PeerHangupPolicy::default(),
-                },
-                None,
-            )
-            .await
-        }
+        None => bridge_calls_with_state(
+            state,
+            BridgeParams {
+                anchor_sip_call_id: caller_sip_call_id.to_string(),
+                peer_sip_call_id: winner.sip_call_id.clone(),
+                on_peer_hangup: crate::b2bua::bridge::PeerHangupPolicy::default(),
+            },
+            None,
+        )
+        .await
+        .map_err(crate::b2bua::bridge::BridgeRefusal::into_bridge_error),
     };
     if joined.is_err() {
         state.dial_bridges.forget_bridge(&winner.internal_call_id);

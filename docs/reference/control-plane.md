@@ -1940,6 +1940,7 @@ tell them apart without parsing prose:
 | `not_found` | no such channel, or the call is already gone |
 | `forbidden` | the `with` channel belongs to another application |
 | `invalid_state` | a leg has not answered, is already bridged, has a re-INVITE outstanding (RFC 3261 §14.1 glare), or carries no media description; and for `unbridge`, a leg that is not bridged |
+| `invalid_state`, `details: {verb: "bridge", reason: "webrtc_peer_reanchor_unsupported", channel, sip_call_id}` | the bridge would move a browser (WebRTC) leg whose DTLS ends on the media engine onto another engine call: the peer when it has an engine session of its own, or the anchor when its session does not relay (a call the engine answered or offered itself). The engine presents the same certificate on every call, so the browser keeps its old DTLS association and the bridge would carry no audio. Refused before anything moves: both legs stay answered and unbridged on their own engine sessions, and nothing is sent to either. `channel` and `sip_call_id` name the leg. A leg with no engine session, and a peer bridged again to the anchor it was parted from, are not refused. Lifted once the engine can join the existing calls in place |
 | `unsupported_verb` | the configured media backend refused one of the bridge's media steps |
 | `unavailable` | the B2BUA is not running, or the media backend failed |
 
@@ -2350,7 +2351,7 @@ being bridged is seen through. `DialFailed` comes only once nothing is left.
 | `DialBranch` | `{leg_id, leg_sip_call_id, target, aor?}` | a phone's INVITE goes out |
 | `PlayStarted` | `{source: "tone", origin: "ringback", play_id?, duration_ms?}` | a phone is alerting and the ringback started |
 | `DialBranchFailed` | `{leg_id, leg_sip_call_id, target, aor?, code, reason, cause}` | a phone ended without being kept: it never answered, it was CANCELled or released once another was bridged (`cancelled`), or it answered and its bridge failed (`bridge_failed`) |
-| `BridgeFailed` | as for `bridge` | a bridge to a phone that answered failed. On the caller's channel only, since the phone was never given one; `stage: "setup"` with a `reason` when the bridge never started |
+| `BridgeFailed` | as for `bridge` | a bridge to a phone that answered failed. On the caller's channel only, since the phone was never given one; `stage: "setup"` with a `reason` when the bridge never started. A browser (WebRTC) phone that was not offered early, or a browser caller, fails here with a `reason` starting `webrtc_peer_reanchor_unsupported` (see the `bridge` refusals) and the phone is released |
 | `DialAnswered` | `{leg_id, leg_sip_call_id, target, code, aor?, channel}` | the phone that was **bridged**, sent once, when the bridge forms and just before `ChannelBridged`: an answer is not reported until it is kept. `channel` is a channel siphon minted for it, registered to this app and connection with the caller's `on_lost` policy (`null` when that channel has no live owner); the phone's own events follow on it |
 | `ChannelBridged` | as for `bridge`, on both channels | the bridge formed |
 | `DialFailed` | `{code, reason, cause, timed_out, branches}` | nobody answered; the ringback is already stopped, and nothing was sent to the caller. `branches` entries are `{leg_id, leg_sip_call_id, target, aor?, code, reason, cause}` |

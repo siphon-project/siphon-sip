@@ -162,7 +162,17 @@ pub(super) async fn bridge_with_bus(
                 "state": "bridging",
             }))
         }
-        Err(error) => bridge_error(error),
+        Err(refusal) => {
+            // The channel the refusal names, of the two the frame named.
+            let channel_of = |sip_call_id: &str| {
+                if sip_call_id == channel.sip_call_id {
+                    channel.channel_id.clone()
+                } else {
+                    with.channel_id.clone()
+                }
+            };
+            bridge_refusal(refusal, channel_of)
+        }
     }
 }
 
@@ -255,5 +265,32 @@ pub(super) fn bridge_error(error: crate::b2bua::bridge::BridgeError) -> ControlR
             ControlResult::error(ControlErrorCode::UnsupportedVerb, message)
         }
         BridgeError::Unavailable(_) => ControlResult::error(ControlErrorCode::Unavailable, message),
+    }
+}
+
+/// A bridge refusal as the control plane answers it: a published
+/// [`crate::b2bua::bridge::BridgeError`] as [`bridge_error`] does, and one it
+/// has no variant for with its own reason. A leg whose DTLS ends on the engine
+/// is in a state this bridge cannot take it from, so it is `invalid_state`,
+/// and the details name the leg by its channel (`channel_of` maps its SIP
+/// Call-ID) and its SIP Call-ID.
+pub(super) fn bridge_refusal(
+    refusal: crate::b2bua::bridge::BridgeRefusal,
+    channel_of: impl Fn(&str) -> String,
+) -> ControlResult {
+    use crate::b2bua::bridge::BridgeRefusal;
+    let message = refusal.to_string();
+    match refusal {
+        BridgeRefusal::Bridge(error) => bridge_error(error),
+        BridgeRefusal::WebrtcPeerReanchor { id } => ControlResult::error_with_details(
+            ControlErrorCode::InvalidState,
+            message,
+            serde_json::json!({
+                "verb": "bridge",
+                "reason": crate::b2bua::bridge::WEBRTC_PEER_REANCHOR_UNSUPPORTED,
+                "channel": channel_of(&id),
+                "sip_call_id": id,
+            }),
+        ),
     }
 }

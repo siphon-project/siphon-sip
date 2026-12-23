@@ -397,6 +397,67 @@ impl fmt::Display for BridgeError {
     }
 }
 
+/// The reason a bridge is refused when it would move a leg whose DTLS
+/// association ends on the media engine onto another engine call.
+pub(crate) const WEBRTC_PEER_REANCHOR_UNSUPPORTED: &str = "webrtc_peer_reanchor_unsupported";
+
+/// Why a bridge was refused, as the crate sees it: every published
+/// [`BridgeError`], plus refusals that have no variant of their own there.
+///
+/// Kept crate-private so a refusal can be added in a patch release:
+/// `BridgeError` is published and exhaustive, so a new variant would break
+/// every caller that matches it. The control plane reads the extra refusals
+/// directly; the published entry points flatten them with
+/// [`BridgeRefusal::into_bridge_error`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BridgeRefusal {
+    /// A published refusal.
+    Bridge(BridgeError),
+    /// Leg `id` terminates DTLS on the media engine (a browser's WebRTC leg)
+    /// and the bridge would offer it from another engine call. The engine
+    /// presents the same certificate on every call, so the browser keeps its
+    /// old association (it has no RFC 8842 `tls-id` to tell a new one by),
+    /// the new call is never keyed and the bridge would form silent.
+    WebrtcPeerReanchor {
+        /// The SIP Call-ID of the leg that would move.
+        id: String,
+    },
+}
+
+impl From<BridgeError> for BridgeRefusal {
+    fn from(error: BridgeError) -> Self {
+        BridgeRefusal::Bridge(error)
+    }
+}
+
+impl BridgeRefusal {
+    /// The refusal as a published [`BridgeError`]: itself, or
+    /// [`BridgeError::Unsupported`] naming the reason for one that has no
+    /// variant there (the media engine cannot express the bridge).
+    pub(crate) fn into_bridge_error(self) -> BridgeError {
+        match self {
+            BridgeRefusal::Bridge(error) => error,
+            refusal @ BridgeRefusal::WebrtcPeerReanchor { .. } => {
+                BridgeError::Unsupported(refusal.to_string())
+            }
+        }
+    }
+}
+
+impl fmt::Display for BridgeRefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BridgeRefusal::Bridge(error) => error.fmt(formatter),
+            BridgeRefusal::WebrtcPeerReanchor { id } => write!(
+                formatter,
+                "{WEBRTC_PEER_REANCHOR_UNSUPPORTED}: leg '{id}' terminates DTLS on the media \
+                 engine and the bridge would move it onto another engine call, which leaves it \
+                 without a DTLS association and the bridge silent"
+            ),
+        }
+    }
+}
+
 /// The media-engine facts about one leg that the bridge needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LegMedia {
@@ -2156,5 +2217,47 @@ mod tests {
         assert_eq!(BridgeStage::OfferingPeer.as_str(), "offering_peer");
         assert_eq!(BridgeRole::Anchor.as_str(), "anchor");
         assert_eq!(BridgeRole::Peer.as_str(), "peer");
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    #[test]
+    fn a_published_refusal_passes_through_unchanged() {
+        let error = BridgeError::Glare {
+            id: "leg-1".to_string(),
+        };
+        assert_eq!(
+            BridgeRefusal::from(error.clone()).into_bridge_error(),
+            error
+        );
+        assert_eq!(
+            BridgeRefusal::from(error.clone()).to_string(),
+            error.to_string()
+        );
+    }
+
+    #[test]
+    fn a_webrtc_reanchor_refusal_is_published_as_unsupported_naming_its_reason() {
+        let refusal = BridgeRefusal::WebrtcPeerReanchor {
+            id: "browser-leg".to_string(),
+        };
+        let published = refusal.clone().into_bridge_error();
+        assert_eq!(
+            published.code(),
+            "unsupported_verb",
+            "the published code is the engine-cannot-express-it one"
+        );
+        let BridgeError::Unsupported(message) = published else {
+            panic!("published as unsupported");
+        };
+        assert!(
+            message.starts_with(WEBRTC_PEER_REANCHOR_UNSUPPORTED),
+            "{message}"
+        );
+        assert!(message.contains("'browser-leg'"), "{message}");
+        assert_eq!(message, refusal.to_string());
     }
 }
