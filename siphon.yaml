@@ -1823,7 +1823,10 @@ auth:
 #     transport: udp                # udp | tcp | tls
 #     agent_id: "siphon"            # Label in Homer — use per-role names
 #                                   # (siphon-registrar, siphon-sbc, etc.)
-#                                   # so multiple nodes appear separately
+#                                   # so multiple nodes appear separately.
+#                                   # Sent as the node name (chunk 0x0013) and
+#                                   # as a number (0x000c, 0x003e): the number
+#                                   # itself when it is one, else a hash of it
 #     # ca_cert: /etc/ssl/homer-ca.pem      # CA for TLS transport (default: system roots)
 #     # tls_server_name: homer.example.com  # SNI for TLS (default: endpoint host)
 #     # error_log_interval: 30              # Seconds between repeated error logs (default: 30)

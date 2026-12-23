@@ -122,6 +122,8 @@ impl Drops {
 pub struct HepSender {
     sender: flume::Sender<Bytes>,
     agent_id: u32,
+    /// The configured `agent_id` as written, sent as the node name (0x0013).
+    node_name: Option<Box<str>>,
     /// Send Diameter messages (type 0x38).
     diameter: bool,
     /// Send SBI requests and responses (type 0x68).
@@ -177,6 +179,7 @@ impl HepSender {
         Ok(Self {
             sender,
             agent_id,
+            node_name: config.agent_id.as_deref().map(Box::from),
             diameter: config.diameter,
             sbi: config.sbi,
             correlations: Correlations::default(),
@@ -247,6 +250,7 @@ impl HepSender {
             timestamp_secs,
             timestamp_usecs,
             agent_id: self.agent_id,
+            node_name: self.node_name.as_deref().map(str::as_bytes),
             payload: packet.payload,
             correlation_id: packet.correlation_id,
         };
@@ -582,6 +586,65 @@ mod tests {
             packet.windows(needle.len()).any(|window| window == needle),
             "SIP payload not found in HEP packet"
         );
+    }
+
+    /// A named agent reaches the collector as its name (0x0013) and as the
+    /// number derived from it (0x000c and 0x003e); an unnamed one sends no
+    /// name.
+    #[tokio::test]
+    async fn a_named_agent_is_sent_by_name_and_number() {
+        use std::collections::HashMap;
+
+        async fn chunks_received(agent_id: Option<&str>) -> HashMap<u16, Vec<u8>> {
+            let collector = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let config = HepConfig {
+                endpoint: collector.local_addr().unwrap().to_string(),
+                version: 3,
+                transport: HepTransport::Udp,
+                agent_id: agent_id.map(String::from),
+                ca_cert: None,
+                tls_server_name: None,
+                error_log_interval: 60,
+                diameter: false,
+                sbi: false,
+            };
+            let sender = HepSender::new(&config).await.unwrap();
+            let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 5060);
+            sender.capture_inbound(
+                address,
+                address,
+                Transport::Udp,
+                b"OPTIONS sip:a SIP/2.0\r\n\r\n",
+            );
+            let mut buffer = vec![0u8; 4096];
+            let length = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                collector.recv(&mut buffer),
+            )
+            .await
+            .expect("a HEP packet")
+            .unwrap();
+            let mut chunks = HashMap::new();
+            let mut offset = 6;
+            while offset + 6 <= length {
+                let kind = u16::from_be_bytes([buffer[offset + 2], buffer[offset + 3]]);
+                let size =
+                    usize::from(u16::from_be_bytes([buffer[offset + 4], buffer[offset + 5]]));
+                chunks.insert(kind, buffer[offset + 6..offset + size].to_vec());
+                offset += size;
+            }
+            chunks
+        }
+
+        let named = chunks_received(Some("siphon-sbc")).await;
+        let number = parse_agent_id(Some("siphon-sbc")).to_be_bytes();
+        assert_eq!(named[&0x0013], b"siphon-sbc");
+        assert_eq!(named[&0x000c], number);
+        assert_eq!(named[&0x003e], number);
+
+        let unnamed = chunks_received(None).await;
+        assert!(!unnamed.contains_key(&0x0013));
+        assert_eq!(unnamed[&0x003e], 1u32.to_be_bytes());
     }
 
     #[tokio::test]

@@ -21,6 +21,9 @@ pub struct HepConfig {
     #[serde(default = "default_hep_transport")]
     pub transport: HepTransport,
     /// Label shown in Homer for this agent — use different values per node type.
+    /// Sent as the node name (chunk 0x0013) and as the capture agent ID
+    /// (0x000c, 0x003e): the value itself when it is a number, otherwise a
+    /// hash of it. Unset: no name, ID 1.
     pub agent_id: Option<String>,
     /// CA certificate file for TLS transport (PEM format).
     /// When omitted with TLS transport, the system root CAs are used.
