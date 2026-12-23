@@ -147,6 +147,7 @@ fn bench_hep(criterion: &mut Criterion) {
                 timestamp_secs: 1,
                 timestamp_usecs: 2,
                 agent_id: 3,
+                node_name: None,
                 payload: black_box(invite.as_bytes()),
                 correlation_id: Some(b"bench@example.org"),
             })

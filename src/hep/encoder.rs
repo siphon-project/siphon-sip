@@ -30,6 +30,12 @@ const CHUNK_PROTOCOL_TYPE: u16 = 0x000b;
 const CHUNK_AGENT_ID: u16 = 0x000c;
 const CHUNK_PAYLOAD: u16 = 0x000f;
 const CHUNK_CORRELATION_ID: u16 = 0x0011;
+/// Capture agent ID, full uint32 range (draft-dubovikov-eep-hep-01 Table 2).
+/// Sent next to 0x000c: a receiver that knows it uses it, the others keep
+/// reading 0x000c.
+const CHUNK_AGENT_ID_FULL: u16 = 0x003e;
+/// Capture agent name: what Homer shows as the node (it keeps 128 octets).
+const CHUNK_NODE_NAME: u16 = 0x0013;
 
 /// The largest packet the 16-bit total length can state. The extended form
 /// (`HEP3-extended-packet-length`) is understood only by collectors that
@@ -86,6 +92,9 @@ pub struct CaptureInfo<'a> {
     pub timestamp_secs: u32,
     pub timestamp_usecs: u32,
     pub agent_id: u32,
+    /// Chunk 0x0013: the configured `agent_id` as written, so a collector
+    /// shows the name rather than the number derived from it.
+    pub node_name: Option<&'a [u8]>,
     pub payload: &'a [u8],
     /// Chunk 0x0011: the key that ties the packet to a call or session.
     pub correlation_id: Option<&'a [u8]>,
@@ -106,9 +115,10 @@ pub fn encode_hep3(info: &CaptureInfo<'_>) -> Option<BytesMut> {
         + 2 * (header + 2) // ports
         + 2 * (header + 4) // timestamps
         + (header + 1) // protocol type
-        + (header + 4) // agent ID
+        + 2 * (header + 4) // agent ID, 0x000c and 0x003e
         + header + info.payload.len()
-        + info.correlation_id.map_or(0, |id| header + id.len());
+        + info.correlation_id.map_or(0, |id| header + id.len())
+        + info.node_name.map_or(0, |name| header + name.len());
     let total = u16::try_from(total_len).ok()?;
 
     let mut buffer = BytesMut::with_capacity(total_len);
@@ -144,10 +154,18 @@ pub fn encode_hep3(info: &CaptureInfo<'_>) -> Option<BytesMut> {
     put_chunk_u32(&mut buffer, CHUNK_TIMESTAMP_SEC, info.timestamp_secs);
     put_chunk_u32(&mut buffer, CHUNK_TIMESTAMP_USEC, info.timestamp_usecs);
     put_chunk_u8(&mut buffer, CHUNK_PROTOCOL_TYPE, info.protocol_type as u8);
+    // A plain big-endian uint32, as the draft's own §4 example writes it and as
+    // Homer 11 and heplify-server decode it. Draft §3.2.1 describes a uint16 in
+    // the first two octets for senders that did that; those collectors would
+    // read it as `id << 16`, so it is not used.
     put_chunk_u32(&mut buffer, CHUNK_AGENT_ID, info.agent_id);
     put_chunk_bytes(&mut buffer, CHUNK_PAYLOAD, info.payload);
+    put_chunk_u32(&mut buffer, CHUNK_AGENT_ID_FULL, info.agent_id);
     if let Some(correlation_id) = info.correlation_id {
         put_chunk_bytes(&mut buffer, CHUNK_CORRELATION_ID, correlation_id);
+    }
+    if let Some(node_name) = info.node_name {
+        put_chunk_bytes(&mut buffer, CHUNK_NODE_NAME, node_name);
     }
     Some(buffer)
 }
@@ -238,6 +256,7 @@ mod tests {
             timestamp_secs: 1700000000,
             timestamp_usecs: 123456,
             agent_id: 42,
+            node_name: None,
             payload,
             correlation_id: Some(b"a84b4c76e66710@pc33.atlanta.com"),
         }
@@ -354,6 +373,7 @@ mod tests {
             timestamp_secs: 1700000000,
             timestamp_usecs: 0,
             agent_id: 1,
+            node_name: None,
             payload,
             correlation_id: None,
         };
@@ -409,6 +429,55 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(agent, 42);
+        let full = u32::from_be_bytes(
+            chunks.get(&CHUNK_AGENT_ID_FULL).unwrap()[..4]
+                .try_into()
+                .unwrap(),
+        );
+        assert_eq!(full, 42);
+    }
+
+    /// 0x003e carries the whole uint32. 0x000c keeps the four-octet form
+    /// Homer 11 and heplify-server decode (both read it as a big-endian
+    /// uint32, neither knows 0x003e), not the uint16-in-two-octets form of
+    /// draft §3.2.1, which they would read as `id << 16`.
+    #[test]
+    fn encode_hep3_sends_the_node_name_when_given() {
+        let payload = sample_sip_payload();
+        let mut info = make_capture_info(payload);
+        assert!(
+            !parse_chunks(&encode_hep3(&info).unwrap()[6..]).contains_key(&CHUNK_NODE_NAME),
+            "no name configured, no 0x0013"
+        );
+        info.node_name = Some(b"siphon-sbc");
+        let packet = encode_hep3(&info).unwrap();
+        let chunks = parse_chunks(&packet[6..]);
+        assert_eq!(chunks.get(&CHUNK_NODE_NAME).unwrap(), b"siphon-sbc");
+        assert_eq!(
+            usize::from(u16::from_be_bytes([packet[4], packet[5]])),
+            packet.len()
+        );
+    }
+
+    #[test]
+    fn encode_hep3_sends_the_agent_id_in_both_chunks() {
+        let payload = sample_sip_payload();
+        let mut info = make_capture_info(payload);
+        info.agent_id = 70_000;
+        let packet = encode_hep3(&info).unwrap();
+        let chunks = parse_chunks(&packet[6..]);
+        assert_eq!(
+            chunks.get(&CHUNK_AGENT_ID).unwrap(),
+            &70_000u32.to_be_bytes()
+        );
+        assert_eq!(
+            chunks.get(&CHUNK_AGENT_ID_FULL).unwrap(),
+            &70_000u32.to_be_bytes()
+        );
+        assert_eq!(
+            usize::from(u16::from_be_bytes([packet[4], packet[5]])),
+            packet.len()
+        );
     }
 
     #[test]
@@ -448,6 +517,7 @@ mod tests {
             timestamp_secs: 0,
             timestamp_usecs: 0,
             agent_id: 0,
+            node_name: None,
             payload,
             correlation_id: None,
         };
@@ -486,11 +556,13 @@ mod tests {
     }
 
     /// The example packet of draft-dubovikov-eep-hep-01 §4 (HEP3 REV_38),
-    /// byte for byte.
+    /// byte for byte, followed by the 0x003e capture agent ID chunk the
+    /// draft says senders SHOULD send (Table 2). The example predates that
+    /// chunk, so only its total length differs: 113 + 10 octets.
     #[test]
     fn encode_hep3_matches_the_specification_example() {
         let expected: &[u8] = &[
-            0x48, 0x45, 0x50, 0x33, 0x00, 0x71, // HEP3, 113 octets
+            0x48, 0x45, 0x50, 0x33, 0x00, 0x7b, // HEP3, 113 + 10 octets
             0x00, 0x00, 0x00, 0x01, 0x00, 0x07, 0x02, // IPv4
             0x00, 0x00, 0x00, 0x02, 0x00, 0x07, 0x11, // UDP
             0x00, 0x00, 0x00, 0x03, 0x00, 0x0a, 0xd4, 0xca, 0x00, 0x01, // source address
@@ -502,7 +574,8 @@ mod tests {
             0x00, 0x00, 0x00, 0x0b, 0x00, 0x07, 0x01, // SIP
             0x00, 0x00, 0x00, 0x0c, 0x00, 0x0a, 0x00, 0x00, 0x00, 0xe4, // capture ID 228
             0x00, 0x00, 0x00, 0x0f, 0x00, 0x14, 0x49, 0x4e, 0x56, 0x49, // payload
-            0x54, 0x45, 0x20, 0x73, 0x69, 0x70, 0x3a, 0x62, 0x6f, 0x62,
+            0x54, 0x45, 0x20, 0x73, 0x69, 0x70, 0x3a, 0x62, 0x6f, 0x62, 0x00, 0x00, 0x00, 0x3e,
+            0x00, 0x0a, 0x00, 0x00, 0x00, 0xe4, // capture ID 228, uint32
         ];
         let info = CaptureInfo {
             source: SocketAddr::new(IpAddr::V4(Ipv4Addr::new(212, 202, 0, 1)), 12010),
@@ -512,6 +585,7 @@ mod tests {
             timestamp_secs: 1_313_440_459,
             timestamp_usecs: 120_000,
             agent_id: 228,
+            node_name: None,
             payload: b"INVITE sip:bob",
             correlation_id: None,
         };

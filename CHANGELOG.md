@@ -13,6 +13,15 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Added
+
+- HEP: Diameter and SBI go to the collector too, with `tracing.hep.diameter` and `tracing.hep.sbi` (both off by default). Every Diameter message siphon sends or receives, the CER/CEA handshake included, is HEP type 0x38: one JSON document per message in the shape heplify sends, plus a `corr` object (Session-Id, SIP Call-ID, IMSI, MSISDN, Public-Identity, UE address), secret AVPs zeroed. Every SBI request and response (the PCF, BSF and CHF clients, the PCF's notifications with siphon's answer) is type 0x68, one JSON document each, credentials redacted. The correlation ID is the SIP Call-ID of the call the session is bound to, so a collector shows the AAR, CCR and Npcf exchanges with the call; otherwise the Session-Id (or `unknown`) or the app session id. A binding ends with the answer that closes the session (STA, CCA-T, ACA Stop or Event, the app session's delete) or 24 hours after it was made. A node that also runs heplify on port 3868 sends Homer each Diameter message twice; enable one.
+
+### Fixed
+
+- HEP: the configured `agent_id` now reaches the collector as the node name (chunk 0x0013), so Homer shows `siphon-sbc` rather than a number; it was only sent as the number hashed from it. The agent ID is also sent in chunk 0x003e (uint32) next to 0x000c, which keeps its four-octet form, the one Homer and heplify-server read.
+- HEP: a packet longer than the 65535 octets a HEP3 length field can state is dropped and counted instead of sent with a wrapped length, and a message between an IPv4 and an IPv6 address is framed as IPv6 throughout (it was stated as IPv4 with IPv6 address chunks and a wrong total length). Drops for a full send queue are reported at most once per `error_log_interval`, with counts, instead of a warning per packet.
+
 ## [1.26.0] — 2026-12-22
 
 ### Added
@@ -22,8 +31,6 @@ entry, but a working config keeps working.
 - Control plane: an `{aor}` target of `dial`, `accept_refer` or `replace_peer` may carry `instance` (a `+sip.instance`) and `reg_id` to ring only that registered device's binding over its own flow, e.g. the app a push just woke once it has registered again. Instances compare as URNs, whatever their quoting or case. A binding with no flow (an asleep push binding) is never rung, and no match is `not_found`. The Rust, Python and TypeScript control SDKs take both on the AoR dial target and the transfer targets (`DialTarget::aor_binding`, `TransferTarget::aor_binding`, `instance=`/`reg_id=`, `instance`/`regId`).
 - Per-call pcap: the SBI exchanges of a captured call are written into its file. `sbi.create_session(sip_call_id=...)` files the Npcf create and binds the app session to the call, so its update, delete and the PCF's `/notify` and `/terminate` callbacks (with siphon's answer) follow; `sbi.discover_pcf_binding` gains `sip_call_id=` for the Nbsf lookup. Each exchange is reconstructed in the HTTP version the connection used (HTTP/2: preface, odd stream ids, HPACK literals; or HTTP/1.1), `authorization` values redacted, on the PCF's real address. `capture.pcap.include` gains `sbi` (default `[diameter, sbi]`), the sidecar `sbi_messages`.
 
-- HEP: Diameter and SBI go to the collector too, with `tracing.hep.diameter` and `tracing.hep.sbi` (both off by default). Every Diameter message siphon sends or receives, the CER/CEA handshake included, is HEP type 0x38: one JSON document per message in the shape heplify sends, plus a `corr` object (Session-Id, SIP Call-ID, IMSI, MSISDN, Public-Identity, UE address), secret AVPs zeroed. Every SBI request and response (the PCF, BSF and CHF clients, the PCF's notifications with siphon's answer) is type 0x68, one JSON document each, credentials redacted. The correlation ID is the SIP Call-ID of the call the session is bound to, so a collector shows the AAR, CCR and Npcf exchanges with the call; otherwise the Session-Id (or `unknown`) or the app session id. A binding ends with the answer that closes the session (STA, CCA-T, ACA Stop or Event, the app session's delete) or 24 hours after it was made. A node that also runs heplify on port 3868 sends Homer each Diameter message twice; enable one.
-
 ### Changed
 
 - SBI: the client speaks HTTP/2, as TS 29.500 §5.2 requires: `h2` by ALPN on `https`, h2c with prior knowledge on `http`. It spoke HTTP/1.1 only, which a PCF, BSF or SCP that serves HTTP/2 alone refused. A producer that only speaks HTTP/1.1 now needs `sbi.http_version: "1.1"`.
@@ -31,7 +38,6 @@ entry, but a working config keeps working.
 ### Fixed
 
 - Per-call pcap: frames that taps on different threads queued out of time order are written in time order.
-- HEP: a packet longer than the 65535 octets a HEP3 length field can state is dropped and counted instead of sent with a wrapped length, and a message between an IPv4 and an IPv6 address is framed as IPv6 throughout (it was stated as IPv4 with IPv6 address chunks and a wrong total length). Drops for a full send queue are reported at most once per `error_log_interval`, with counts, instead of a warning per packet.
 - Diameter: an inbound request reaching `@diameter.on_request` on a client connection named its peer by the configured host and `tcp`; it now carries the socket's address and its real transport (`sctp` for an SCTP association).
 - Registrar: an outbound binding is keyed on the AoR, the `+sip.instance` and the `reg-id` (RFC 5626 §6). A device registering two flows (reg-id 1 and 2) kept only the last one, because a binding was replaced by its instance alone. A REGISTER with the same instance and no reg-id still replaces its binding.
 - Registrar: `Registrar::lookup_by_instance` matches an instance whatever its quoting or case. A quoted instance without angle brackets, or one spelled in another case, found nothing.
