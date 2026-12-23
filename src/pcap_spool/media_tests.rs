@@ -277,7 +277,11 @@ fn media_reported_after_the_call_ends_is_merged_into_the_sip_file() {
     let mut sorted = times.clone();
     sorted.sort();
     assert_eq!(times, sorted, "frames are in time order");
-    assert!(!path.exists(), "the media file is folded in and removed");
+    // The merge publishes, then removes the media file: wait for the removal.
+    assert!(
+        wait_until(|| !path.exists()),
+        "the media file is folded in and removed"
+    );
     assert_no_parts_left(directory.path());
     let sidecar = sidecar_of(&merged[0]);
     assert_eq!(sidecar["media"], "merged");
@@ -336,7 +340,7 @@ fn each_legs_media_is_merged_into_its_own_pcap_and_noted_in_its_own_sidecar() {
     let b_file = of("media-call-b");
     assert_eq!(records(&a_file).len(), 1 + 3, "the A-leg's own media");
     assert_eq!(records(&b_file).len(), 1 + 5, "the B-leg's own media");
-    assert!(!a_path.exists() && !b_path.exists());
+    assert!(wait_until(|| !a_path.exists() && !b_path.exists()));
     let a_sidecar = sidecar_of(&a_file);
     let b_sidecar = sidecar_of(&b_file);
     assert_eq!(a_sidecar["media"], "merged");
@@ -490,7 +494,7 @@ fn media_reported_before_the_call_ends_waits_for_it_and_merges() {
     assert!(wait_until(|| spool.pending_media() == 0));
     assert!(wait_until(|| published(directory.path()).len() == 1));
     assert_eq!(records(&published(directory.path())[0]).len(), 4);
-    assert!(!path.exists());
+    assert!(wait_until(|| !path.exists()));
     spool.shutdown();
 }
 
@@ -524,7 +528,7 @@ fn a_report_that_comes_while_the_sip_file_is_being_finished_is_held_for_it() {
         "merged as soon as the SIP file is finished, not after the wait"
     );
     assert!(wait_until(|| spool.pending_media() == 0));
-    assert!(!path.exists(), "merged in");
+    assert!(wait_until(|| !path.exists()), "merged in");
     assert_eq!(
         sidecar_of(&published(directory.path())[0])["media"],
         "merged"
