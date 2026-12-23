@@ -51,6 +51,7 @@ fn source(base: &str, lookup: bool) -> RegistrantSource {
             timeout_ms: 1000,
             auth_header: Some("Bearer sentinel-token".to_string()),
             lookup_url: lookup.then(|| format!("{base}/trunks/lookup?aor={{aor}}")),
+            oauth2: None,
         })
         .expect("the HTTP client builds"),
     )

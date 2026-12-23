@@ -163,6 +163,10 @@ pub struct RegistrantHttpConfig {
     /// by AoR. Any other failure, or none configured, leaves the challenge
     /// unanswered and the binding to expire.
     pub lookup_url: Option<String>,
+    /// OAuth 2.0 client credentials: siphon fetches a bearer token and sends
+    /// it in place of `auth_header` on both `url` and `lookup_url`.
+    /// `auth_header` cannot be set with it.
+    pub oauth2: Option<super::HttpOAuth2Config>,
 }
 
 impl RegistrantDatabaseConfig {
@@ -180,6 +184,15 @@ impl RegistrantDatabaseConfig {
 }
 
 impl RegistrantHttpConfig {
+    /// `auth_header` or `oauth2`, and an `oauth2` block siphon can use.
+    pub fn check_auth(&self) -> Result<(), String> {
+        super::http_oauth2::check_source_auth(
+            "registrant.http",
+            self.auth_header.as_deref(),
+            self.oauth2.as_ref(),
+        )
+    }
+
     /// The lookup URL must be able to name a trunk.
     pub fn check_lookup(&self) -> Result<(), String> {
         match self.lookup_url.as_deref() {
