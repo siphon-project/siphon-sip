@@ -13,6 +13,8 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+## [1.27.0] — 2026-12-23
+
 ### Added
 
 - HEP: Diameter and SBI go to the collector too, with `tracing.hep.diameter` and `tracing.hep.sbi` (both off by default). Every Diameter message siphon sends or receives, the CER/CEA handshake included, is HEP type 0x38: one JSON document per message in the shape heplify sends, plus a `corr` object (Session-Id, SIP Call-ID, IMSI, MSISDN, Public-Identity, UE address), secret AVPs zeroed. Every SBI request and response (the PCF, BSF and CHF clients, the PCF's notifications with siphon's answer) is type 0x68, one JSON document each, credentials redacted. The correlation ID is the SIP Call-ID of the call the session is bound to, so a collector shows the AAR, CCR and Npcf exchanges with the call; otherwise the Session-Id (or `unknown`) or the app session id. A binding ends with the answer that closes the session (STA, CCA-T, ACA Stop or Event, the app session's delete) or 24 hours after it was made. A node that also runs heplify on port 3868 sends Homer each Diameter message twice; enable one.
