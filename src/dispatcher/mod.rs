@@ -192,6 +192,8 @@ mod control_bridge_media_tests;
 #[cfg(test)]
 mod control_bridge_relay_tests;
 #[cfg(test)]
+mod control_bridge_webrtc_reanchor_tests;
+#[cfg(test)]
 mod control_caller_contact_host_tests;
 #[cfg(test)]
 mod control_caller_contact_user_tests;

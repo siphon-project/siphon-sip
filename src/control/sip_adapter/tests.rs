@@ -1,4 +1,4 @@
-use super::bridge::{bridge_error, bridge_with_bus, unbridge};
+use super::bridge::{bridge_error, bridge_refusal, bridge_with_bus, unbridge};
 use super::call::{
     answer, drop_result, provisional_state, reject, remove_header, response_headers, ring,
 };
@@ -1382,6 +1382,53 @@ fn every_bridge_refusal_has_its_own_wire_code_and_matches_the_shared_token() {
             "{error:?}"
         );
     }
+}
+
+#[test]
+fn a_webrtc_reanchor_refusal_is_invalid_state_naming_its_reason_and_leg() {
+    use crate::b2bua::bridge::{BridgeRefusal, WEBRTC_PEER_REANCHOR_UNSUPPORTED};
+    let refusal = BridgeRefusal::WebrtcPeerReanchor {
+        id: "browser-leg@192.0.2.20".to_string(),
+    };
+    let result = bridge_refusal(refusal.clone(), |sip_call_id| {
+        assert_eq!(sip_call_id, "browser-leg@192.0.2.20");
+        "ch2".to_string()
+    });
+    let ControlResult::Error {
+        code,
+        message,
+        details,
+    } = result
+    else {
+        panic!("a refusal is an error");
+    };
+    assert_eq!(code, ControlErrorCode::InvalidState);
+    assert_eq!(message, refusal.to_string());
+    assert!(
+        message.starts_with(WEBRTC_PEER_REANCHOR_UNSUPPORTED),
+        "{message}"
+    );
+    assert_eq!(
+        details,
+        Some(serde_json::json!({
+            "verb": "bridge",
+            "reason": "webrtc_peer_reanchor_unsupported",
+            "channel": "ch2",
+            "sip_call_id": "browser-leg@192.0.2.20",
+        }))
+    );
+}
+
+#[test]
+fn a_published_refusal_reads_the_same_through_bridge_refusal() {
+    use crate::b2bua::bridge::{BridgeError, BridgeRefusal};
+    let error = BridgeError::Glare {
+        id: "ch1".to_string(),
+    };
+    let through_refusal = bridge_refusal(BridgeRefusal::Bridge(error.clone()), |_| {
+        panic!("a published refusal names no channel through the mapper")
+    });
+    assert_eq!(through_refusal, bridge_error(error));
 }
 
 // -----------------------------------------------------------------------

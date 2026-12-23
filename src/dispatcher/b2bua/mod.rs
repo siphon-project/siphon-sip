@@ -23,6 +23,7 @@ mod barred_transfer;
 mod binding_selector;
 mod bridge;
 mod bridge_offered;
+mod bridge_reanchor;
 mod bridge_relay;
 mod builders;
 mod bye;

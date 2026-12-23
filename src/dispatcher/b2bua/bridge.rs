@@ -414,7 +414,9 @@ pub async fn b2bua_bridge_calls(
             "b2bua is not running — nothing to bridge".to_string(),
         ));
     };
-    bridge_calls_with_state(&control.state, params, None).await
+    bridge_calls_with_state(&control.state, params, None)
+        .await
+        .map_err(crate::b2bua::bridge::BridgeRefusal::into_bridge_error)
 }
 
 /// [`b2bua_bridge_calls`] on a dispatcher already in hand: the running
@@ -428,20 +430,24 @@ pub(crate) async fn bridge_calls_with_state(
     state: &DispatcherState,
     params: BridgeParams,
     pair_profile: Option<&str>,
-) -> Result<BridgeAccepted, crate::b2bua::bridge::BridgeError> {
+) -> Result<BridgeAccepted, crate::b2bua::bridge::BridgeRefusal> {
     use crate::b2bua::bridge::{
         bridge_anchor_ingress, bridge_answer_profile, bridge_media_plan, bridge_offer_profile,
         bridge_peer_ingress, set_media_direction, AnchorOffer, BridgeContext, BridgeError,
-        BridgeRole, BridgeStage, MediaDirection,
+        BridgeRefusal, BridgeRole, BridgeStage, MediaDirection,
     };
 
     if params.anchor_sip_call_id == params.peer_sip_call_id {
-        return Err(BridgeError::SameLeg(params.anchor_sip_call_id));
+        return Err(BridgeRefusal::from(BridgeError::SameLeg(
+            params.anchor_sip_call_id,
+        )));
     }
     let anchor = bridge_leg_snapshot(state, &params.anchor_sip_call_id, "target")?;
     let peer = bridge_leg_snapshot(state, &params.peer_sip_call_id, "with")?;
     if anchor.internal_call_id == peer.internal_call_id {
-        return Err(BridgeError::SameLeg(params.anchor_sip_call_id));
+        return Err(BridgeRefusal::from(BridgeError::SameLeg(
+            params.anchor_sip_call_id,
+        )));
     }
     // The anchor is the leg that keeps its media session, and the target is it
     // — unless the target has no session and the other leg does. Anchoring on
@@ -461,18 +467,28 @@ pub(crate) async fn bridge_calls_with_state(
     // profile would shape and pin a party it was never chosen for. Bridged to
     // a different anchor, the peer is on no session of this anchor's, and the
     // same is read off what was kept for the peer's own call.
+    let rejoined = peer
+        .media
+        .is_none()
+        .then(|| rejoining_peer_media(state, &anchor.sip_call_id, &peer.sip_call_id))
+        .flatten();
+    let peer_rejoining = rejoined.is_some();
     if peer.media.is_none() {
-        peer.media =
-            rejoining_peer_media(state, &anchor.sip_call_id, &peer.sip_call_id).or_else(|| {
-                state
-                    .rtpengine_sessions
-                    .as_ref()
-                    .and_then(|store| store.own_media(&peer.sip_call_id))
-                    .map(crate::b2bua::bridge::LegMedia::of_retired_peer)
-            });
+        peer.media = rejoined.or_else(|| {
+            state
+                .rtpengine_sessions
+                .as_ref()
+                .and_then(|store| store.own_media(&peer.sip_call_id))
+                .map(crate::b2bua::bridge::LegMedia::of_retired_peer)
+        });
     }
     bridge_leg_validate(&anchor)?;
     bridge_leg_validate(&peer)?;
+    // A browser leg the engine ends DTLS for cannot be moved onto another
+    // engine call (see `bridge_reanchor`): refused before anything moves.
+    if let Some(id) = super::bridge_reanchor::reanchor_refusal(&anchor, &peer, peer_rejoining) {
+        return Err(BridgeRefusal::WebrtcPeerReanchor { id });
+    }
     // A pair profile this deployment does not carry is refused before either
     // leg is touched, rather than half-way through the media work.
     if let Some(profile) = pair_profile {
@@ -481,9 +497,9 @@ pub(crate) async fn bridge_calls_with_state(
             .as_ref()
             .is_some_and(|registry| registry.get(profile).is_some());
         if !known {
-            return Err(BridgeError::Unsupported(format!(
+            return Err(BridgeRefusal::from(BridgeError::Unsupported(format!(
                 "unknown media profile '{profile}' for the bridge"
-            )));
+            ))));
         }
     }
 
@@ -494,9 +510,9 @@ pub(crate) async fn bridge_calls_with_state(
         .call_actors
         .set_pending_reinvite(&anchor.internal_call_id, true, true)
     {
-        return Err(BridgeError::Glare {
+        return Err(BridgeRefusal::from(BridgeError::Glare {
             id: anchor.sip_call_id,
-        });
+        }));
     }
     if state
         .call_actors
@@ -505,9 +521,9 @@ pub(crate) async fn bridge_calls_with_state(
         state
             .call_actors
             .set_pending_reinvite(&anchor.internal_call_id, true, false);
-        return Err(BridgeError::Glare {
+        return Err(BridgeRefusal::from(BridgeError::Glare {
             id: peer.sip_call_id,
-        });
+        }));
     }
 
     let release_claims = || {
@@ -545,9 +561,9 @@ pub(crate) async fn bridge_calls_with_state(
     if !plan.is_empty() {
         let Some(backend) = state.rtpengine_set.clone() else {
             release_claims();
-            return Err(BridgeError::Unavailable(
+            return Err(BridgeRefusal::from(BridgeError::Unavailable(
                 "the legs are media-anchored but no media backend is configured".to_string(),
-            ));
+            )));
         };
         for step in &plan {
             match bridge_run_pair_step(
@@ -562,7 +578,7 @@ pub(crate) async fn bridge_calls_with_state(
                 Ok(None) => {}
                 Err(error) => {
                     release_claims();
-                    return Err(error);
+                    return Err(BridgeRefusal::from(error));
                 }
             }
         }
@@ -649,9 +665,9 @@ pub(crate) async fn bridge_calls_with_state(
         }
         state.call_actors.take_bridge(&peer.internal_call_id);
         release_claims();
-        return Err(BridgeError::Unavailable(
+        return Err(BridgeRefusal::from(BridgeError::Unavailable(
             "the leg vanished before its bridge re-INVITE could be sent".to_string(),
-        ));
+        )));
     }
 
     info!(
