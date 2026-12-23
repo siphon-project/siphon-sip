@@ -21,6 +21,7 @@ mod control;
 mod diameter;
 mod env;
 mod gateway;
+pub(crate) mod http_oauth2;
 mod ims;
 mod lawful_intercept;
 mod listen;
@@ -67,6 +68,7 @@ pub use gateway::{
     GatewayDatabaseConfig, GatewayDestConfig, GatewayGroupConfig, GatewayHttpConfig,
     GatewayProbeConfig, LcrConfig,
 };
+pub use http_oauth2::{HttpOAuth2Config, OAuth2ClientAuth};
 pub use ims::{
     IpsecBackend, IpsecConfig, IscConfig, SbiNotifTlsConfig, SbiYamlConfig, SharedIfcSetConfig,
     DEFAULT_SPI_RANGE_COUNT, DEFAULT_SPI_RANGE_START,
@@ -1158,6 +1160,7 @@ impl Config {
                             .to_string(),
                     ));
                 }
+                http.check_auth().map_err(SiphonError::Config)?;
                 http.check_lookup().map_err(SiphonError::Config)
             }
         }
@@ -1201,6 +1204,7 @@ impl Config {
                             .to_string(),
                     ));
                 };
+                http.check_auth().map_err(SiphonError::Config)?;
                 http.refresh_secs
             }
         };

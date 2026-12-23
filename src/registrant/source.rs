@@ -500,15 +500,28 @@ impl CredentialLookup for RegistrantSource {
 pub struct HttpSource {
     config: crate::config::RegistrantHttpConfig,
     client: reqwest::Client,
+    auth: crate::http_oauth2::SourceAuth,
 }
 
 impl HttpSource {
     pub fn new(config: crate::config::RegistrantHttpConfig) -> Result<Self, String> {
+        let timeout = std::time::Duration::from_millis(config.timeout_ms);
         let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_millis(config.timeout_ms))
+            .timeout(timeout)
             .build()
             .map_err(|error| format!("cannot build the HTTP client: {error}"))?;
-        Ok(Self { config, client })
+        let auth = crate::http_oauth2::SourceAuth::new(
+            "registrant",
+            "registrant.http",
+            config.auth_header.as_deref(),
+            config.oauth2.as_ref(),
+            timeout,
+        )?;
+        Ok(Self {
+            config,
+            client,
+            auth,
+        })
     }
 
     /// `GET lookup_url` with `{aor}` replaced: one row as a list element is.
@@ -519,12 +532,9 @@ impl HttpSource {
             return Err("no `registrant.http.lookup_url` is configured".to_string());
         };
         let url = template.replace("{aor}", &encode_query_component(aor));
-        let mut request = self.client.get(&url);
-        if let Some(ref header) = self.config.auth_header {
-            request = request.header(reqwest::header::AUTHORIZATION, header);
-        }
-        let response = request
-            .send()
+        let response = self
+            .auth
+            .send(|| self.client.get(&url))
             .await
             .map_err(|error| format!("GET {template} failed: {error}"))?;
         let status = response.status();
@@ -542,12 +552,9 @@ impl HttpSource {
     }
 
     async fn fetch(&self) -> Result<Vec<RegistrantRow>, String> {
-        let mut request = self.client.get(&self.config.url);
-        if let Some(ref header) = self.config.auth_header {
-            request = request.header(reqwest::header::AUTHORIZATION, header);
-        }
-        let response = request
-            .send()
+        let response = self
+            .auth
+            .send(|| self.client.get(&self.config.url))
             .await
             .map_err(|error| format!("GET {} failed: {error}", self.config.url))?;
         let status = response.status();

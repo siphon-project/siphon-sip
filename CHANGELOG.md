@@ -13,6 +13,10 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Added
+
+- Provisioning: `gateway.http` and `registrant.http` take OAuth 2.0 client credentials (`http.oauth2`, RFC 6749 §4.4) in place of a fixed `auth_header`: siphon posts `grant_type=client_credentials` to `token_url` (`client_auth: basic` or `post`, optional `scope`, extra form fields such as an RFC 8707 `resource`), sends the token as `Authorization: Bearer`, reuses it until shortly before `expires_in`, and on a `401` from the source fetches a new one and retries once. Sources naming the same credentials share one token and one request in flight. A failed token fetch fails the read and keeps the current set, and is counted in `siphon_http_source_token_failures_total{source, reason}`. `token_url` must be HTTPS (or loopback HTTP); the secret file is read at start-up and refused when empty or world-readable; neither the secret nor a token is logged.
+
 ## [1.27.0] — 2026-12-23
 
 ### Added

@@ -104,6 +104,20 @@ pub struct GatewayHttpConfig {
     pub timeout_ms: u64,
     /// Full `Authorization` header value sent with each request.
     pub auth_header: Option<String>,
+    /// OAuth 2.0 client credentials: siphon fetches a bearer token and sends
+    /// it in place of `auth_header`, which cannot be set with it.
+    pub oauth2: Option<super::HttpOAuth2Config>,
+}
+
+impl GatewayHttpConfig {
+    /// `auth_header` or `oauth2`, and an `oauth2` block siphon can use.
+    pub fn check_auth(&self) -> Result<(), String> {
+        super::http_oauth2::check_source_auth(
+            "gateway.http",
+            self.auth_header.as_deref(),
+            self.oauth2.as_ref(),
+        )
+    }
 }
 
 fn default_gateway_backend() -> GatewayBackendType {

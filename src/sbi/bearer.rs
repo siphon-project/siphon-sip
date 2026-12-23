@@ -59,13 +59,7 @@ pub(crate) fn read_bearer_token(path: &str, label: &str) -> Result<HeaderValue, 
     let contents =
         std::fs::read_to_string(path).map_err(|error| format!("{label} '{path}': {error}"))?;
     let token = contents.trim();
-    // RFC 6750: 1*(ALPHA / DIGIT / "-" / "." / "_" / "~" / "+" / "/") *"=".
-    let unpadded = token.trim_end_matches('=');
-    if unpadded.is_empty()
-        || !unpadded.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/')
-        })
-    {
+    if !is_b64token(token) {
         return Err(format!(
             "{label} '{path}': expected a nonempty RFC 6750 b64token"
         ));
@@ -74,6 +68,16 @@ pub(crate) fn read_bearer_token(path: &str, label: &str) -> Result<HeaderValue, 
         .map_err(|_| format!("{label} '{path}': invalid header value"))?;
     header.set_sensitive(true);
     Ok(header)
+}
+
+/// Whether `token` is an RFC 6750 §2.1 `b64token`:
+/// `1*(ALPHA / DIGIT / "-" / "." / "_" / "~" / "+" / "/") *"="`.
+pub(crate) fn is_b64token(token: &str) -> bool {
+    let unpadded = token.trim_end_matches('=');
+    !unpadded.is_empty()
+        && unpadded.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/')
+        })
 }
 
 /// A bearer token may only go over HTTPS, or plain HTTP to a loopback host.

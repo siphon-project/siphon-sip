@@ -26,6 +26,7 @@ pub mod file_sink;
 pub mod firewall;
 pub mod gateway;
 pub mod hep;
+pub mod http_oauth2;
 pub mod ifc;
 pub mod ipsec;
 pub mod lcr;

@@ -712,6 +712,14 @@ registrar:
 #     refresh_secs: 30
 #     timeout_ms: 2000
 #     auth_header: "Bearer ${PROVISIONING_TOKEN}"
+#     # ...or OAuth 2.0 client credentials instead of auth_header (not both):
+#     # oauth2:
+#     #   token_url: "https://auth.example.com/oauth2/token"
+#     #   client_id: "${PROVISIONING_CLIENT_ID}"
+#     #   client_secret_file: /etc/siphon/secrets/provisioning-client-secret
+#     #   client_auth: basic        # basic (default) | post
+#     #   scope: "provisioning.read"
+#     #   params: {resource: "urn:example"}
 #     # Optional, same purpose as `lookup_query`: GET with {aor} replaced by the
 #     # percent-encoded AoR, same Authorization, one trunk row as JSON (404 =
 #     # unknown, enabled: false still answered).  See the reference doc.
@@ -2138,6 +2146,12 @@ auth:
 #     url: "http://127.0.0.1:8080/gateways"
 #     refresh_secs: 30
 #     auth_header: "Bearer ${PROVISIONING_TOKEN}"
+#     # ...or OAuth 2.0 client credentials instead of auth_header (not both);
+#     # see docs/reference/gateway-api.md:
+#     # oauth2:
+#     #   token_url: "https://auth.example.com/oauth2/token"
+#     #   client_id: "${PROVISIONING_CLIENT_ID}"
+#     #   client_secret_file: /etc/siphon/secrets/provisioning-client-secret
 #
 # gateway:
 #   # Several groups may name one carrier host (one account per group on a

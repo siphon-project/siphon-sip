@@ -997,24 +997,34 @@ pub fn configured_source() -> Option<&'static Arc<GatewaySource>> {
 pub struct HttpSource {
     config: crate::config::GatewayHttpConfig,
     client: reqwest::Client,
+    auth: crate::http_oauth2::SourceAuth,
 }
 
 impl HttpSource {
     pub fn new(config: crate::config::GatewayHttpConfig) -> Result<Self, String> {
+        let timeout = std::time::Duration::from_millis(config.timeout_ms);
         let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_millis(config.timeout_ms))
+            .timeout(timeout)
             .build()
             .map_err(|error| format!("cannot build the HTTP client: {error}"))?;
-        Ok(Self { config, client })
+        let auth = crate::http_oauth2::SourceAuth::new(
+            "gateway",
+            "gateway.http",
+            config.auth_header.as_deref(),
+            config.oauth2.as_ref(),
+            timeout,
+        )?;
+        Ok(Self {
+            config,
+            client,
+            auth,
+        })
     }
 
     async fn fetch(&self) -> Result<Vec<GatewayRow>, String> {
-        let mut request = self.client.get(&self.config.url);
-        if let Some(ref header) = self.config.auth_header {
-            request = request.header(reqwest::header::AUTHORIZATION, header);
-        }
-        let response = request
-            .send()
+        let response = self
+            .auth
+            .send(|| self.client.get(&self.config.url))
             .await
             .map_err(|error| format!("GET {} failed: {error}", self.config.url))?;
         let status = response.status();
@@ -2047,6 +2057,7 @@ mod tests {
             refresh_secs,
             timeout_ms: 50,
             auth_header: None,
+            oauth2: None,
         };
         Arc::new(GatewaySource::Http(
             HttpSource::new(http).expect("the HTTP client builds"),
@@ -2221,5 +2232,75 @@ mod tests {
         assert_eq!(allowed(1), 0, "a removed carrier is exempt still");
         assert_eq!(client.ingest(&[CARRIER.to_string()]), 1);
         assert!(client.banned().contains(&carrier));
+    }
+
+    // --- OAuth 2.0 client credentials (http.oauth2) ---
+
+    /// The source reads with the bearer token, and a token that can no longer
+    /// be fetched fails the read without touching the groups it provisioned.
+    #[tokio::test]
+    async fn an_oauth2_source_keeps_its_groups_when_the_token_cannot_be_fetched() {
+        use crate::http_oauth2::tests::{oauth2_config, token_body, Stub};
+        let list = r#"{"gateways":[{"group":"carriers","uri":"sip:gw1.carrier.example:5060",
+            "address":"203.0.113.10:5060","probe":false}]}"#;
+        let stub = Stub::start(vec![
+            (
+                "/token",
+                vec![
+                    (200, token_body("tok1", Some(3600))),
+                    (500, "{}".to_string()),
+                ],
+            ),
+            (
+                "/gateways",
+                vec![(200, list.to_string()), (401, "{}".to_string())],
+            ),
+        ])
+        .await;
+        let (_directory, oauth2) =
+            oauth2_config(&format!("{}/token", stub.base), "gateway-source-secret");
+        let source = GatewaySource::Http(
+            HttpSource::new(crate::config::GatewayHttpConfig {
+                url: format!("{}/gateways", stub.base),
+                refresh_secs: 30,
+                timeout_ms: 2000,
+                auth_header: None,
+                oauth2: Some(oauth2),
+            })
+            .expect("the HTTP source builds"),
+        );
+        let manager = manager();
+
+        reconcile_once(&manager, &source)
+            .await
+            .expect("the first read");
+        assert_eq!(manager.source_group_names(), vec!["carriers".to_string()]);
+        assert_eq!(
+            stub.seen("/gateways")[0].header("authorization"),
+            Some("Bearer tok1")
+        );
+
+        // The source refuses tok1 and the token endpoint is down.
+        let error = reconcile_once(&manager, &source)
+            .await
+            .expect_err("no token, no read");
+        assert!(error.contains("token request"), "{error}");
+        assert_eq!(manager.source_group_names(), vec!["carriers".to_string()]);
+    }
+
+    #[test]
+    fn an_oauth2_source_refuses_an_auth_header_beside_it() {
+        let (_directory, oauth2) = crate::http_oauth2::tests::oauth2_config(
+            "https://auth.example.com/oauth2/token",
+            "gateway-source-secret",
+        );
+        let built = HttpSource::new(crate::config::GatewayHttpConfig {
+            url: "https://controller.example.com/v1/sip-gateways".to_string(),
+            refresh_secs: 30,
+            timeout_ms: 2000,
+            auth_header: Some("Bearer fixed".to_string()),
+            oauth2: Some(oauth2),
+        });
+        assert!(built.is_err());
     }
 }

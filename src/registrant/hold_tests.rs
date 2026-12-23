@@ -1106,6 +1106,7 @@ impl Switchable {
                 timeout_ms: 1000,
                 auth_header: None,
                 lookup_url: None,
+                oauth2: None,
             })
             .expect("the HTTP client builds"),
         )

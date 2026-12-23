@@ -26,6 +26,51 @@ gateway:
     auth_header: "Bearer ${PROVISIONING_TOKEN}"
 ```
 
+### OAuth 2.0 client credentials
+
+In place of a fixed `auth_header`, siphon can fetch a bearer token from an
+OAuth 2.0 token endpoint (RFC 6749 §4.4) and send it as
+`Authorization: Bearer` (RFC 6750):
+
+```yaml
+gateway:
+  backend: http
+  http:
+    url: "https://controller.example.com/v1/sip-gateways"
+    oauth2:
+      token_url: "https://auth.example.com/oauth2/token"
+      client_id: "${PROVISIONING_CLIENT_ID}"
+      client_secret_file: /etc/siphon/secrets/provisioning-client-secret
+      client_auth: basic          # basic (default, client_secret_basic) | post (client_secret_post)
+      scope: "provisioning.read"  # optional
+      params:                     # optional extra form fields
+        resource: "urn:example"   # RFC 8707 resource indicator, or an `audience`
+```
+
+- The token request is `POST token_url` with
+  `grant_type=client_credentials`, `scope` and `params`, form-encoded. `basic`
+  sends `Authorization: Basic` with the client id and secret each form-encoded
+  first (RFC 6749 §2.3.1); `post` sends them as `client_id` and
+  `client_secret` in the body.
+- The answer must be an RFC 6749 §5.1 token response with
+  `token_type: Bearer`. The token is reused until a tenth of its `expires_in`
+  (at most 60 s) before it runs out; one without `expires_in` is kept until the
+  source answers `401`.
+- A `401` from the source drops the token, fetches a new one and retries that
+  request once. A second `401` fails the read.
+- A token that cannot be fetched fails the read like any unreadable source:
+  the current set is kept, with the same backoff and
+  `siphon_gateway_source_failures_total`. Token failures are also counted in
+  `siphon_http_source_token_failures_total{source, reason}`, `reason` being
+  `connect`, `status`, `body` or `token_type`.
+- The gateway and registrant sources share one token, and one request in
+  flight, when their `oauth2` blocks name the same credentials.
+- `auth_header` and `oauth2` cannot both be set. `token_url` must be HTTPS
+  (plain HTTP only to a loopback host). The secret file is read at start-up
+  (a trailing newline is ignored, a change needs a restart) and refused when
+  it is empty or readable by every user. Neither the secret nor a token is
+  logged.
+
 The SQL form reads the same fields as columns:
 
 ```yaml

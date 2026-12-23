@@ -802,6 +802,7 @@ async fn a_reconcile_after_shutdown_reads_nothing_and_adds_nothing() {
             timeout_ms: 50,
             auth_header: None,
             lookup_url: None,
+            oauth2: None,
         })
         .expect("the HTTP client builds"),
     );
