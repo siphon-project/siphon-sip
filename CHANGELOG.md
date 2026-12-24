@@ -13,6 +13,8 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+## [1.30.0] — 2026-12-24
+
 ### Added
 
 - Gateway: each destination has a health state, `Destination.state`: `"unknown"` (its group is probed but no probe has answered yet), `"up"`, `"down"`, or `"unprobed"` (its group is not health-checked). Selection treats unknown as a last resort: `gateway.select()`, `gateway_group=` dials and `call.route()` pick an unknown destination only when nothing in the group is up, so a new trunk that does not answer never takes traffic from one that does, and a node that just started still routes before its first probe round trip. `Destination.last_probe` is the last probe's outcome (`status`, `None` for a timeout or connect failure, and `time`); `healthy` is unchanged for up and unprobed destinations, and `False` for unknown ones. `/admin/gateways` reports `state` beside `healthy`.
