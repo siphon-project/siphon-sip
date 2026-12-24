@@ -505,14 +505,13 @@ pub(super) async fn reap_orphaned_media(
 }
 
 pub(super) async fn init_gateway(config: &Config) -> Option<Arc<DispatcherManager>> {
-    use crate::gateway::{
-        outbound_proxy::resolve_destination_route, Algorithm, Destination, DispatcherGroup,
-        ProbeConfig,
-    };
+    use crate::gateway::{Algorithm, DispatcherGroup, ProbeConfig};
 
     let gateway_config = config.gateway.as_ref()?;
 
     let manager = Arc::new(DispatcherManager::new());
+    // Every destination skipped below, for `gateway.rejected()`.
+    let mut rejected: Vec<crate::gateway::RejectedRow> = Vec::new();
 
     for group_config in &gateway_config.groups {
         let algorithm = Algorithm::from_str(&group_config.algorithm).unwrap_or_else(|| {
@@ -526,105 +525,14 @@ pub(super) async fn init_gateway(config: &Config) -> Option<Arc<DispatcherManage
 
         let mut destinations = Vec::new();
         for dest_config in &group_config.destinations {
-            // Config field, else the URI's ;transport= param. Refused at load
-            // by `Config::validate_gateway_transports`; skipped loudly here
-            // rather than defaulting to plaintext UDP.
-            let transport_type = match dest_config.outbound_transport("gateway destination") {
-                Ok(transport) => transport,
-                Err(reason) => {
-                    error!(uri = %dest_config.uri, "{reason}");
-                    continue;
-                }
-            };
-            // An outbound proxy takes every request instead of the URI's host,
-            // which is then never resolved. Refused at load too.
-            let proxy = match dest_config.outbound_proxy("gateway destination proxy") {
-                Ok(proxy) => proxy,
-                Err(reason) => {
-                    error!(uri = %dest_config.uri, "{reason}");
-                    continue;
-                }
-            };
-            if crate::gateway::outbound_proxy::address_is_overridden(
-                dest_config.address.as_deref(),
-                proxy.as_ref(),
-            ) {
-                warn!(
-                    uri = %dest_config.uri,
-                    group = %group_config.name,
-                    "gateway destination sets both `address` and `proxy`: the proxy wins, \
-                     `address` is ignored"
-                );
+            match super::gateway_destination::configured_destination(group_config, dest_config) {
+                Ok(destination) => destinations.push(destination),
+                Err(reason) => rejected.push(crate::gateway::RejectedRow {
+                    group: group_config.name.clone(),
+                    uri: dest_config.uri.clone(),
+                    reason,
+                }),
             }
-            let route = match resolve_destination_route(
-                &dest_config.uri,
-                dest_config.address.as_deref(),
-                proxy,
-            ) {
-                Ok(route) => route,
-                Err(error) => {
-                    error!(
-                        uri = %dest_config.uri,
-                        error = %error,
-                        "cannot resolve gateway destination address, skipping"
-                    );
-                    continue;
-                }
-            };
-            let address_str = route.address_str.clone();
-            let mut dest = Destination::new(
-                dest_config.uri.clone(),
-                route.address,
-                transport_type,
-                dest_config.weight,
-                dest_config.priority,
-            )
-            .with_attrs(dest_config.attrs.clone())
-            .with_verify_server(dest_config.verify_server.or(group_config.verify_server));
-            // Store original hostname string for DNS re-resolution on failure
-            if let Some(proxy) = route.proxy {
-                dest = dest.with_proxy(proxy);
-            } else if let Some(address_str) = address_str {
-                dest = dest.with_address_str(address_str);
-            }
-            if let Some(ref aor) = dest_config.registers {
-                dest = dest.with_registration(aor.clone(), dest_config.require_registration);
-            } else if dest_config.require_registration {
-                error!(
-                    uri = %dest_config.uri,
-                    group = %group_config.name,
-                    "require_registration needs a `registers` AoR to gate on, skipping destination"
-                );
-                continue;
-            }
-            if let Some(ref auth) = dest_config.auth {
-                match crate::auth::StoredSecret::from_config(
-                    auth.password.as_deref(),
-                    auth.ha1.as_deref(),
-                    &auth.ha1_algorithm,
-                ) {
-                    Ok(secret) => {
-                        dest = dest.with_credentials(crate::auth::StoredCredentials {
-                            username: auth.username.clone(),
-                            secret,
-                        });
-                    }
-                    Err(error) => {
-                        // Skip the destination rather than the credential: a
-                        // gateway that challenges and is dialled without one
-                        // fails every call, which is harder to read than a
-                        // destination that is plainly absent.
-                        error!(
-                            uri = %dest_config.uri,
-                            group = %group_config.name,
-                            %error,
-                            "invalid gateway destination credentials, skipping destination"
-                        );
-                        continue;
-                    }
-                }
-            }
-            destinations.push(dest);
         }
 
         let probe = ProbeConfig::from(&group_config.probe);
@@ -660,6 +568,7 @@ pub(super) async fn init_gateway(config: &Config) -> Option<Arc<DispatcherManage
                 .from_yaml(),
         );
     }
+    manager.set_configured_rejected(rejected);
 
     // Inject gateway Python API before script loads
     pyo3::Python::attach(|python| {

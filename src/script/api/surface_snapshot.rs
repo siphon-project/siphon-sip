@@ -74,6 +74,8 @@ mod tests {
             super::super::diameter_server::PyPeerPool,
             super::super::gateway::PyDestination,
             super::super::gateway::PyGateway,
+            super::super::gateway::PyProbeResult,
+            super::super::gateway::PyRejectedDestination,
             super::super::ipsec::PyAuthVectorHandle,
             super::super::ipsec::PyIpsec,
             super::super::ipsec::PyPendingSA,

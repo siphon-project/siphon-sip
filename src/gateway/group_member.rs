@@ -68,7 +68,9 @@ impl DispatcherManager {
         if found
             .all_destinations()
             .iter()
-            .any(|destination| destination.is_selectable())
+            // A member still unknown counts: selection routes to one when
+            // nothing in the group is up.
+            .any(|destination| destination.is_selectable() || destination.is_last_resort())
         {
             Ok(())
         } else {

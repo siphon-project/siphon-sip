@@ -13,6 +13,16 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Added
+
+- Gateway: each destination has a health state, `Destination.state`: `"unknown"` (its group is probed but no probe has answered yet), `"up"`, `"down"`, or `"unprobed"` (its group is not health-checked). Selection treats unknown as a last resort: `gateway.select()`, `gateway_group=` dials and `call.route()` pick an unknown destination only when nothing in the group is up, so a new trunk that does not answer never takes traffic from one that does, and a node that just started still routes before its first probe round trip. `Destination.last_probe` is the last probe's outcome (`status`, `None` for a timeout or connect failure, and `time`); `healthy` is unchanged for up and unprobed destinations, and `False` for unknown ones. `/admin/gateways` reports `state` beside `healthy`.
+- Gateway: `gateway.rejected()` lists the destinations that were configured or provisioned but could not be built, as `(group, uri, reason)`: a host that does not resolve, a transport siphon cannot dial, a secret without a username. `gateway.groups` entries are recorded at start-up; the gateway source's rows are replaced on every poll, so a row drops off the list on the first poll it builds.
+
+### Fixed
+
+- Gateway: a new destination of a probed group no longer counts as healthy before its first probe answers. It used to be routed to, and reported `healthy`, until `failure_threshold` probes had failed (about 90 s at the default 30 s interval and threshold 3), even when it had never answered once. The first failed probe of a destination that has never answered now takes it down; one that has answered still gets the full threshold. A destination whose probe succeeds becomes `"up"` within one probe round trip of being added, since a group's prober probes as it starts.
+- Gateway source: a row that cannot be built on every poll (a host that does not resolve) is no longer a change. Each poll rebuilt the group and restarted its health prober, logging `updated=1` every `refresh_secs`, although the source returned the same rows; health was kept, but the group was replaced every refresh. A poll now compares the destinations it produces with the live ones, so a persistently rejected row leaves the group and its prober alone.
+
 ## [1.29.0] — 2026-12-24
 
 ### Added

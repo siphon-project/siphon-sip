@@ -18,7 +18,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
 
-use super::{Algorithm, Destination, DispatcherGroup, DispatcherManager, ProbeConfig};
+use super::{Algorithm, Destination, DispatcherGroup, DispatcherManager, ProbeConfig, RejectedRow};
 use crate::auth::{StoredCredentials, StoredSecret};
 use crate::source_health::{Backoff, SourceHealth};
 use crate::transport::Transport;
@@ -454,8 +454,14 @@ fn checked_listener(
 /// is skipped rather than fatal: one malformed gateway must not take the rest
 /// of the estate with it.
 pub fn group_rows(rows: &[GatewayRow]) -> (Vec<DesiredGroup>, usize) {
+    let (groups, rejected) = group_rows_with_reasons(rows);
+    (groups, rejected.len())
+}
+
+/// [`group_rows`], with each unusable row and why, for `gateway.rejected()`.
+fn group_rows_with_reasons(rows: &[GatewayRow]) -> (Vec<DesiredGroup>, Vec<RejectedRow>) {
     let mut groups: Vec<DesiredGroup> = Vec::new();
-    let mut rejected = 0;
+    let mut rejected = Vec::new();
 
     for row in rows {
         if !row.enabled {
@@ -464,9 +470,13 @@ pub fn group_rows(rows: &[GatewayRow]) -> (Vec<DesiredGroup>, usize) {
         let destination = match desired_destination(row) {
             Ok(destination) => destination,
             Err(error) => {
-                rejected += 1;
                 warn!(group = %row.group, uri = %row.uri, %error,
                       "gateway source: skipping an unusable row");
+                rejected.push(RejectedRow {
+                    group: row.group.clone(),
+                    uri: row.uri.clone(),
+                    reason: error,
+                });
                 continue;
             }
         };
@@ -628,16 +638,21 @@ pub struct ReconcileReport {
 /// Build the destination list for a group, carrying over the ones that have not
 /// changed.
 ///
-/// Returns the list and whether anything about the group differs from `live` —
-/// `false` means the group is left completely alone, which matters because
-/// replacing it restarts its health prober.
+/// Returns the list, whether it differs from `live`, and the rows that could
+/// not be built. `false` means the group is left completely alone, which
+/// matters because replacing it restarts its health prober.
+///
+/// "Differs" is judged on the destinations that come out, not on the rows that
+/// went in: a row that cannot be built on this poll and could not on the last
+/// one either (a host that does not resolve) left the group as it is both
+/// times, so it is no change. Counting it as one rebuilt the group and
+/// restarted its prober on every poll for as long as the row stayed broken.
 fn reconcile_destinations(
     desired: &DesiredGroup,
     live: &[Arc<Destination>],
-) -> (Vec<Arc<Destination>>, bool, usize) {
+) -> (Vec<Arc<Destination>>, bool, Vec<RejectedRow>) {
     let mut next = Vec::with_capacity(desired.destinations.len());
-    let mut changed = live.len() != desired.destinations.len();
-    let mut rejected = 0;
+    let mut rejected = Vec::new();
 
     for wanted in &desired.destinations {
         match live.iter().find(|existing| wanted.matches(existing)) {
@@ -645,19 +660,24 @@ fn reconcile_destinations(
             // count and cooldown the prober has built up.
             Some(existing) => next.push(Arc::clone(existing)),
             None => match wanted.build() {
-                Ok(destination) => {
-                    changed = true;
-                    next.push(Arc::new(destination));
-                }
+                Ok(destination) => next.push(Arc::new(destination)),
                 Err(error) => {
-                    rejected += 1;
-                    changed = true;
                     warn!(uri = %wanted.uri, %error, "gateway source: cannot build a destination");
+                    rejected.push(RejectedRow {
+                        group: desired.name.clone(),
+                        uri: wanted.uri.clone(),
+                        reason: error,
+                    });
                 }
             },
         }
     }
 
+    let changed = next.len() != live.len()
+        || next
+            .iter()
+            .zip(live)
+            .any(|(next, live)| !Arc::ptr_eq(next, live));
     (next, changed, rejected)
 }
 
@@ -703,9 +723,9 @@ fn apply_rows_with(
     rows: &[GatewayRow],
     listen: Option<&crate::config::ListenConfig>,
 ) -> ReconcileReport {
-    let (mut desired, rejected) = group_rows(rows);
+    let (mut desired, mut rejected_rows) = group_rows_with_reasons(rows);
     let mut report = ReconcileReport {
-        rejected,
+        rejected: rejected_rows.len(),
         ..Default::default()
     };
 
@@ -715,6 +735,11 @@ fn apply_rows_with(
     desired.retain(|group| {
         if manager.is_foreign_to_source(&group.name) {
             report.rejected += 1;
+            rejected_rows.extend(group.destinations.iter().map(|destination| RejectedRow {
+                group: group.name.clone(),
+                uri: destination.uri.clone(),
+                reason: "the group is defined in siphon.yaml or by a script".to_string(),
+            }));
             warn!(
                 group = %group.name,
                 "gateway source: this group is already defined in siphon.yaml or by a script — \
@@ -749,6 +774,11 @@ fn apply_rows_with(
                 report.rejected += group.destinations.len();
                 error!(group = %group.name, %error,
                        "gateway source: refusing the group for this refresh");
+                rejected_rows.extend(group.destinations.iter().map(|destination| RejectedRow {
+                    group: group.name.clone(),
+                    uri: destination.uri.clone(),
+                    reason: error.clone(),
+                }));
                 continue;
             }
         };
@@ -756,7 +786,8 @@ fn apply_rows_with(
         let live_group = manager.get_group(&group.name);
         let existed = live_group.is_some();
         let (destinations, changed, build_rejected) = reconcile_destinations(group, &live);
-        report.rejected += build_rejected;
+        report.rejected += build_rejected.len();
+        rejected_rows.extend(build_rejected);
 
         let source_networks: Vec<_> = group
             .source_networks
@@ -798,8 +829,8 @@ fn apply_rows_with(
                 if !destination.is_healthy() {
                     info!(group = %group.name, uri = %destination.uri,
                           "gateway source: probing switched off — marking the destination up");
-                    destination.mark_up();
                 }
+                destination.end_probing();
             }
         }
 
@@ -831,6 +862,7 @@ fn apply_rows_with(
         }
     }
 
+    manager.set_source_rejected(rejected_rows);
     report
 }
 
@@ -1265,6 +1297,10 @@ mod probe_listener_tests;
 #[cfg(test)]
 #[path = "source_listener_tests.rs"]
 mod listener_tests;
+
+#[cfg(test)]
+#[path = "source_rejected_tests.rs"]
+mod rejected_tests;
 
 #[cfg(test)]
 mod tests {

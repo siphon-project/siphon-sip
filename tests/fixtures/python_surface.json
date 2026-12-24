@@ -628,7 +628,11 @@
         "kind": "getset_descriptor"
       },
       "healthy": {
-        "doc": "Whether the destination is healthy.",
+        "doc": "Whether the destination is healthy: up, or in a group that is not",
+        "kind": "getset_descriptor"
+      },
+      "last_probe": {
+        "doc": "The last health probe's outcome, or `None` before the first.",
         "kind": "getset_descriptor"
       },
       "next_hop": {
@@ -637,6 +641,10 @@
       },
       "priority": {
         "doc": "Priority tier (lower = higher priority).",
+        "kind": "getset_descriptor"
+      },
+      "state": {
+        "doc": "`\"unknown\"` (probed, no probe has answered yet), `\"up\"`, `\"down\"`, or",
         "kind": "getset_descriptor"
       },
       "uri": {
@@ -1214,6 +1222,11 @@
         "kind": "method_descriptor",
         "sig": "($self, group_name, uri)"
       },
+      "rejected": {
+        "doc": "Destinations that were configured or provisioned but could not be",
+        "kind": "method_descriptor",
+        "sig": "($self)"
+      },
       "remove_group": {
         "doc": "Remove a group by name.",
         "kind": "method_descriptor",
@@ -1690,6 +1703,16 @@
         "sig": "($self, subscription_id)"
       }
     },
+    "ProbeResult": {
+      "status": {
+        "doc": "The response's status code, or `None` when nothing answered (a timeout",
+        "kind": "getset_descriptor"
+      },
+      "time": {
+        "doc": "When the probe completed, as Unix time in seconds.",
+        "kind": "getset_descriptor"
+      }
+    },
     "ProxyUtils": {
       "enum_lookup": {
         "doc": "Look up a phone number via ENUM (DNS NAPTR) query.",
@@ -1952,6 +1975,20 @@
         "doc": "Get the state of a specific registration.",
         "kind": "method_descriptor",
         "sig": "($self, aor)"
+      }
+    },
+    "RejectedDestination": {
+      "group": {
+        "doc": "The group it was meant for.",
+        "kind": "getset_descriptor"
+      },
+      "reason": {
+        "doc": "Why it was left out.",
+        "kind": "getset_descriptor"
+      },
+      "uri": {
+        "doc": "Its SIP URI as configured or provisioned.",
+        "kind": "getset_descriptor"
       }
     },
     "Reoffer": {

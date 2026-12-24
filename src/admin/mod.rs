@@ -1195,6 +1195,9 @@ fn gateways_json(manager: &crate::gateway::DispatcherManager) -> serde_json::Val
                         .as_ref()
                         .map(crate::config::OutboundProxy::to_uri),
                     "healthy": destination.is_healthy(),
+                    // unknown / up / down / unprobed: `healthy` alone reads an
+                    // unknown destination the same as a down one.
+                    "state": destination.state().as_str(),
                     "checks_missed": destination.consecutive_failures(),
                     "weight": destination.weight,
                     "priority": destination.priority,
@@ -3016,6 +3019,8 @@ mod tests {
         assert_eq!(destinations[0]["healthy"], true);
         // A passing destination has missed zero checks.
         assert_eq!(destinations[0]["checks_missed"], 0);
+        // No prober runs here, so nothing is judged yet.
+        assert_eq!(destinations[0]["state"], "unprobed");
         assert_eq!(destinations[0]["address"], "10.0.0.1:5060");
     }
 

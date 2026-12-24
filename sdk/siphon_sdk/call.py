@@ -65,7 +65,8 @@ def _check_gateway_group(
     members = mock_module.get_gateway()._groups.get(gateway_group)
     if members is None:
         raise ValueError(f"{method}(): no gateway group named '{gateway_group}'")
-    if not any(member.healthy for member in members):
+    # A member still unknown counts: siphon routes to one when nothing is up.
+    if not any(member.state != "down" for member in members):
         raise RuntimeError(
             f"{method}(): gateway group '{gateway_group}' has no member available"
         )

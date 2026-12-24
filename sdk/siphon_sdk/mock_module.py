@@ -23,7 +23,7 @@ import time
 import urllib.parse
 import uuid
 from types import ModuleType
-from typing import Any, Awaitable, Callable, Optional, Union
+from typing import Any, Awaitable, Callable, NamedTuple, Optional, Union
 
 from siphon_sdk.types import Contact, SipUri, route_name_addrs
 from siphon_sdk.request import _parse_uri
@@ -2187,7 +2187,7 @@ class MockB2bua:
             members = get_gateway()._groups.get(gateway_group)
             if members is None:
                 raise ValueError(f"not_found: no gateway group named '{gateway_group}'")
-            if not any(member.healthy for member in members):
+            if not any(member.state != "down" for member in members):
                 raise ValueError(
                     f"unavailable: gateway group '{gateway_group}' has no member available"
                 )
@@ -9250,13 +9250,65 @@ def _ip_of_address(address: str) -> Optional[str]:
     return address
 
 
+# ``set_probe_result`` takes a ``time`` argument, which shadows the module.
+_wall_clock = time.time
+
+
+class ProbeResult(NamedTuple):
+    """The outcome of a destination's last health probe
+    (``Destination.last_probe``). Unpacks as ``status, time = dest.last_probe``.
+
+    Attributes:
+        status: The response's status code, or ``None`` when nothing answered
+            (a timeout or a connect / transport failure).
+        time: When the probe completed, as Unix time in seconds.
+
+    Example::
+
+        probe = dest.last_probe
+        if probe is not None and probe.status is None:
+            log.warn(f"{dest.uri}: no answer to the last probe")
+    """
+
+    status: Optional[int]
+    time: float
+
+
+class RejectedDestination(NamedTuple):
+    """A configured or provisioned destination that could not be built
+    (``gateway.rejected()``). Unpacks as ``group, uri, reason = row``.
+
+    Attributes:
+        group: The group it was meant for.
+        uri: Its SIP URI as configured or provisioned.
+        reason: Why it was left out (a host that does not resolve, a transport
+            siphon cannot dial, a secret without a username).
+    """
+
+    group: str
+    uri: str
+    reason: str
+
+
+#: The values of ``Destination.state``.
+DESTINATION_STATES = ("unknown", "up", "down", "unprobed")
+
+
 class MockDestination:
     """A destination returned by ``gateway.select()`` or ``gateway.list()``.
 
     Attributes:
         uri: SIP URI to route to (e.g. ``"sip:gw1.carrier.com:5060"``).
         address: Socket address string (e.g. ``"10.0.0.1:5060"``).
-        healthy: Whether the destination is healthy.
+        state: ``"unknown"`` (its group is probed but no probe has answered
+            yet), ``"up"``, ``"down"``, or ``"unprobed"`` (its group is not
+            health-checked). An unknown destination is a last resort:
+            ``gateway.select()`` returns one only when nothing in the group is
+            up.
+        healthy: ``True`` for ``"up"`` and ``"unprobed"``, ``False`` for
+            ``"unknown"`` and ``"down"``.
+        last_probe: The last health probe's outcome as a :class:`ProbeResult`,
+            or ``None`` before the first.
         weight: Weight for load balancing.
         priority: Priority tier (lower = higher priority).
         attrs: User-defined attributes dict.
@@ -9285,26 +9337,42 @@ class MockDestination:
         priority: int = 1,
         attrs: Optional[dict[str, str]] = None,
         next_hop: Optional[str] = None,
+        state: Optional[str] = None,
+        last_probe: Optional[ProbeResult] = None,
     ) -> None:
+        if state is not None and state not in DESTINATION_STATES:
+            raise ValueError(f"state is {state!r}; it must be one of {DESTINATION_STATES}")
         self.uri = uri
         self.next_hop = next_hop
         self.address = address or uri
-        self.healthy = healthy
+        self.state: str = state or ("unprobed" if healthy else "down")
+        self.last_probe: Optional[ProbeResult] = last_probe
         self.weight = weight
         self.priority = priority
         self.attrs: dict[str, str] = attrs or {}
+
+    @property
+    def healthy(self) -> bool:
+        """``True`` when up, or in a group that is not health-checked."""
+        return self.state in ("up", "unprobed")
+
+    @healthy.setter
+    def healthy(self, value: bool) -> None:
+        self.state = "up" if value else "down"
 
     def __str__(self) -> str:
         return self.uri
 
     def __repr__(self) -> str:
         return (
-            f"Destination(uri={self.uri}, healthy={self.healthy}, "
+            f"Destination(uri={self.uri}, state={self.state}, "
             f"weight={self.weight}, priority={self.priority})"
         )
 
     def __bool__(self) -> bool:
-        return self.healthy
+        """True unless down, so ``if gw:`` after ``select()`` holds for a
+        last-resort destination no probe has answered yet."""
+        return self.state != "down"
 
 
 class InboundLimit:
@@ -9387,6 +9455,7 @@ class MockGateway:
         self._algorithms: dict[str, str] = {}
         self._counters: dict[str, int] = {}
         self._inbound_limits: dict[str, InboundLimit] = {}
+        self._rejected: list[RejectedDestination] = []
 
     # -- inbound limit (gateway.groups[].inbound_limit) — test-side ----------
 
@@ -9493,8 +9562,10 @@ class MockGateway:
                 matching **all** key-value pairs are considered.
 
         Returns:
-            A :class:`MockDestination` object, or ``None`` if no healthy
-            destination matches.
+            A :class:`MockDestination` object, or ``None`` if nothing matches.
+            Healthy destinations (``"up"`` / ``"unprobed"``) come first; one
+            still ``"unknown"`` is returned only when no healthy one matches,
+            and a ``"down"`` one never.
 
         Example::
 
@@ -9506,12 +9577,14 @@ class MockGateway:
         if not dests:
             return None
 
-        candidates = [d for d in dests if d.healthy]
         if attrs:
-            candidates = [
-                d for d in candidates
+            dests = [
+                d for d in dests
                 if all(d.attrs.get(k) == v for k, v in attrs.items())
             ]
+        candidates = [d for d in dests if d.healthy]
+        if not candidates:
+            candidates = [d for d in dests if d.state == "unknown"]
         if not candidates:
             return None
 
@@ -9581,6 +9654,71 @@ class MockGateway:
         """
         return [(d.uri, d.healthy) for d in self._groups.get(group_name, [])]
 
+    def rejected(self) -> list[RejectedDestination]:
+        """Destinations that were configured or provisioned but could not be
+        built, and why: a host that does not resolve, a transport siphon
+        cannot dial, a secret without a username. They are in no group, so
+        :meth:`list` never shows them.
+
+        In siphon, ``gateway.groups`` entries are recorded once at start-up and
+        the gateway source's rows are replaced on every poll, so a row drops
+        off this list on the first poll it builds. In the mock, set them with
+        :meth:`set_rejected`.
+
+        Returns:
+            List of :class:`RejectedDestination` (``group``, ``uri``,
+            ``reason``; unpacks as a 3-tuple).
+
+        Example::
+
+            for group, uri, reason in gateway.rejected():
+                log.warn(f"{group}: {uri} not in service: {reason}")
+        """
+        return list(self._rejected)
+
+    def set_rejected(self, rows: "list[tuple[str, str, str]]") -> None:
+        """Set what :meth:`rejected` returns, as ``(group, uri, reason)``
+        tuples (test helper, not a script API)."""
+        self._rejected = [RejectedDestination(*row) for row in rows]
+
+    def set_probe_result(
+        self,
+        group_name: str,
+        uri: str,
+        status: Optional[int],
+        time: Optional[float] = None,
+    ) -> bool:
+        """Record a health probe of a destination and move its state, as
+        siphon's prober does (test helper, not a script API).
+
+        Any answer but ``503`` makes it ``"up"``; a ``503`` or no answer
+        (``status=None``) makes it ``"down"``. siphon takes an up destination
+        down only after ``failure_threshold`` failed probes in a row; the mock
+        does not count them, so call this once per probe that crosses it.
+
+        Args:
+            group_name: The destination's group.
+            uri: The destination's ``uri``.
+            status: The response's status code, or ``None`` for a timeout or
+                connect failure.
+            time: Unix time of the probe; defaults to now.
+
+        Returns:
+            ``True`` if the destination was found.
+
+        Example::
+
+            gateway.add_group("carriers", [{"uri": "sip:gw1.example.com"}], probe=True)
+            gateway.set_probe_result("carriers", "sip:gw1.example.com", 200)
+            assert gateway.list("carriers")[0].state == "up"
+        """
+        for d in self._groups.get(group_name, []):
+            if d.uri == uri:
+                d.last_probe = ProbeResult(status, time if time is not None else _wall_clock())
+                d.state = "up" if status is not None and status != 503 else "down"
+                return True
+        return False
+
     def groups(self) -> list[str]:
         """List all group names."""
         return list(self._groups.keys())
@@ -9609,7 +9747,10 @@ class MockGateway:
                 and no WebSocket.
             algorithm: Load-balancing algorithm: ``"round_robin"``,
                 ``"weighted"`` (default), ``"hash"``.
-            probe: Enable health probing (ignored in mock).
+            probe: Enable health probing. Its destinations start ``"unknown"``
+                (a last resort for :meth:`select`) until a probe answers; move
+                them with :meth:`set_probe_result`. Without probing they are
+                ``"unprobed"``.
 
         Raises:
             ValueError: when a destination's ``transport`` is not udp/tcp/tls —
@@ -9640,7 +9781,7 @@ class MockGateway:
                 uri=d["uri"],
                 address=proxy or d.get("address", d["uri"]),
                 next_hop=_proxy_next_hop(proxy, transport),
-                healthy=True,
+                state="unknown" if probe else "unprobed",
                 weight=d.get("weight", 1),
                 priority=d.get("priority", 1),
                 attrs=d.get("attrs", {}),
@@ -9692,6 +9833,7 @@ class MockGateway:
         self._algorithms.clear()
         self._counters.clear()
         self._inbound_limits.clear()
+        self._rejected.clear()
 
 
 # ---------------------------------------------------------------------------
