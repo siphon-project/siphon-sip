@@ -1187,33 +1187,13 @@ impl SiphonServer {
         // siphon caches it and executes the ordered route set against the
         // gateway health/failover machinery.
         if let Some(ref lcr_config) = config.lcr {
-            // Its L2 (Redis) is shared by key with every replica, so a decision
-            // cached on one node is reused fleet-wide; the L1 LRU is
-            // process-local.
-            let (cache_handle, cache_name) = match lcr_config.cache.as_ref() {
-                Some(name) => {
-                    let manager = Arc::clone(&cache_manager);
-                    if manager.has_cache(name) {
-                        (Some(manager), Some(name.clone()))
-                    } else {
-                        tracing::warn!(
-                            cache = %name,
-                            "lcr.cache names an unconfigured cache — LCR decisions won't be cached",
-                        );
-                        (None, None)
-                    }
-                }
-                None => (None, None),
-            };
-            let lcr_client = Arc::new(crate::lcr::LcrClient::new(
-                lcr_config.api_url.clone(),
-                lcr_config.timeout_ms,
-                lcr_config.auth_header.clone(),
-                cache_handle,
-                cache_name,
-                lcr_config.cache_ttl_secs,
-                lcr_config.fallback_gateway_group.clone(),
-            ));
+            let lcr_client = Arc::new(
+                crate::lcr::LcrClient::from_config(lcr_config, Some(&cache_manager))
+                    .unwrap_or_else(|error| {
+                        eprintln!("Failed to initialize the LCR client: {error}");
+                        std::process::exit(1);
+                    }),
+            );
             // Install the process-wide reroute-cause set (the generic level).
             let reroute_causes = lcr_config
                 .reroute_causes

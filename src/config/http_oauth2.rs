@@ -1,5 +1,5 @@
-//! `oauth2:` under `gateway.http` and `registrant.http`: OAuth 2.0 client
-//! credentials (RFC 6749 §4.4) for an HTTP provisioning source.
+//! `oauth2:` under `gateway.http`, `registrant.http` and `lcr`: OAuth 2.0
+//! client credentials (RFC 6749 §4.4) for an HTTP source or the LCR API.
 //!
 //! siphon fetches an access token from `token_url` and sends it to the source
 //! as `Authorization: Bearer` (RFC 6750). The token client lives in

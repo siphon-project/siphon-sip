@@ -14383,12 +14383,44 @@ class MockLcr:
         self._unavailable = False
         self.queries = []
 
-    async def route(self, call, trunk_group=None, attributes=None):
-        """Return the configured decision (or ``None``), recording the query."""
-        try:
-            dialed = call.ruri.user
-        except AttributeError:
-            dialed = None
+    async def route(
+        self,
+        call: Any,
+        trunk_group: Optional[str] = None,
+        attributes: Optional[dict] = None,
+        dialed_number: Optional[str] = None,
+    ):
+        """Query the LCR API for ``call`` and return its decision.
+
+        Returns the configured decision, or ``None`` after
+        ``set_unavailable()`` (API unreachable, no fallback group). Each call
+        is recorded in ``queries``.
+
+        Args:
+            call: The B2BUA call being routed.
+            trunk_group: Ingress trunk tag, part of the API's cache key.
+            attributes: Free-form ``str -> str`` hints forwarded to the API.
+            dialed_number: The number the API rates (and part of the cache
+                key). Defaults to the Request-URI user part. Pass the
+                normalized ``+E.164`` here instead of rewriting the R-URI.
+
+        Raises:
+            ValueError: ``dialed_number`` is empty.
+
+        Example::
+
+            number = normalize_e164(call.ruri.user)
+            decision = await lcr.route(call, dialed_number=number)
+        """
+        if dialed_number is not None:
+            if not dialed_number.strip():
+                raise ValueError("lcr.route(dialed_number=...) is empty")
+            dialed = dialed_number
+        else:
+            try:
+                dialed = call.ruri.user
+            except AttributeError:
+                dialed = None
         self.queries.append({
             "dialed_number": dialed,
             "trunk_group": trunk_group,
