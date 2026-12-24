@@ -1,5 +1,5 @@
 //! OAuth 2.0 client credentials (RFC 6749 §4.4) for the HTTP provisioning
-//! sources, `gateway.http` and `registrant.http`.
+//! sources, `gateway.http` and `registrant.http`, and for the LCR API (`lcr`).
 //!
 //! A [`TokenProvider`] posts `grant_type=client_credentials` to the token
 //! endpoint, caches the access token until shortly before it expires, and
@@ -10,6 +10,7 @@
 //!
 //! A token that cannot be fetched fails the source read, which then follows
 //! the rule every unreadable source does: the current groups and trunks stay.
+//! For the LCR API it is a transport error: the query falls back.
 //! Neither the client secret nor a token is ever logged or shown by `Debug`.
 
 use std::collections::{BTreeMap, HashMap};
@@ -378,7 +379,7 @@ pub enum SourceAuth {
     /// A bearer token from a shared [`TokenProvider`].
     OAuth2 {
         provider: Arc<TokenProvider>,
-        /// `gateway` or `registrant`: the source label of a token failure.
+        /// `gateway`, `registrant` or `lcr`: the source label of a token failure.
         source: &'static str,
     },
 }
@@ -416,7 +417,7 @@ impl std::fmt::Display for SourceSendError {
 }
 
 impl SourceAuth {
-    /// The authentication `source` (`gateway` or `registrant`) configures:
+    /// The authentication `source` (`gateway`, `registrant` or `lcr`) configures:
     /// `oauth2` when set, otherwise `auth_header`. `label` is the source's
     /// config path, for errors.
     pub fn new(
@@ -489,7 +490,7 @@ fn token_failures() -> Option<&'static IntCounterVec> {
             IntCounterVec::new(
                 Opts::new(
                     "siphon_http_source_token_failures_total",
-                    "OAuth2 token requests for the gateway or registrant HTTP source that failed (the source read fails with them and keeps its current set)",
+                    "OAuth2 token requests for the gateway or registrant HTTP source, or the LCR API, that failed (a source read keeps its current set; an LCR query falls back)",
                 ),
                 &["source", "reason"],
             )

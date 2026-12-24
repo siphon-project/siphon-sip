@@ -461,7 +461,11 @@ pub enum LcrOutcome {
 pub struct LcrClient {
     http: reqwest::Client,
     api_url: String,
-    auth_header: Option<String>,
+    /// `auth_header`, an OAuth2 bearer token (`lcr.oauth2`), or nothing.
+    auth: crate::http_oauth2::SourceAuth,
+    /// One budget for a whole query: the token request when one is due, the
+    /// POST, and the retry after a `401`. A call never waits longer than this.
+    timeout: std::time::Duration,
     cache: Option<Arc<CacheManager>>,
     cache_name: Option<String>,
     /// Default TTL used only when the API omits `cache_ttl_secs`.
@@ -481,19 +485,67 @@ impl LcrClient {
         default_cache_ttl_secs: u64,
         fallback_gateway_group: Option<String>,
     ) -> Self {
+        let timeout = std::time::Duration::from_millis(timeout_ms);
         let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_millis(timeout_ms))
+            .timeout(timeout)
             .build()
             .unwrap_or_default();
         Self {
             http,
             api_url,
-            auth_header,
+            auth: match auth_header {
+                Some(header) => crate::http_oauth2::SourceAuth::Header(header),
+                None => crate::http_oauth2::SourceAuth::None,
+            },
+            timeout,
             cache,
             cache_name,
             default_cache_ttl_secs,
             fallback_gateway_group,
         }
+    }
+
+    /// The client `lcr:` configures. `cache_manager` resolves `lcr.cache`;
+    /// with `lcr.oauth2` the token provider is shared with any HTTP source
+    /// that names the same credentials. Fails when the OAuth2 client secret
+    /// cannot be read.
+    pub fn from_config(
+        config: &crate::config::LcrConfig,
+        cache_manager: Option<&Arc<CacheManager>>,
+    ) -> Result<Self, String> {
+        // Its L2 (Redis) is shared by key with every replica, so a decision
+        // cached on one node is reused fleet-wide; the L1 LRU is process-local.
+        let (cache, cache_name) = match (config.cache.as_ref(), cache_manager) {
+            (Some(name), Some(manager)) if manager.has_cache(name) => {
+                (Some(Arc::clone(manager)), Some(name.clone()))
+            }
+            (Some(name), _) => {
+                warn!(
+                    cache = %name,
+                    "lcr.cache names an unconfigured cache — LCR decisions won't be cached",
+                );
+                (None, None)
+            }
+            (None, _) => (None, None),
+        };
+        let auth = crate::http_oauth2::SourceAuth::new(
+            "lcr",
+            "lcr",
+            config.auth_header.as_deref(),
+            config.oauth2.as_ref(),
+            std::time::Duration::from_millis(config.timeout_ms),
+        )?;
+        let mut client = Self::new(
+            config.api_url.clone(),
+            config.timeout_ms,
+            None,
+            cache,
+            cache_name,
+            config.cache_ttl_secs,
+            config.fallback_gateway_group.clone(),
+        );
+        client.auth = auth;
+        Ok(client)
     }
 
     /// Cache key for a query: `{trunk_group}:{dialed_number}`. Full-number
@@ -553,19 +605,27 @@ impl LcrClient {
         }
     }
 
+    /// One query under one deadline. A token that cannot be fetched, a
+    /// second `401` and running out of time are all transport errors, so the
+    /// caller falls back exactly as it does for an API that is down.
     async fn query_api(&self, request: &LcrRequest) -> Result<LcrResponse, String> {
-        let mut builder = self.http.post(&self.api_url).json(request);
-        if let Some(auth) = &self.auth_header {
-            builder = builder.header(reqwest::header::AUTHORIZATION, auth);
-        }
-        let response = builder.send().await.map_err(|error| error.to_string())?;
-        if !response.status().is_success() {
-            return Err(format!("HTTP {}", response.status().as_u16()));
-        }
-        response
-            .json::<LcrResponse>()
+        let exchange = async {
+            let response = self
+                .auth
+                .send(|| self.http.post(&self.api_url).json(request))
+                .await
+                .map_err(|error| error.to_string())?;
+            if !response.status().is_success() {
+                return Err(format!("HTTP {}", response.status().as_u16()));
+            }
+            response
+                .json::<LcrResponse>()
+                .await
+                .map_err(|error| error.to_string())
+        };
+        tokio::time::timeout(self.timeout, exchange)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|_| format!("no answer within {} ms", self.timeout.as_millis()))?
     }
 
     async fn maybe_cache(&self, request: &LcrRequest, decision: &LcrResponse) {
@@ -585,6 +645,10 @@ impl LcrClient {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "oauth2_tests.rs"]
+mod oauth2_tests;
 
 #[cfg(test)]
 mod rating_tests {

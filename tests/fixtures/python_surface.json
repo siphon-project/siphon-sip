@@ -1381,7 +1381,7 @@
       "route": {
         "doc": "Query the external LCR API for a routing decision \u2014 **B2BUA-only**.",
         "kind": "method_descriptor",
-        "sig": "($self, call, trunk_group=None, attributes=None)"
+        "sig": "($self, call, trunk_group=None, attributes=None, dialed_number=None)"
       }
     },
     "LiNamespace": {

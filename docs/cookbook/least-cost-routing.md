@@ -60,7 +60,17 @@ async def route(call):
         call.reject(404, "No Route")
         return
     call.route(decision.routes)                     # sequential failover
+```
 
+`dialed_number` (what the API rates, and part of the cache key) is the
+Request-URI user part, else the To user part. A script that normalizes the
+number itself can pass it instead of rewriting the Request-URI:
+
+```python
+    decision = await lcr.route(call, dialed_number=to_e164(call.ruri.user))
+```
+
+```python
 @b2bua.on_answer
 def answered(call, reply):
     route = call.active_route                        # the carrier that won
@@ -404,7 +414,7 @@ lcr:
   timeout_ms: 2000
   cache: "lcr"                         # a name from the cache: list (optional)
   cache_ttl_secs: 300                  # default TTL when the API omits one
-  auth_header: "Bearer ${LCR_TOKEN}"   # optional
+  auth_header: "Bearer ${LCR_TOKEN}"   # optional; or oauth2: (not both)
   fallback_gateway_group: "carrier-a"  # optional
 
 cache:

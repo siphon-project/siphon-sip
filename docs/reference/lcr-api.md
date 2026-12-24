@@ -41,8 +41,44 @@ A runnable reference server (FastAPI) is
 
 ## Request (siphon → API)
 
-`POST {api_url}` with `Content-Type: application/json` and the configured
-`auth_header` (if any) as `Authorization`.
+`POST {api_url}` with `Content-Type: application/json` and, as
+`Authorization`, either the configured `auth_header` or a bearer token from
+`lcr.oauth2`.
+
+### OAuth 2.0 client credentials
+
+An API behind an OAuth 2.0 authorization server takes an `oauth2` block in
+place of `auth_header` (setting both is a config error). siphon fetches an
+access token with the client credentials grant (RFC 6749 §4.4), caches it until
+shortly before `expires_in`, and sends it as `Authorization: Bearer` (RFC 6750):
+
+```yaml
+lcr:
+  api_url: "https://lcr.example.com/v1/route"
+  timeout_ms: 1000
+  oauth2:
+    token_url: "https://auth.example.com/oauth2/token"
+    client_id: "${LCR_CLIENT_ID}"
+    client_secret_file: /etc/siphon/secrets/lcr-client-secret
+    client_auth: basic                  # basic (default) | post
+    scope: "lcr.route"                  # optional
+    params: {resource: "urn:example"}   # extra form fields (RFC 8707 resource, audience)
+```
+
+The block, its checks (`token_url` HTTPS or loopback HTTP, the secret file
+non-empty and not world-readable, read at start-up) and the token request are
+the same as for [`gateway.http`](gateway-api.md). When `gateway.http`,
+`registrant.http` and `lcr` name identical credentials they share one token.
+
+- **One deadline.** `timeout_ms` covers the whole query: the token request when
+  one is due, the `POST`, and the retry after a `401`. A call never waits longer
+  than `timeout_ms` for a decision.
+- **`401`.** The API refusing the token makes siphon drop it, fetch a new one
+  and send the query once more. A second `401` is a failed query.
+- **No token.** A token request that fails (unreachable, non-2xx, not a
+  `Bearer` token) fails the query like a timeout: `lcr.fallback_gateway_group`
+  when set, else `None`. It is counted in
+  `siphon_http_source_token_failures_total{source="lcr", reason}`.
 
 ```json
 {

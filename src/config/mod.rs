@@ -561,6 +561,9 @@ impl Config {
         config.validate_gateway_source()?;
         config.validate_gateway_transports()?;
         config.validate_gateway_allow_methods()?;
+        if let Some(lcr) = &config.lcr {
+            lcr.check_auth().map_err(SiphonError::Config)?;
+        }
         config.validate_media_profiles()?;
         config.validate_header_policies()?;
         config.validate_lawful_intercept()?;

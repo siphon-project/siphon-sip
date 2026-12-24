@@ -2284,6 +2284,29 @@ auth:
 #   gw = gateway.select("carriers", attrs={"region": "us-east"})  # filter
 
 # ---------------------------------------------------------------------------
+# Least-Cost Routing (LCR) — external HTTP routing API (B2BUA-only)
+# ---------------------------------------------------------------------------
+# `await lcr.route(call)` POSTs each new call to api_url and returns the
+# API's ordered carrier routes; see docs/reference/lcr-api.md.
+#
+# lcr:
+#   api_url: "${LCR_API_URL:-https://lcr.example.com/v1/route}"
+#   timeout_ms: 2000                  # one budget per query, token request included
+#   cache: "lcr"                      # optional: a name from the cache: list
+#   cache_ttl_secs: 300               # default TTL when the API omits one
+#   fallback_gateway_group: "carriers"   # used when the API is down or times out
+#   reroute_causes: [408, 500, 502, 503, 504]
+#   auth_header: "Bearer ${LCR_TOKEN}"
+#   # ...or OAuth 2.0 client credentials instead of auth_header (not both):
+#   # oauth2:
+#   #   token_url: "https://auth.example.com/oauth2/token"
+#   #   client_id: "${LCR_CLIENT_ID}"
+#   #   client_secret_file: /etc/siphon/secrets/lcr-client-secret
+#   #   client_auth: basic            # basic (default) | post
+#   #   scope: "lcr.route"            # optional
+#   #   params: {resource: "urn:example"}
+
+# ---------------------------------------------------------------------------
 # Call Detail Records (CDR) — billing and accounting
 # ---------------------------------------------------------------------------
 # CDRs are written asynchronously via a bounded channel (never blocks calls).

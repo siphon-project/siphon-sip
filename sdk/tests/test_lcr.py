@@ -202,6 +202,24 @@ class TestMockLcrNamespace:
         assert namespace.queries[-1]["trunk_group"] == "cust-trunks"
         assert namespace.queries[-1]["dialed_number"] == "+12025550123"
 
+    def test_dialed_number_overrides_the_request_uri_user(self):
+        from siphon import lcr
+        namespace = mock_module.get_lcr()
+        namespace.set_routes([Route(carrier_id="carrier-a", gateway_group="pool-a")])
+        call = Call(ruri="sip:0201234567@sbc.example")
+
+        asyncio.run(lcr.route(call, dialed_number="+31201234567"))
+        asyncio.run(lcr.route(call))
+
+        assert namespace.queries[0]["dialed_number"] == "+31201234567"
+        assert namespace.queries[1]["dialed_number"] == "0201234567"
+
+    def test_empty_dialed_number_is_refused(self):
+        from siphon import lcr
+        with pytest.raises(ValueError):
+            asyncio.run(lcr.route(Call(), dialed_number="  "))
+        assert mock_module.get_lcr().queries == []
+
     def test_route_reject(self):
         from siphon import lcr
         mock_module.get_lcr().set_reject(503, "No Route")

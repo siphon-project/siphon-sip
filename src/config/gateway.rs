@@ -602,7 +602,7 @@ fn default_gateway_priority() -> u32 {
 ///   timeout_ms: 2000
 ///   cache: "lcr"                     # optional: a name from the cache: list
 ///   cache_ttl_secs: 300              # default TTL when the API omits one
-///   auth_header: "Bearer ${LCR_TOKEN}"
+///   auth_header: "Bearer ${LCR_TOKEN}"   # or oauth2: (not both)
 ///   fallback_gateway_group: "emergency-pstn"   # used when the API is down
 /// ```
 #[derive(Debug, Deserialize, Clone)]
@@ -624,6 +624,10 @@ pub struct LcrConfig {
     /// Full `Authorization` header value sent with each query (e.g.
     /// `"Bearer …"`). Supports `${VAR}` expansion.
     pub auth_header: Option<String>,
+    /// OAuth 2.0 client credentials: siphon fetches a bearer token and sends
+    /// it in place of `auth_header`, which cannot be set with it. The token
+    /// request counts against `timeout_ms`.
+    pub oauth2: Option<super::HttpOAuth2Config>,
     /// Configured `gateway:` group to fall back to when the API is unreachable
     /// or times out — degrades routing instead of failing the call. When unset,
     /// an API failure surfaces to the script as "unavailable" (no decision).
@@ -633,6 +637,17 @@ pub struct LcrConfig {
     /// used. A per-gateway `reroute_causes` or a per-route one (from the API)
     /// overrides this for that carrier.
     pub reroute_causes: Option<Vec<u16>>,
+}
+
+impl LcrConfig {
+    /// `auth_header` or `oauth2`, and an `oauth2` block siphon can use.
+    pub fn check_auth(&self) -> Result<(), String> {
+        super::http_oauth2::check_source_auth(
+            "lcr",
+            self.auth_header.as_deref(),
+            self.oauth2.as_ref(),
+        )
+    }
 }
 
 fn default_lcr_timeout_ms() -> u64 {

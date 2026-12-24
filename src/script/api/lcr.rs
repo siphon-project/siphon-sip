@@ -11,7 +11,7 @@ use std::sync::Arc;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use crate::lcr::{LcrClient, LcrOutcome, LcrReject, LcrResponse, Route};
+use crate::lcr::{LcrClient, LcrOutcome, LcrReject, LcrRequest, LcrResponse, Route};
 
 use super::call::PyCall;
 
@@ -279,13 +279,22 @@ impl PyLcr {
     /// `fallback_gateway_group` is configured (answer a 5xx). `trunk_group`
     /// tags the ingress trunk (part of the cache key); `attributes` are
     /// free-form hints forwarded to the API.
-    #[pyo3(signature = (call, trunk_group=None, attributes=None))]
+    ///
+    /// `dialed_number` is the number the API rates and part of the cache key.
+    /// It defaults to the Request-URI user part, else the To user part; pass
+    /// the normalized `+E.164` here instead of rewriting the Request-URI:
+    ///
+    /// ```python
+    /// decision = await lcr.route(call, dialed_number="+31201234567")
+    /// ```
+    #[pyo3(signature = (call, trunk_group=None, attributes=None, dialed_number=None))]
     fn route<'py>(
         &self,
         python: Python<'py>,
         call: PyRef<'_, PyCall>,
         trunk_group: Option<String>,
         attributes: Option<&Bound<'_, PyDict>>,
+        dialed_number: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let mut attribute_map: HashMap<String, String> = HashMap::new();
         if let Some(dict) = attributes {
@@ -293,7 +302,8 @@ impl PyLcr {
                 attribute_map.insert(key.extract::<String>()?, value.extract::<String>()?);
             }
         }
-        let request = call.lcr_request(trunk_group, attribute_map)?;
+        let mut request = call.lcr_request(trunk_group, attribute_map)?;
+        override_dialed_number(&mut request, dialed_number)?;
         let client = Arc::clone(&self.client);
         crate::script::awaitable(python, async move {
             match client.route(&request).await {
@@ -303,3 +313,22 @@ impl PyLcr {
         })
     }
 }
+
+/// Replace the derived `dialed_number` with the script's own, when it passed
+/// one. An empty number would rate nothing and is refused.
+fn override_dialed_number(request: &mut LcrRequest, dialed_number: Option<String>) -> PyResult<()> {
+    let Some(number) = dialed_number else {
+        return Ok(());
+    };
+    if number.trim().is_empty() {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "lcr.route(dialed_number=...) is empty",
+        ));
+    }
+    request.dialed_number = number;
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "lcr_tests.rs"]
+mod tests;
