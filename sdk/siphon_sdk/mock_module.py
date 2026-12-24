@@ -14385,7 +14385,7 @@ class MockLcr:
 
     async def route(
         self,
-        call,
+        call: Any,
         trunk_group: Optional[str] = None,
         attributes: Optional[dict] = None,
         dialed_number: Optional[str] = None,
