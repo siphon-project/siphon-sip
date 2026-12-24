@@ -17,7 +17,11 @@
 //!
 //! # List all destinations
 //! for dest in gateway.list("carriers"):
-//!     log.info(f"{dest.uri}: healthy={dest.healthy}")
+//!     log.info(f"{dest.uri}: state={dest.state}")
+//!
+//! # Destinations that could not be built (an unresolvable host, ...)
+//! for row in gateway.rejected():
+//!     log.warn(f"{row.group} {row.uri}: {row.reason}")
 //!
 //! # Dynamic group creation
 //! gateway.add_group("overflow", [
@@ -111,6 +115,29 @@ impl PyGateway {
     /// List all group names.
     fn groups(&self) -> Vec<String> {
         self.inner.group_names()
+    }
+
+    /// Destinations that were configured or provisioned but could not be
+    /// built, and why: a host that does not resolve, a transport siphon
+    /// cannot dial, a secret without a username. They are in no group, so
+    /// `list()` never shows them.
+    ///
+    /// Configuration (`gateway.groups`) is recorded once at start-up; the
+    /// gateway source's rows are replaced on every poll, so a row drops off
+    /// this list on the first poll it builds.
+    ///
+    /// Returns a list of `RejectedDestination` (`group`, `uri`, `reason`;
+    /// unpacks as a 3-tuple).
+    fn rejected(&self) -> Vec<PyRejectedDestination> {
+        self.inner
+            .rejected()
+            .into_iter()
+            .map(|row| PyRejectedDestination {
+                group: row.group,
+                uri: row.uri,
+                reason: row.reason,
+            })
+            .collect()
     }
 
     /// Dynamically add a new dispatcher group from Python.
@@ -280,9 +307,19 @@ pub struct PyDestination {
     /// The socket address as a string.
     #[pyo3(get)]
     address: String,
-    /// Whether the destination is healthy.
+    /// Whether the destination is healthy: up, or in a group that is not
+    /// health-checked. False for one still unknown (no probe answered yet).
     #[pyo3(get)]
     healthy: bool,
+    /// `"unknown"` (probed, no probe has answered yet), `"up"`, `"down"`, or
+    /// `"unprobed"` (its group is not health-checked). An unknown destination
+    /// is a last resort: `select()` returns one only when nothing in the group
+    /// is up.
+    #[pyo3(get)]
+    state: &'static str,
+    /// The last health probe's outcome, or `None` before the first.
+    #[pyo3(get)]
+    last_probe: Option<PyProbeResult>,
     /// Weight for load balancing.
     #[pyo3(get)]
     weight: u32,
@@ -326,6 +363,8 @@ impl PyDestination {
             uri,
             address: dest.address().to_string(),
             healthy: dest.is_healthy(),
+            state: dest.state().as_str(),
+            last_probe: dest.last_probe().map(PyProbeResult::from_record),
             weight: dest.weight,
             priority: dest.priority,
             attrs: dest.attrs.clone(),
@@ -345,13 +384,89 @@ impl PyDestination {
 
     fn __repr__(&self) -> String {
         format!(
-            "Destination(uri={}, healthy={}, weight={}, priority={})",
-            self.uri, self.healthy, self.weight, self.priority
+            "Destination(uri={}, state={}, weight={}, priority={})",
+            self.uri, self.state, self.weight, self.priority
         )
     }
 
+    /// True unless the destination is down, so `if gw:` after `select()`
+    /// still holds for a last-resort destination that is not yet probed.
     fn __bool__(&self) -> bool {
-        self.healthy
+        self.state != crate::gateway::HealthState::Down.as_str()
+    }
+}
+
+/// The outcome of a destination's last health probe (`Destination.last_probe`).
+#[pyclass(name = "ProbeResult", frozen, skip_from_py_object)]
+#[derive(Debug, Clone)]
+pub struct PyProbeResult {
+    /// The response's status code, or `None` when nothing answered (a timeout
+    /// or a connect / transport failure).
+    #[pyo3(get)]
+    status: Option<u16>,
+    /// When the probe completed, as Unix time in seconds.
+    #[pyo3(get)]
+    time: f64,
+}
+
+impl PyProbeResult {
+    fn from_record(record: crate::gateway::ProbeRecord) -> Self {
+        Self {
+            status: record.status,
+            time: record
+                .at
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_secs_f64())
+                .unwrap_or(0.0),
+        }
+    }
+}
+
+#[pymethods]
+impl PyProbeResult {
+    /// `status, time = dest.last_probe`.
+    fn __iter__<'py>(&self, python: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyIterator>> {
+        (self.status, self.time).into_pyobject(python)?.try_iter()
+    }
+
+    fn __repr__(&self) -> String {
+        match self.status {
+            Some(status) => format!("ProbeResult(status={status}, time={})", self.time),
+            None => format!("ProbeResult(status=None, time={})", self.time),
+        }
+    }
+}
+
+/// A configured or provisioned destination that could not be built
+/// (`gateway.rejected()`).
+#[pyclass(name = "RejectedDestination", frozen, skip_from_py_object)]
+#[derive(Debug, Clone)]
+pub struct PyRejectedDestination {
+    /// The group it was meant for.
+    #[pyo3(get)]
+    group: String,
+    /// Its SIP URI as configured or provisioned.
+    #[pyo3(get)]
+    uri: String,
+    /// Why it was left out.
+    #[pyo3(get)]
+    reason: String,
+}
+
+#[pymethods]
+impl PyRejectedDestination {
+    /// `group, uri, reason = row`.
+    fn __iter__<'py>(&self, python: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyIterator>> {
+        (self.group.as_str(), self.uri.as_str(), self.reason.as_str())
+            .into_pyobject(python)?
+            .try_iter()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "RejectedDestination(group={:?}, uri={:?}, reason={:?})",
+            self.group, self.uri, self.reason
+        )
     }
 }
 
@@ -548,6 +663,8 @@ mod tests {
             uri: "sip:gw1.carrier.com".to_string(),
             address: "10.0.0.1:5060".to_string(),
             healthy: true,
+            state: "up",
+            last_probe: None,
             weight: 3,
             priority: 1,
             attrs: HashMap::new(),
@@ -564,6 +681,8 @@ mod tests {
             uri: "sip:up.example.com".to_string(),
             address: "10.0.0.1:5060".to_string(),
             healthy: true,
+            state: "up",
+            last_probe: None,
             weight: 1,
             priority: 1,
             attrs: HashMap::new(),
@@ -575,12 +694,117 @@ mod tests {
             uri: "sip:down.example.com".to_string(),
             address: "10.0.0.2:5060".to_string(),
             healthy: false,
+            state: "down",
+            last_probe: None,
             weight: 1,
             priority: 1,
             attrs: HashMap::new(),
             next_hop: None,
         };
         assert!(!unhealthy.__bool__());
+    }
+
+    #[test]
+    fn a_destination_reports_its_state_and_last_probe() {
+        let dest = Destination::new(
+            "sip:gw1.example.com".to_string(),
+            "198.51.100.1:5060".parse().unwrap(),
+            Transport::Udp,
+            1,
+            1,
+        );
+        let view = PyDestination::from_destination(&dest);
+        assert_eq!(view.state, "unprobed");
+        assert!(view.healthy);
+        assert!(view.last_probe.is_none());
+
+        dest.begin_probing();
+        let view = PyDestination::from_destination(&dest);
+        assert_eq!(view.state, "unknown");
+        assert!(!view.healthy, "unknown is not healthy");
+        assert!(view.__bool__(), "a last-resort pick still reads true");
+
+        dest.mark_down();
+        let view = PyDestination::from_destination(&dest);
+        assert_eq!(view.state, "down");
+        assert!(!view.__bool__());
+    }
+
+    #[test]
+    fn a_probe_result_carries_status_and_unix_time() {
+        let record = crate::gateway::ProbeRecord {
+            status: Some(200),
+            at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
+        };
+        let result = PyProbeResult::from_record(record);
+        assert_eq!(result.status, Some(200));
+        assert_eq!(result.time, 1_700_000_000.0);
+        assert!(result.__repr__().contains("status=200"));
+
+        let timed_out = PyProbeResult::from_record(crate::gateway::ProbeRecord {
+            status: None,
+            at: std::time::SystemTime::now(),
+        });
+        assert!(timed_out.__repr__().contains("status=None"));
+    }
+
+    #[test]
+    fn rejected_lists_what_the_manager_recorded() {
+        let manager = Arc::new(DispatcherManager::new());
+        manager.set_source_rejected(vec![crate::gateway::RejectedRow {
+            group: "trunk".to_string(),
+            uri: "sip:gw.unresolvable.invalid".to_string(),
+            reason: "cannot resolve".to_string(),
+        }]);
+        let gw = PyGateway::new(manager);
+
+        let rows = gw.rejected();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].group, "trunk");
+        assert_eq!(rows[0].uri, "sip:gw.unresolvable.invalid");
+        assert_eq!(rows[0].reason, "cannot resolve");
+    }
+
+    #[test]
+    fn rejected_rows_and_probe_results_unpack_as_tuples() {
+        pyo3::Python::initialize();
+        pyo3::Python::attach(|python| {
+            let row = Py::new(
+                python,
+                PyRejectedDestination {
+                    group: "trunk".to_string(),
+                    uri: "sip:gw.example.com".to_string(),
+                    reason: "cannot resolve".to_string(),
+                },
+            )
+            .unwrap();
+            let locals = PyDict::new(python);
+            locals.set_item("row", row).unwrap();
+            let unpacked: (String, String, String) = python
+                .eval(c"tuple(row)", None, Some(&locals))
+                .unwrap()
+                .extract()
+                .unwrap();
+            assert_eq!(unpacked.0, "trunk");
+            assert_eq!(unpacked.2, "cannot resolve");
+
+            let probe = Py::new(
+                python,
+                PyProbeResult {
+                    status: None,
+                    time: 1.5,
+                },
+            )
+            .unwrap();
+            locals.set_item("probe", probe).unwrap();
+            let (status, time): (Option<u16>, f64) = python
+                .eval(c"tuple(probe)", None, Some(&locals))
+                .unwrap()
+                .extract()
+                .unwrap();
+            assert_eq!(status, None);
+            assert_eq!(time, 1.5);
+        });
     }
 
     #[test]

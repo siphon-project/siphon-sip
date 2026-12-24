@@ -57,7 +57,7 @@ impl DispatcherManager {
     /// to another group's proxy for the same carrier domain. Without a group
     /// every group's stay failover candidates.
     pub fn proxy_routes_via_group(&self, group: Option<&str>, host_port: &str) -> Vec<ProxyRoute> {
-        let mut matches: Vec<(bool, u32, ProxyRoute)> = Vec::new();
+        let mut matches: Vec<(u8, u32, ProxyRoute)> = Vec::new();
         let _ = self.visit_groups(group, |group| {
             for destination in group.all_destinations() {
                 let Some(proxy) = destination.proxy.as_ref() else {
@@ -65,7 +65,7 @@ impl DispatcherManager {
                 };
                 if destination.uri_host_port().eq_ignore_ascii_case(host_port) {
                     matches.push((
-                        destination.is_healthy(),
+                        failover_rank(destination),
                         destination.priority,
                         ProxyRoute {
                             address: destination.address(),
@@ -79,8 +79,18 @@ impl DispatcherManager {
             std::ops::ControlFlow::Continue(())
         });
         // Stable: equal health and priority keep configuration order.
-        matches.sort_by_key(|(healthy, priority, _)| (!*healthy, *priority));
+        matches.sort_by_key(|(rank, priority, _)| (*rank, *priority));
         matches.into_iter().map(|(_, _, route)| route).collect()
+    }
+}
+
+/// Failover order by health: healthy first, then a destination no probe has
+/// answered yet, then one that is down.
+fn failover_rank(destination: &super::Destination) -> u8 {
+    match destination.state() {
+        super::HealthState::Up | super::HealthState::Unprobed => 0,
+        super::HealthState::Unknown => 1,
+        super::HealthState::Down => 2,
     }
 }
 

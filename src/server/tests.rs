@@ -460,6 +460,37 @@ gateway:
     assert_eq!(setting("198.51.100.99:5061"), None, "not a gateway");
 }
 
+/// A configured destination that cannot be built is skipped, and
+/// `gateway.rejected()` says which one and why.
+#[tokio::test]
+async fn a_configured_destination_that_cannot_resolve_is_listed_as_rejected() {
+    let yaml = r#"
+listen:
+  udp:
+    - "0.0.0.0:5060"
+domain:
+  local:
+    - "example.com"
+script:
+  path: "scripts/proxy_default.py"
+gateway:
+  groups:
+    - name: "carriers"
+      destinations:
+        - uri: "sip:198.51.100.20:5060"
+        - uri: "sip:gw.unresolvable.invalid:5060"
+"#;
+    let config = crate::config::Config::from_str(yaml).expect("config");
+    let manager = init_gateway(&config).await.expect("gateway manager");
+
+    assert_eq!(manager.destinations_of("carriers").len(), 1);
+    let rejected = manager.rejected();
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0].group, "carriers");
+    assert_eq!(rejected[0].uri, "sip:gw.unresolvable.invalid:5060");
+    assert!(!rejected[0].reason.is_empty());
+}
+
 /// Awaitable script APIs complete on pinned threads, and the runtime pins its
 /// workers but not its elastic blocking pool.
 ///

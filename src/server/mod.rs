@@ -12,6 +12,7 @@ mod python_thread;
 pub(crate) mod shutdown_sequence;
 use shutdown_sequence::run_shutdown_sequence;
 mod event_clock;
+mod gateway_destination;
 mod prometheus;
 mod registrar_backend;
 mod restored_stream_eviction;

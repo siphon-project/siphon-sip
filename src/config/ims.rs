@@ -408,48 +408,6 @@ impl SbiYamlConfig {
     }
 }
 
-#[cfg(test)]
-mod empty_bearer_tests {
-    #[test]
-    fn an_empty_bearer_token_file_is_unset() {
-        for value in ["\"\"", "\"  \""] {
-            let yaml = format!("bearer_token_file: {value}\n");
-            let config: super::SbiYamlConfig =
-                serde_saphyr::from_str(&yaml).expect("sbi config parses");
-            assert_eq!(config.to_sbi_config().bearer_token_file, None, "{value}");
-        }
-        let config: super::SbiYamlConfig =
-            serde_saphyr::from_str("bearer_token_file: /run/secrets/token\n")
-                .expect("sbi config parses");
-        assert_eq!(
-            config.to_sbi_config().bearer_token_file.as_deref(),
-            Some("/run/secrets/token")
-        );
-    }
-
-    #[test]
-    fn the_bearer_header_is_authorization_unless_proxy_authorization_is_named() {
-        use crate::sbi::SbiBearerHeader;
-        let header = |yaml: &str| {
-            serde_saphyr::from_str::<super::SbiYamlConfig>(yaml)
-                .map(|config| config.to_sbi_config().bearer_token_header)
-        };
-        assert_eq!(
-            header("timeout_secs: 5\n").ok(),
-            Some(SbiBearerHeader::Authorization)
-        );
-        assert_eq!(
-            header("bearer_token_header: authorization\n").ok(),
-            Some(SbiBearerHeader::Authorization)
-        );
-        assert_eq!(
-            header("bearer_token_header: proxy-authorization\n").ok(),
-            Some(SbiBearerHeader::ProxyAuthorization)
-        );
-        assert!(header("bearer_token_header: cookie\n").is_err());
-    }
-}
-
 /// Inbound PCF notification TLS. Empty paths are treated as unset.
 #[derive(Debug, Deserialize, Clone)]
 #[serde(try_from = "NotifTlsFields")]
@@ -490,5 +448,47 @@ impl SbiNotifTlsConfig {
             (Some(cert), Some(key)) => Ok(Some((cert, key))),
             _ => Err("sbi.notif_tls.cert and sbi.notif_tls.key must be supplied together".into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod empty_bearer_tests {
+    #[test]
+    fn an_empty_bearer_token_file_is_unset() {
+        for value in ["\"\"", "\"  \""] {
+            let yaml = format!("bearer_token_file: {value}\n");
+            let config: super::SbiYamlConfig =
+                serde_saphyr::from_str(&yaml).expect("sbi config parses");
+            assert_eq!(config.to_sbi_config().bearer_token_file, None, "{value}");
+        }
+        let config: super::SbiYamlConfig =
+            serde_saphyr::from_str("bearer_token_file: /run/secrets/token\n")
+                .expect("sbi config parses");
+        assert_eq!(
+            config.to_sbi_config().bearer_token_file.as_deref(),
+            Some("/run/secrets/token")
+        );
+    }
+
+    #[test]
+    fn the_bearer_header_is_authorization_unless_proxy_authorization_is_named() {
+        use crate::sbi::SbiBearerHeader;
+        let header = |yaml: &str| {
+            serde_saphyr::from_str::<super::SbiYamlConfig>(yaml)
+                .map(|config| config.to_sbi_config().bearer_token_header)
+        };
+        assert_eq!(
+            header("timeout_secs: 5\n").ok(),
+            Some(SbiBearerHeader::Authorization)
+        );
+        assert_eq!(
+            header("bearer_token_header: authorization\n").ok(),
+            Some(SbiBearerHeader::Authorization)
+        );
+        assert_eq!(
+            header("bearer_token_header: proxy-authorization\n").ok(),
+            Some(SbiBearerHeader::ProxyAuthorization)
+        );
+        assert!(header("bearer_token_header: cookie\n").is_err());
     }
 }

@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,9 @@ use tracing::{debug, error, info, warn};
 
 mod allow_methods;
 pub mod group_member;
+mod health;
+#[cfg(test)]
+mod health_tests;
 mod inbound_limit;
 #[cfg(test)]
 mod inbound_limit_tests;
@@ -38,6 +41,8 @@ mod shared_hosts;
 pub mod source;
 pub mod view;
 
+use health::apply_probe_response;
+pub use health::{HealthState, ProbeRecord, RejectedRow};
 pub use inbound_limit::InboundUsage;
 
 use crate::sip::uri::SipUri;
@@ -118,8 +123,10 @@ pub struct Destination {
     /// `Some(true)` verifies, `Some(false)` does not, `None` follows
     /// `tls.verify_server`.
     pub verify_server: Option<bool>,
-    /// Whether this destination is currently healthy.
-    healthy: AtomicBool,
+    /// Unprobed, unknown, up or down: see [`health`].
+    health: health::HealthCell,
+    /// The outcome of the last health probe, `None` before the first.
+    last_probe: arc_swap::ArcSwapOption<ProbeRecord>,
     /// Consecutive failure count.
     failures: AtomicU32,
     /// Cooldown deadline. When set and not yet elapsed, the health prober must
@@ -151,7 +158,8 @@ impl Destination {
             registers: None,
             require_registration: false,
             verify_server: None,
-            healthy: AtomicBool::new(true),
+            health: health::HealthCell::new(),
+            last_probe: arc_swap::ArcSwapOption::empty(),
             failures: AtomicU32::new(0),
             down_until: std::sync::Mutex::new(None),
         }
@@ -184,9 +192,18 @@ impl Destination {
     /// when `require_registration` is set, so the ordinary path does not look
     /// anything up.
     fn is_selectable(&self) -> bool {
-        if !self.is_healthy() {
-            return false;
-        }
+        self.is_healthy() && self.registration_allows()
+    }
+
+    /// Whether this destination may be selected as a last resort: still
+    /// unknown (no probe has answered it), and not gated off by registration.
+    /// Picked only when nothing in its group is selectable.
+    fn is_last_resort(&self) -> bool {
+        self.state() == HealthState::Unknown && self.registration_allows()
+    }
+
+    /// The registration gate on its own.
+    fn registration_allows(&self) -> bool {
         if !self.require_registration {
             return true;
         }
@@ -222,8 +239,26 @@ impl Destination {
         self
     }
 
+    /// Up, or in a group that is not health-checked.
     pub fn is_healthy(&self) -> bool {
-        self.healthy.load(Ordering::Relaxed)
+        self.state().is_healthy()
+    }
+
+    /// Unprobed, unknown, up or down.
+    pub fn state(&self) -> HealthState {
+        self.health.load()
+    }
+
+    /// The outcome of the last health probe, `None` before the first.
+    pub fn last_probe(&self) -> Option<ProbeRecord> {
+        self.last_probe.load().as_deref().copied()
+    }
+
+    /// A prober has taken this destination's group on: an unprobed
+    /// destination becomes unknown until a probe answers. One already judged
+    /// keeps its state.
+    pub fn begin_probing(&self) {
+        self.health.begin_probing();
     }
 
     /// Consecutive health-probe failures since the last success (0 when passing).
@@ -235,7 +270,7 @@ impl Destination {
     }
 
     pub fn mark_up(&self) {
-        self.healthy.store(true, Ordering::Relaxed);
+        self.health.store(HealthState::Up);
         self.failures.store(0, Ordering::Relaxed);
         // Explicit operator override clears any Retry-After cooldown.
         *self
@@ -245,7 +280,7 @@ impl Destination {
     }
 
     pub fn mark_down(&self) {
-        self.healthy.store(false, Ordering::Relaxed);
+        self.health.store(HealthState::Down);
     }
 
     /// Mark down and hold down until at least `until`.
@@ -255,7 +290,7 @@ impl Destination {
     /// `503` `Retry-After`. A later, longer cooldown extends the window; a
     /// shorter one never shrinks a still-pending one.
     pub fn mark_down_until(&self, until: Instant) {
-        self.healthy.store(false, Ordering::Relaxed);
+        self.health.store(HealthState::Down);
         let mut guard = self
             .down_until
             .lock()
@@ -294,7 +329,14 @@ impl Destination {
 
     fn record_success(&self) {
         self.failures.store(0, Ordering::Relaxed);
-        self.healthy.store(true, Ordering::Relaxed);
+        self.health.store(HealthState::Up);
+    }
+
+    fn record_probe(&self, status: Option<u16>) {
+        self.last_probe.store(Some(Arc::new(ProbeRecord {
+            status,
+            at: std::time::SystemTime::now(),
+        })));
     }
 
     /// Check if this destination matches all the given attr filters.
@@ -541,10 +583,25 @@ impl DispatcherGroup {
     ///
     /// `key` is used by hash-based algorithms (e.g. Call-ID). Ignored for round-robin.
     /// `attr_filter` narrows candidates to those matching all given attrs.
+    ///
+    /// Healthy destinations first, across every priority tier; only when none
+    /// is selectable does a destination still unknown (never answered a probe)
+    /// get the call, in the same tier order.
     pub fn select(
         &self,
         key: Option<&str>,
         attr_filter: Option<&HashMap<String, String>>,
+    ) -> Option<Arc<Destination>> {
+        self.select_among(key, attr_filter, Destination::is_selectable)
+            .or_else(|| self.select_among(key, attr_filter, Destination::is_last_resort))
+    }
+
+    /// [`Self::select`] over the destinations `admit` lets in.
+    fn select_among(
+        &self,
+        key: Option<&str>,
+        attr_filter: Option<&HashMap<String, String>>,
+        admit: fn(&Destination) -> bool,
     ) -> Option<Arc<Destination>> {
         // Collect unique priority levels, sorted ascending (lowest = highest priority)
         let mut priorities: Vec<u32> = self.destinations.iter().map(|d| d.priority).collect();
@@ -557,7 +614,7 @@ impl DispatcherGroup {
                 .iter()
                 .filter(|d| {
                     d.priority == priority
-                        && d.is_selectable()
+                        && admit(d)
                         && attr_filter.is_none_or(|f| d.matches_attrs(f))
                 })
                 .collect();
@@ -791,6 +848,8 @@ pub struct DispatcherManager {
     /// The hosts several groups share with different settings, warned about
     /// once each when the configuration that creates them is loaded.
     shared_hosts: shared_hosts::SharedHostWarnings,
+    /// Destinations configured or provisioned that could not be built.
+    rejected: health::RejectedRows,
 }
 
 /// What [`spawn_health_probers`] installs so later groups can start probing.
@@ -811,6 +870,7 @@ impl DispatcherManager {
             barring: session_modification::BarringGroups::new(),
             call_listeners: lookup::CallListeners::default(),
             shared_hosts: shared_hosts::SharedHostWarnings::default(),
+            rejected: health::RejectedRows::new(),
         }
     }
 
@@ -958,6 +1018,11 @@ impl DispatcherManager {
             // OPTIONS with. `spawn_health_probers` starts this group's prober.
             return;
         };
+        // From here on its destinations are probed: a new one is unknown until
+        // a probe answers, one carried over keeps what was learned.
+        for destination in group.all_destinations() {
+            destination.begin_probing();
+        }
         let handle = spawn_prober(
             Arc::clone(group),
             Arc::clone(&prober_runtime.uac_sender),
@@ -1296,115 +1361,6 @@ async fn probe_destination(
         _ => None,
     };
     apply_probe_response(dest, response.as_deref(), failure_threshold);
-}
-
-/// Update a destination's health from a completed probe.
-///
-/// `response` is `Some` when the peer answered, `None` on timeout / transport
-/// error. Split out from `probe_destination` (which owns the transport) so the
-/// health logic is unit-testable without a live UAC.
-///
-/// Health verdict on a response:
-/// - **`503 Service Unavailable`** (RFC 3261 §21.5.4) is NOT healthy. A `503`
-///   is an explicit "I am temporarily unable to serve this request", which is
-///   exactly what an overloaded site of a multi-site peer
-///   returns (with `Retry-After`) to steer the caller to its next site. So a
-///   `503` counts as a probe failure, and a `Retry-After` on it pins the
-///   destination down for at least that cooldown.
-/// - **`500` / `502` / `504`** (and any other non-`503` response) still count
-///   as healthy: the peer answered, so it is reachable — it is erroring on this
-///   particular transaction, not shedding load, and OPTIONS is not a real call
-///   anyway. Only `503` carries the "stop sending me traffic" semantics.
-/// - Defensively, a `Retry-After` on ANY response also triggers the cooldown —
-///   a peer that says "retry later" should be believed regardless of code.
-fn apply_probe_response(
-    dest: &Destination,
-    response: Option<&crate::sip::message::SipMessage>,
-    failure_threshold: u32,
-) {
-    let Some(response) = response else {
-        record_probe_failure(dest, failure_threshold, None);
-        return;
-    };
-
-    let status = response.status_code().unwrap_or(0);
-    let cooldown = crate::sip::headers::retry_after::parse_retry_after(&response.headers);
-
-    if status == 503 || cooldown.is_some() {
-        record_probe_failure(dest, failure_threshold, cooldown);
-        return;
-    }
-
-    // Healthy answer. If a prior Retry-After cooldown is still pending, a good
-    // probe does not clear it early — the peer told us to wait.
-    if dest.in_cooldown() {
-        debug!(
-            uri = %dest.uri,
-            "probe answered but destination still in Retry-After cooldown"
-        );
-        return;
-    }
-    if !dest.is_healthy() {
-        info!(uri = %dest.uri, "destination recovered");
-    }
-    dest.record_success();
-}
-
-/// Record a probe failure and, past threshold (or on an explicit `Retry-After`
-/// cooldown), mark the destination down and try a different resolved IP next
-/// probe.
-fn record_probe_failure(dest: &Destination, failure_threshold: u32, cooldown: Option<Duration>) {
-    let count = dest.record_failure();
-    debug!(
-        uri = %dest.uri,
-        failures = count,
-        cooldown_secs = cooldown.map(|c| c.as_secs()),
-        "destination probe failed"
-    );
-
-    // A Retry-After is an explicit directive — honor it immediately, without
-    // waiting for the consecutive-failure threshold. Otherwise fall back to the
-    // usual threshold gate.
-    if cooldown.is_none() && count < failure_threshold {
-        return;
-    }
-
-    if dest.is_healthy() {
-        warn!(
-            uri = %dest.uri,
-            failures = count,
-            cooldown_secs = cooldown.map(|c| c.as_secs()),
-            "marking destination down"
-        );
-    }
-    match cooldown {
-        Some(cooldown) => dest.mark_down_until(Instant::now() + cooldown),
-        None => dest.mark_down(),
-    }
-
-    // Re-resolve DNS to try a different IP on next probe.
-    if let Some(ref address_str) = dest.address_str {
-        if let Ok(addrs) = crate::script::waits::resolve_socket_addrs(address_str) {
-            let old = dest.address();
-            // Pick a different address than the current one if available.
-            let new_addr = addrs
-                .iter()
-                .copied()
-                .find(|a| *a != old)
-                .or_else(|| addrs.first().copied());
-            if let Some(new_addr) = new_addr {
-                if new_addr != old {
-                    info!(
-                        uri = %dest.uri,
-                        old = %old,
-                        new = %new_addr,
-                        "re-resolved destination to different IP"
-                    );
-                    dest.set_address(new_addr);
-                }
-            }
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------

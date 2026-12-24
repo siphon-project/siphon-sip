@@ -189,6 +189,12 @@ there. If none is, siphon refuses the group for that refresh with an error
 naming the group, the address and the transport: a live group is kept as it
 was, never switched to another identity, and a new one is not added.
 
+- **A new destination is unknown until a probe answers.** A destination a poll
+  adds to a probed group is `"unknown"` (see
+  [health states](gateway.md#health-states)): routed to only when nothing in
+  the group is up, and taken down by its first failed probe. The group's prober
+  restarts with the change and probes at once, so a destination that answers is
+  up within one probe round trip.
 - **A change keeps what the prober learned.** Changing any `probe_*` field
   replaces the group, because a prober's period and `From` are fixed when it
   starts, but its destinations carry over with their health, failure count and
@@ -357,11 +363,14 @@ keyword-with-default and maps one-to-one onto the JSON fields above.
   about it. Rebuilding the group every poll would mark every dead carrier
   healthy again on a 30-second cycle and route calls straight back into it.
 - **An unchanged group is not touched at all.** Replacing a group restarts its
-  health prober, so a poll that finds nothing different leaves it alone.
+  health prober, so a poll that finds nothing different leaves it alone. What is
+  compared is the destinations a poll produces, not the rows it read: a row that
+  cannot be built on this poll and could not on the last one either (a host that
+  does not resolve) is no change.
 - **A changed definition is a new destination.** Change the URI, address,
   transport, weight, priority, attributes or credentials and it is rebuilt,
-  starting healthy — correct, because it is a different peer or a different way
-  of reaching one.
+  starting unknown in a probed group (unprobed otherwise), because it is a
+  different peer or a different way of reaching one.
 - **An unreadable source changes nothing.** A failed read keeps the current
   groups, so a database being briefly down does not leave the node with nowhere
   to route. An endpoint that cannot answer should fail the request rather than
@@ -371,7 +380,9 @@ keyword-with-default and maps one-to-one onto the JSON fields above.
   by a reconcile, and a group name one of them already holds is skipped with a
   warning.
 - **A malformed row is skipped, not fatal.** One bad gateway must not take the
-  rest of the estate with it; it is counted and logged with its group and URI.
+  rest of the estate with it; it is counted and logged with its group and URI,
+  and a script reads it, with the reason, from `gateway.rejected()` until a poll
+  builds it.
 - **Push, when polling is too slow.** `POST /admin/gateways/refresh` applies a
   change the moment the controller saves a row.
 - **If your carriers authenticate by source address, turn on the kernel allow
