@@ -285,7 +285,7 @@ impl PyLcr {
     /// the normalized `+E.164` here instead of rewriting the Request-URI:
     ///
     /// ```python
-    /// decision = await lcr.route(call, dialed_number="+31201234567")
+    /// decision = await lcr.route(call, dialed_number="+12025550123")
     /// ```
     #[pyo3(signature = (call, trunk_group=None, attributes=None, dialed_number=None))]
     fn route<'py>(

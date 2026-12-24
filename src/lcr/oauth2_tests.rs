@@ -16,9 +16,9 @@ fn request() -> LcrRequest {
     LcrRequest {
         version: LCR_CONTRACT_VERSION.to_string(),
         call_id: "lcr-oauth2@example.com".to_string(),
-        from: "sip:+31301234567@example.com".to_string(),
-        to: "sip:+31201234567@example.com".to_string(),
-        dialed_number: "+31201234567".to_string(),
+        from: "sip:+12025550199@example.com".to_string(),
+        to: "sip:+12025550123@example.com".to_string(),
+        dialed_number: "+12025550123".to_string(),
         source: LcrSource {
             ip: "192.0.2.10".to_string(),
             trunk_group: None,

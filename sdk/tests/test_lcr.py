@@ -208,10 +208,10 @@ class TestMockLcrNamespace:
         namespace.set_routes([Route(carrier_id="carrier-a", gateway_group="pool-a")])
         call = Call(ruri="sip:0201234567@sbc.example")
 
-        asyncio.run(lcr.route(call, dialed_number="+31201234567"))
+        asyncio.run(lcr.route(call, dialed_number="+12025550123"))
         asyncio.run(lcr.route(call))
 
-        assert namespace.queries[0]["dialed_number"] == "+31201234567"
+        assert namespace.queries[0]["dialed_number"] == "+12025550123"
         assert namespace.queries[1]["dialed_number"] == "0201234567"
 
     def test_empty_dialed_number_is_refused(self):

@@ -16,7 +16,7 @@ entry, but a working config keeps working.
 ### Added
 
 - LCR: `lcr` takes OAuth 2.0 client credentials (`lcr.oauth2`) in place of a fixed `auth_header`, the same block and checks as `gateway.http.oauth2`; identical credentials across `lcr`, `gateway.http` and `registrant.http` share one token. `timeout_ms` is now one deadline for the whole query (the token request when one is due, the POST, and the retry after a `401`), so a call never waits longer than it for a decision. A `401` from the API drops the token, fetches a new one and retries once; a token that cannot be fetched fails the query like a timeout (`fallback_gateway_group`, else `None`) and is counted in `siphon_http_source_token_failures_total{source="lcr"}`.
-- LCR: `lcr.route(call, dialed_number="+31201234567")` sets the number the API rates (and the decision's cache key) instead of the Request-URI user part, so a script that normalizes the number does not have to rewrite the Request-URI. An empty number raises `ValueError`.
+- LCR: `lcr.route(call, dialed_number="+12025550123")` sets the number the API rates (and the decision's cache key) instead of the Request-URI user part, so a script that normalizes the number does not have to rewrite the Request-URI. An empty number raises `ValueError`.
 
 ## [1.28.0] — 2026-12-23
 
