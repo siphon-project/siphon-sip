@@ -13,6 +13,8 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+## [1.29.0] — 2026-12-24
+
 ### Added
 
 - LCR: `lcr` takes OAuth 2.0 client credentials (`lcr.oauth2`) in place of a fixed `auth_header`, the same block and checks as `gateway.http.oauth2`; identical credentials across `lcr`, `gateway.http` and `registrant.http` share one token. `timeout_ms` is now one deadline for the whole query (the token request when one is due, the POST, and the retry after a `401`), so a call never waits longer than it for a decision. A `401` from the API drops the token, fetches a new one and retries once; a token that cannot be fetched fails the query like a timeout (`fallback_gateway_group`, else `None`) and is counted in `siphon_http_source_token_failures_total{source="lcr"}`.
