@@ -13,6 +13,8 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+## [1.31.0] — 2026-12-27
+
 ### Added
 
 - Control plane: `stream_start {mode: "bridge", party}` names the party a takeover takes, `offerer` (the default, the `from_tag` leg) or `answerer` (the to-tag leg). The other party is parked, and `play`, `dtmf` and `stop` take `party` to reach it; toward the party a bot holds they are `invalid_state` with the engine's token (`play-media-party-taken-over`, `play-dtmf-party-taken-over`). An answerer takeover needs a siphon-rtp that lists `ws_takeover_party` (1.11.0); on an older engine it is `unsupported_verb` naming the argument and the feature, and nothing is sent, so the offerer is never taken over instead. `WsBridgeStarted` / `WsBridgeEnded` carry `party`, and the reply is `{channel, state: "bridged", party}`.
