@@ -932,23 +932,51 @@ export interface WsBridgeStartedPayload {
   ws_uri: string;
   /** Wire sample rate in Hz (L16, little-endian). */
   sample_rate: number;
+  /**
+   * The party a takeover took: `"offerer"` (the from-tag leg) or
+   * `"answerer"`. Absent for a bot that joined, and from a server that
+   * predates the field (which took the offerer).
+   */
+  party?: BridgeParty;
+  /** How a bot that joined is heard: `"join"` or `"whisper"`. Absent for a takeover. */
+  mode?: "join" | "whisper";
+  /** The party that hears a whisper. */
+  whisper_to?: BridgeParty;
 }
+
+/**
+ * A party of a two-party call as the media engine names it: the offerer is
+ * the party whose engine tag is the call's `from_tag`, the answerer the
+ * to-tag leg.
+ */
+export type BridgeParty = "offerer" | "answerer";
 
 /**
  * The `payload` of a `WsBridgeEnded` event. Exactly one per
  * `WsBridgeStarted`; a re-point arrives as an ended (reason `detached`)
  * followed by a fresh started.
  *
- * `unexpected` matters more here than on a tee: a bridge *is* the call's media
- * path, so anything but `detached` or `call_ended` leaves both parties up and
- * hearing nothing.
+ * `unexpected` matters more here than on a tee: a takeover *is* the call's
+ * media path, so anything but `detached` or `call_ended` leaves both parties
+ * up and hearing nothing. A bot that joined leaves the call relaying however
+ * it ends, so its end is never unexpected.
  */
 export interface WsBridgeEndedPayload {
   from_tag: string;
   stream_id: string;
-  /** `detached`, `server_closed`, `server_stopped`, `call_ended` or `transport_error`. */
+  /**
+   * `detached`, `server_closed`, `server_stopped`, `call_ended`,
+   * `transport_error` or `restored` (a standby took the call over without the
+   * bot that had joined it).
+   */
   reason: string;
   unexpected: boolean;
+  /** As on {@link WsBridgeStartedPayload.party}. */
+  party?: BridgeParty;
+  /** As on {@link WsBridgeStartedPayload.mode}. */
+  mode?: "join" | "whisper";
+  /** As on {@link WsBridgeStartedPayload.whisper_to}. */
+  whisper_to?: BridgeParty;
 }
 
 /**

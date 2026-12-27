@@ -13,8 +13,9 @@ use crate::rtpengine::MediaBackend;
 
 /// The two parties of the call's media session on the engine: the caller's tag
 /// and, once answered, the callee's. A per-leg media capture names the party
-/// whose leg it covers by its tag.
-fn b2bua_media_party_tags(sip_call_id: &str) -> Option<(String, Option<String>)> {
+/// whose leg it covers by its tag, and so does a prompt played to one party of
+/// a takeover (the control plane's `party`).
+pub(crate) fn b2bua_media_party_tags(sip_call_id: &str) -> Option<(String, Option<String>)> {
     let session = B2BUA_CONTROL
         .get()?
         .state

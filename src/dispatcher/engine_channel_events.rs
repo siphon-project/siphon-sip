@@ -224,13 +224,40 @@ pub(super) fn publish_ws_bridge_started(
         &bridge.call_id,
         &bridge.from_tag,
         "WsBridgeStarted",
-        serde_json::json!({
-            "from_tag": bridge.from_tag,
-            "stream_id": bridge.stream_id,
-            "ws_uri": bridge.ws_uri,
-            "sample_rate": bridge.sample_rate,
-        }),
+        with_bridge_shape(
+            serde_json::json!({
+                "from_tag": bridge.from_tag,
+                "stream_id": bridge.stream_id,
+                "ws_uri": bridge.ws_uri,
+                "sample_rate": bridge.sample_rate,
+            }),
+            bridge.party,
+            bridge.mode,
+            bridge.whisper_to,
+        ),
     );
+}
+
+/// `party`, `mode` and `whisper_to` of a bridge event added to `payload`,
+/// each only when it has a value: `party` on a takeover, the other two on a
+/// bot that joined.
+fn with_bridge_shape(
+    mut payload: serde_json::Value,
+    party: Option<crate::rtpengine::ws_bridge_shape::TakeoverParty>,
+    mode: Option<crate::rtpengine::ws_bridge_shape::WsBridgeMode>,
+    whisper_to: Option<crate::rtpengine::ws_bridge_shape::TakeoverParty>,
+) -> serde_json::Value {
+    use crate::rtpengine::ws_bridge_shape::{mode_name, party_name, reported_party};
+    for (name, value) in [
+        ("party", reported_party(party, mode).map(party_name)),
+        ("mode", mode.map(mode_name)),
+        ("whisper_to", whisper_to.map(party_name)),
+    ] {
+        if let Some(value) = value {
+            payload[name] = serde_json::json!(value);
+        }
+    }
+    payload
 }
 
 /// A WebSocket takeover bridge ended.
@@ -243,15 +270,21 @@ pub(super) fn publish_ws_bridge_ended(
         &bridge.call_id,
         &bridge.from_tag,
         "WsBridgeEnded",
-        serde_json::json!({
-            "from_tag": bridge.from_tag,
-            "stream_id": bridge.stream_id,
-            "reason": bridge.reason.as_str(),
-            // Only `detached` and `call_ended` are orderly. A controller that
-            // branches on nothing else still has to be able to see that this
-            // one needs acting on.
-            "unexpected": bridge.reason.is_unexpected(),
-        }),
+        with_bridge_shape(
+            serde_json::json!({
+                "from_tag": bridge.from_tag,
+                "stream_id": bridge.stream_id,
+                "reason": bridge.reason.as_str(),
+                // Only `detached` and `call_ended` are orderly. A controller
+                // that branches on nothing else still has to see that this one
+                // needs acting on: a takeover gone, a party with no far side.
+                // A bot that joined leaves the call relaying however it ends.
+                "unexpected": bridge.strands_call(),
+            }),
+            bridge.party,
+            bridge.mode,
+            bridge.whisper_to,
+        ),
     );
 }
 

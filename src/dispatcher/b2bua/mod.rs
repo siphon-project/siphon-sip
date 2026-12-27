@@ -32,7 +32,9 @@ mod cancel;
 mod capture;
 mod capture_media;
 pub(in crate::dispatcher) use capture::open_on_receipt;
-pub(crate) use capture_media::{b2bua_capture_media_start, b2bua_capture_media_stop};
+pub(crate) use capture_media::{
+    b2bua_capture_media_start, b2bua_capture_media_stop, b2bua_media_party_tags,
+};
 mod contact_host;
 mod contact_user;
 mod control;

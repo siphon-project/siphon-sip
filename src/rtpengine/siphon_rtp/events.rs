@@ -69,6 +69,10 @@ pub(super) fn convert_event(event: Event) -> RtpEngineEvent {
         ControlFlow::Break(converted) => return converted,
         ControlFlow::Continue(other) => other,
     };
+    let event = match convert_ws_bridge(event) {
+        ControlFlow::Break(converted) => return converted,
+        ControlFlow::Continue(other) => other,
+    };
     match event {
         Event::Dtmf {
             call_id,
@@ -218,30 +222,6 @@ pub(super) fn convert_event(event: Event) -> RtpEngineEvent {
             reason: ws_tee_end_reason_from_proto(reason),
             frames_sent,
             frames_dropped,
-        }),
-        Event::WsBridgeStarted {
-            call_id,
-            from_tag,
-            stream_id,
-            ws_uri,
-            sample_rate,
-        } => RtpEngineEvent::WsBridgeStarted(WsBridgeStarted {
-            call_id,
-            from_tag,
-            stream_id,
-            ws_uri,
-            sample_rate,
-        }),
-        Event::WsBridgeEnded {
-            call_id,
-            from_tag,
-            stream_id,
-            reason,
-        } => RtpEngineEvent::WsBridgeEnded(WsBridgeEnded {
-            call_id,
-            from_tag,
-            stream_id,
-            reason: ws_bridge_end_reason_from_proto(reason),
         }),
         Event::WsSplitStarted(started) => RtpEngineEvent::WsSplitStarted(WsSplitStarted {
             call_id: started.call_id,
@@ -478,6 +458,52 @@ pub(super) fn play_end_reason_from_proto(reason: PlayEndReason) -> SiphonPlayEnd
 /// media path, so
 /// reading an unknown reason as orderly hides a live call whose far side has
 /// gone away.
+/// A takeover bridge's two events, with the party, mode and whisper target
+/// siphon-rtp 1.11/1.12 stamp on them; anything else continues.
+fn convert_ws_bridge(event: Event) -> ControlFlow<RtpEngineEvent, Event> {
+    match event {
+        Event::WsBridgeStarted {
+            call_id,
+            from_tag,
+            stream_id,
+            ws_uri,
+            sample_rate,
+            party,
+            mode,
+            whisper_to,
+            ..
+        } => ControlFlow::Break(RtpEngineEvent::WsBridgeStarted(WsBridgeStarted {
+            call_id,
+            from_tag,
+            stream_id,
+            ws_uri,
+            sample_rate,
+            party,
+            mode,
+            whisper_to,
+        })),
+        Event::WsBridgeEnded {
+            call_id,
+            from_tag,
+            stream_id,
+            reason,
+            party,
+            mode,
+            whisper_to,
+            ..
+        } => ControlFlow::Break(RtpEngineEvent::WsBridgeEnded(WsBridgeEnded {
+            call_id,
+            from_tag,
+            stream_id,
+            reason: ws_bridge_end_reason_from_proto(reason),
+            party,
+            mode,
+            whisper_to,
+        })),
+        other => ControlFlow::Continue(other),
+    }
+}
+
 pub(super) fn ws_bridge_end_reason_from_proto(reason: ProtoWsBridgeEndReason) -> WsBridgeEndReason {
     match reason {
         ProtoWsBridgeEndReason::Detached => WsBridgeEndReason::Detached,
@@ -485,8 +511,11 @@ pub(super) fn ws_bridge_end_reason_from_proto(reason: ProtoWsBridgeEndReason) ->
         ProtoWsBridgeEndReason::ServerStopped => WsBridgeEndReason::ServerStopped,
         ProtoWsBridgeEndReason::CallEnded => WsBridgeEndReason::CallEnded,
         ProtoWsBridgeEndReason::TransportError => WsBridgeEndReason::TransportError,
+        ProtoWsBridgeEndReason::Restored => WsBridgeEndReason::Restored,
         ProtoWsBridgeEndReason::Unknown => WsBridgeEndReason::Other("unknown"),
-        _ => WsBridgeEndReason::TransportError,
+        // A reason added upstream after this build: the bridge still ended,
+        // and nothing about it is known to be orderly.
+        _ => WsBridgeEndReason::Other("unknown"),
     }
 }
 

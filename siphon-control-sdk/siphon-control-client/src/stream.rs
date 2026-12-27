@@ -6,7 +6,9 @@
 
 use serde_json::json;
 
-use siphon_control_proto::sip::{SipEvent, SipVerb, WsSplitEndedPayload, WsSplitStartedPayload};
+use siphon_control_proto::sip::{
+    BridgeParty, SipEvent, SipVerb, WsSplitEndedPayload, WsSplitStartedPayload,
+};
 
 use crate::error::ControlError;
 use crate::sip::{Call, CallEvent};
@@ -34,6 +36,11 @@ pub enum StreamMode {
     /// `WsSplitEnded` that is not `detached` or `call_deleted` the call stays
     /// isolated and silent until [`StreamMode::Split`] is stopped.
     Split,
+    /// Add a bot to the call: both parties keep talking and hear it, or only
+    /// the [`StreamOptions::whisper_to`] party (a whisper). Needs an engine
+    /// that lists `ws_bridge_join` (`unsupported_verb` otherwise). Stopping
+    /// it puts the call back on its relay.
+    Join,
 }
 
 impl StreamMode {
@@ -43,15 +50,17 @@ impl StreamMode {
             StreamMode::Tee => "tee",
             StreamMode::Bridge => "bridge",
             StreamMode::Split => "split",
+            StreamMode::Join => "join",
         }
     }
 
-    /// The mode called `name`, in any case: `tee` or `bridge`.
+    /// The mode called `name`, in any case: `tee`, `bridge`, `split` or `join`.
     pub fn from_name(name: &str) -> Option<Self> {
         match name.to_ascii_lowercase().as_str() {
             "tee" => Some(StreamMode::Tee),
             "bridge" => Some(StreamMode::Bridge),
             "split" => Some(StreamMode::Split),
+            "join" => Some(StreamMode::Join),
             _ => None,
         }
     }
@@ -172,6 +181,15 @@ pub struct StreamOptions {
     /// `details.token` `ws-tee-limit`. The tee's `WsTeeStarted` / `WsTeeEnded`
     /// carry it as `stream_id`.
     pub stream_id: Option<String>,
+    /// The party a bridge takes over: the offerer (the default) or the
+    /// answerer, which needs an engine that lists `ws_takeover_party`
+    /// (`unsupported_verb` otherwise, never the offerer taken instead). The
+    /// other party is parked and hears what [`crate::sip::Call::play`] sends
+    /// it with the same `party`. Refused on every other mode.
+    pub party: Option<BridgeParty>,
+    /// The party that hears a [`StreamMode::Join`] bot alone: a whisper.
+    /// Refused on every other mode.
+    pub whisper_to: Option<BridgeParty>,
 }
 
 impl StreamOptions {
@@ -197,6 +215,28 @@ impl StreamOptions {
             mode: StreamMode::Split,
             ..Self::default()
         }
+    }
+
+    /// A bot that joins the call: both parties hear it and keep talking.
+    pub fn join() -> Self {
+        Self {
+            mode: StreamMode::Join,
+            ..Self::default()
+        }
+    }
+
+    /// A bot that joins the call heard by `party` alone.
+    pub fn whisper(party: BridgeParty) -> Self {
+        Self {
+            whisper_to: Some(party),
+            ..Self::join()
+        }
+    }
+
+    /// Take this party over (a bridge only).
+    pub fn party(mut self, party: BridgeParty) -> Self {
+        self.party = Some(party);
+        self
     }
 
     /// Run noise suppression on the offerer's uplink, as this profile sets it.
@@ -251,6 +291,16 @@ impl StreamOptions {
     pub fn metadata(mut self, metadata: StreamMetadata) -> Self {
         self.metadata = Some(metadata);
         self
+    }
+}
+
+/// `party` on a verb's args, when one is named.
+pub(crate) fn insert_party(
+    args: &mut serde_json::Map<String, serde_json::Value>,
+    party: Option<BridgeParty>,
+) {
+    if let Some(party) = party {
+        args.insert("party".to_string(), json!(party.as_str()));
     }
 }
 
@@ -421,8 +471,14 @@ impl Call {
             ),
             options.stream_id.as_deref(),
         );
-        if let (Some(metadata), Some(object)) = (&options.metadata, args.as_object_mut()) {
-            object.insert("metadata".to_string(), metadata.to_json());
+        if let Some(object) = args.as_object_mut() {
+            if let Some(metadata) = &options.metadata {
+                object.insert("metadata".to_string(), metadata.to_json());
+            }
+            insert_party(object, options.party);
+            if let Some(whisper_to) = options.whisper_to {
+                object.insert("whisper_to".to_string(), json!(whisper_to.as_str()));
+            }
         }
         self.sip(SipVerb::StreamStart, args).await.map(drop)
     }
@@ -442,6 +498,14 @@ impl Call {
     /// leave a live call with no audio path.
     pub async fn stream_stop_with(&self, mode: StreamMode) -> Result<(), ControlError> {
         self.sip(SipVerb::StreamStop, json!({ "mode": mode.as_str() }))
+            .await
+            .map(drop)
+    }
+
+    /// Stop the prompt playing toward `party`: the parked party of a
+    /// takeover. [`Call::stop`] stops the offerer's.
+    pub async fn stop_party(&self, party: BridgeParty) -> Result<(), ControlError> {
+        self.sip(SipVerb::Stop, json!({ "party": party.as_str() }))
             .await
             .map(drop)
     }

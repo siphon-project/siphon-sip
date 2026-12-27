@@ -68,6 +68,8 @@ use recorded::Recorded;
 use renumber::native_engine_sdp;
 use result::accepted_result;
 use split::SplitModel;
+mod takeover;
+
 pub(crate) use split::NATIVE_ENGINE_WS_SPLIT;
 
 /// What `node_info` lists when the engine keeps several tees on a call, each
@@ -1242,13 +1244,11 @@ impl NativeTestEngine {
                             Command::ConferenceSeat { .. }
                             | Command::ConferenceJoin { .. }
                             | Command::ConferenceLeave { .. } => seat_command(&request.command),
-                            // A split on a call the engine holds.
-                            Command::AttachWsSplit(_) | Command::DetachWsSplit(_) => {
-                                (SplitModel::record(&request.command), None, false, true)
-                            }
-                            // A data-channel verb, a recording or a tee, or nothing
+                            // A split or a bridge on a call the engine holds, a
+                            // data-channel verb, a recording or a tee, or nothing
                             // the engine records.
-                            _ => data_channel::record(&request.command)
+                            _ => takeover::stream_record(&request.command)
+                                .or_else(|| data_channel::record(&request.command))
                                 .unwrap_or_else(|| recording_command(&request.command)),
                         };
                         let mut refused = false;
@@ -1332,33 +1332,9 @@ impl NativeTestEngine {
             .collect()
     }
 
-    /// The `ws_split_started` and `ws_split_ended` the engine would have sent
-    /// since this was last asked, oldest first.
-    pub(crate) fn take_split_events(&self) -> Vec<crate::rtpengine::events::RtpEngineEvent> {
-        self.split.take_events()
-    }
-
-    /// End the split on the unscoped `call_id` as the engine would on its own
-    /// (`reason`: the bot closed the socket, a failure): reported once, and the
-    /// call stays isolated until a detach.
-    pub(crate) fn end_split(&self, call_id: &str, reason: siphon_rtp_proto::WsSplitEndReason) {
-        self.split.end(&None, call_id, reason);
-    }
-
-    /// Refuse the next `attach_ws_split` with `token`
-    /// (`ws-split-renegotiation`, ...).
-    pub(crate) fn refuse_next_split(&self, token: &str) {
-        self.split.refuse_next(token);
-    }
-
     /// How many calls made by `offer_local` still wait for their answer.
     pub(crate) fn offer_local_pending_count(&self) -> usize {
         self.offer_local.pending_calls()
-    }
-
-    /// How many calls the engine holds isolated by a split.
-    pub(crate) fn split_count(&self) -> usize {
-        self.split.count()
     }
 
     /// How many content deliveries the engine holds.

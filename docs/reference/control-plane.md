@@ -309,12 +309,12 @@ what lets a refused verb be lined up against a capture, a CDR and HEP.
 | `cancel_dial` | sip | `{reason?}` | give up on the dial ringing for this channel's caller and leave the caller alone: the phones are CANCELled and the dial ends in `DialFailed` with code 487 — see [`cancel_dial`](#cancel_dial--stop-a-dial-and-keep-the-caller) |
 | `route` | sip | `{targets, strategy?, headers?}` | return control to siphon: un-park the call and dial the B-leg via LCR sequential failover. Refused (`invalid_state`, `error.details: {verb: "route", reason: "dial_in_progress"}`) while a `dial` still rings for the call, since `route` releases the channel the dial reports on: `cancel_dial` first |
 | `set_header` / `remove_header` / `get_header` | sip | `{name, value?}` | on the stored A-leg INVITE |
-| `play` | sip | `{file\|db_id\|blob\|tone\|url, repeat?, start_ms?, duration_ms?, gain_decibels?, to_tag?}` | play an announcement on the A-leg media (fire-and-forget); the reply and a `PlayStarted` event carry the `play_id` |
-| `stop` | sip | — | stop the announcement currently playing |
-| `dtmf` | sip | `{digits, duration_ms?, volume_dbm0?, pause_ms?, to_tag?}` | inject DTMF digits toward the A-leg |
+| `play` | sip | `{file\|db_id\|blob\|tone\|url, repeat?, start_ms?, duration_ms?, gain_decibels?, to_tag?, party?}` | play an announcement on the A-leg media (fire-and-forget), or toward `party` (see [which party a bridge takes](#which-party-a-bridge-takes)); the reply and a `PlayStarted` event carry the `play_id` |
+| `stop` | sip | `{party?}` | stop the announcement currently playing |
+| `dtmf` | sip | `{digits, duration_ms?, volume_dbm0?, pause_ms?, to_tag?, party?}` | inject DTMF digits toward the A-leg, or toward `party` |
 | `hold` / `unhold` | sip | — | silence the call's media on the engine, in both directions, and restore it; a media gate, not a SIP hold |
-| `stream_start` | sip | `{ws_uri, mode?, direction?, channels?, sample_rate?, profile?, media_flags?, offerer_profile?, answerer_profile?, metadata?, stream_id?}` | attach a WebSocket audio tee (`mode: tee`, the default), takeover bridge (`mode: bridge`) or split (`mode: split`) (siphon-rtp backend only). A tee's `stream_id` names it, so a call can carry several (see [several tees on one call](#several-tees-on-one-call)). `media_flags` go with a bridge and its `profile` (see [per-call media flags](#per-call-media-flags)); a split takes `sample_rate`, `offerer_profile` and `answerer_profile` (see [the split bridge](#the-split-bridge)); a bridge takes `metadata` (see [bridge metadata](#bridge-metadata)) |
-| `stream_stop` | sip | `{mode?, stream_id?}` | detach the WebSocket audio tee (`mode: tee`, the default), bridge or split. With `stream_id`, only the tee of that name; without, the call's default tee |
+| `stream_start` | sip | `{ws_uri, mode?, direction?, channels?, sample_rate?, profile?, media_flags?, offerer_profile?, answerer_profile?, metadata?, stream_id?, party?, whisper_to?}` | attach a WebSocket audio tee (`mode: tee`, the default), takeover bridge (`mode: bridge`, of the `party` it names), split (`mode: split`) or a bot that joins the call (`mode: join`, a whisper with `whisper_to`) (siphon-rtp backend only; see [which party a bridge takes](#which-party-a-bridge-takes)). A tee's `stream_id` names it, so a call can carry several (see [several tees on one call](#several-tees-on-one-call)). `media_flags` go with a bridge and its `profile` (see [per-call media flags](#per-call-media-flags)); a split takes `sample_rate`, `offerer_profile` and `answerer_profile` (see [the split bridge](#the-split-bridge)); a bridge takes `metadata` (see [bridge metadata](#bridge-metadata)) |
+| `stream_stop` | sip | `{mode?, stream_id?}` | detach the WebSocket audio tee (`mode: tee`, the default), bridge, split or joined bot (`mode: join`). With `stream_id`, only the tee of that name; without, the call's default tee |
 | `set_var` / `get_var` | — | `{key, value?}` | per-call variables (drain with the call) |
 | `resync` | — | — | re-attach + enumerate this app's owned calls |
 | `registrations` | — | `{after?, limit?}` | the registered AoRs with their contacts, a page at a time in AoR order, and the `seq` the set is current to; for an app subscribed to `registration` (otherwise `forbidden`). See [registration state](#registration-state-registrationchanged-and-registrations) |
@@ -478,6 +478,41 @@ same way every other verb does — never a hang:
   It needs an engine whose `node_info` lists `ws_bridge_metadata`; one that does
   not, and the rtpengine and rtpproxy backends, answer `unsupported_verb` and
   nothing is sent. siphon never logs its content.
+- <a id="which-party-a-bridge-takes"></a>**Which party a bridge takes, and
+  a bot that joins.** `stream_start {mode: "bridge", party}` takes over the
+  `offerer` (the default: the party whose engine tag is the call's `from_tag`,
+  the caller of a call siphon answered) or the `answerer` (the to-tag leg). The
+  other party is parked, and `play`, `dtmf` and `stop` with the same `party`
+  reach it; toward the taken party they are `invalid_state` with
+  `details: {verb, argument: "party", token}` (`play-media-party-taken-over`,
+  `play-dtmf-party-taken-over`). `party: "answerer"` on a call with no answer
+  yet is `invalid_state` with `reason: no_answerer` on a prompt verb, and the
+  engine's `ws-takeover-no-answerer` on a bridge. `stream_start {mode: "join"}`
+  adds a bot to the call instead: both parties keep talking and both hear it.
+  With `whisper_to` (`offerer` or `answerer`) only that party hears it, a
+  coach the customer never hears. `stream_stop {mode: "join"}` takes it off
+  and the call relays on. A `party` or `whisper_to` that is neither name is
+  `bad_request` with `details: {verb, argument, reason: "invalid_value"}`: it
+  is never read as the default (an unknown `party` was ignored before, and the
+  offerer taken). `party` on a join, `whisper_to` on a bridge, and either on
+  a tee or a split are `bad_request` naming the argument (the engine's token,
+  `ws-takeover-join-party` or `ws-takeover-whisper-to-unexpected`, in
+  `details.token`, or `reason: "mode"`). An answerer takeover needs an engine
+  that lists `ws_takeover_party`, a join one that lists `ws_bridge_join`
+  (siphon-rtp 1.12.0); without it the verb is `unsupported_verb` with
+  `details: {argument, reason: "engine_feature", feature}` and nothing is
+  sent, so an older engine never takes the offerer over instead. The engine's
+  refusals keep their token in `details.token`: `ws-takeover-whisper-to-missing`,
+  `-whisper-to-unexpected`, `-join-party` and `-join-profile` are
+  `bad_request` with the argument they name; `ws-takeover-no-answerer`,
+  `-party-mismatch`, `-mode-mismatch` and `-already-bridged` are
+  `invalid_state`. The reply is `{channel, state: "bridged", party}` for a
+  takeover and `{channel, state: "joined", mode, whisper_to?}` for a join.
+  `WsBridgeStarted` / `WsBridgeEnded` carry `party` on a takeover (the offerer
+  when the engine names none) and `mode` / `whisper_to` for a bot that
+  joined. A joined bot's end is never `unexpected`, since the call keeps
+  relaying; `reason: "restored"` is a standby that took the call over without
+  the bot.
 - <a id="the-split-bridge"></a>`stream_start {mode: "split"}` is the **split bridge**: both legs of an
   answered two-party call stream to one duplex stereo WebSocket (channel 0 the
   offerer, channel 1 the answerer) and the parties are isolated from each other

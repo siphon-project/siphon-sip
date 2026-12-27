@@ -40,6 +40,7 @@ pub mod media_flags;
 pub mod sip;
 pub mod split;
 pub mod verbs;
+pub mod ws_bridge;
 
 // ---------------------------------------------------------------------------
 // Frame envelope (byte-identical to the server's `src/control/protocol.rs`).

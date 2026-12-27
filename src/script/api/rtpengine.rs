@@ -37,6 +37,7 @@ mod offer;
 mod repeat;
 mod scope;
 mod split;
+mod ws_bridge;
 
 use answer::{arm_auto_reject, AnswerExchange};
 use answer_local::{classify_answer_local, AnswerLocalOutcome};
@@ -2561,6 +2562,18 @@ impl PyRtpEngine {
     ///                                  profile="voice_ai")
     /// ```
     ///
+    /// ``party="answerer"`` takes the callee (the to-tag leg) over instead of
+    /// the caller, the caller parked and hearing what :meth:`play_media` sends
+    /// it. ``mode="join"`` adds the bot to the call instead (both parties keep
+    /// talking and hear it), ``mode="whisper", whisper_to="offerer"`` lets one
+    /// party hear it alone. Each needs an engine that lists the feature
+    /// (``ws_takeover_party``, ``ws_bridge_join``) and raises without it.
+    ///
+    /// ```python,ignore
+    /// await rtpengine.attach_ws_bridge(call, "wss://coach.example.com/s",
+    ///                                  mode="whisper", whisper_to="offerer")
+    /// ```
+    ///
     /// Args:
     ///     target: Request, Reply or Call identifying the media session, a
     ///         ``(call_id, from_tag)`` pair, or a bare ``call_id``.
@@ -2568,8 +2581,17 @@ impl PyRtpEngine {
     ///         templated as for :meth:`attach_ws_tee`.
     ///     profile: name of a media profile (built-in or ``media.profiles``).
     ///         Raises ``ValueError`` for an unknown name.
+    ///     party: ``offerer`` (the default) or ``answerer``: who a takeover
+    ///         takes. ``ValueError`` for any other value or with a join.
+    ///     mode: ``takeover`` (the default), ``join`` or ``whisper``.
+    ///     whisper_to: ``offerer`` or ``answerer``, the party that hears a
+    ///         whisper; required with ``mode="whisper"``, refused otherwise.
     ///     scope: The leg's per-call scope, as for :meth:`play_media`.
-    #[pyo3(signature = (target, ws_uri, profile=None, scope=None))]
+    ///
+    /// Raises ``RuntimeError`` whose ``token`` attribute carries the engine's
+    /// refusal (``ws-takeover-no-answerer``, ``ws-takeover-mode-mismatch``, ...).
+    #[pyo3(signature = (target, ws_uri, profile=None, scope=None, party=None, mode=None, whisper_to=None))]
+    #[allow(clippy::too_many_arguments)]
     fn attach_ws_bridge<'py>(
         &self,
         python: Python<'py>,
@@ -2577,7 +2599,11 @@ impl PyRtpEngine {
         ws_uri: String,
         profile: Option<String>,
         scope: Option<&str>,
+        party: Option<&str>,
+        mode: Option<&str>,
+        whisper_to: Option<&str>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let shape = ws_bridge::bridge_shape(party, mode, whisper_to)?;
         let (call_id, from_tag, ws_uri) = stream_target(target, &ws_uri)?;
         let leg = self.leg(scope, Some(target), &call_id, "attach_ws_bridge")?;
         // The answer half, as for `answer` with a `ws_uri`, and resolved before
@@ -2600,13 +2626,16 @@ impl PyRtpEngine {
         let client = Arc::clone(&self.client);
 
         crate::script::awaitable(python, async move {
-            leg.run(client.attach_ws_bridge(leg.call_id(), &from_tag, &ws_uri, flags.as_ref()))
-                .await
-                .map_err(|error| {
-                    pyo3::exceptions::PyRuntimeError::new_err(format!(
-                        "rtpengine.attach_ws_bridge failed: {error}"
-                    ))
-                })?;
+            leg.run(client.attach_ws_bridge_shaped(
+                leg.call_id(),
+                &from_tag,
+                &ws_uri,
+                flags.as_ref(),
+                None,
+                &shape,
+            ))
+            .await
+            .map_err(|error| split::verb_failure("attach_ws_bridge", &error))?;
             // A re-point stays attached — the flag tracks "a detachable bridge
             // is on this leg", not how many times it has been pointed.
             sessions.set_ws_bridge_attached(&call_id, true);
@@ -3054,12 +3083,17 @@ impl PyRtpEngine {
     /// reason ``detached`` followed by a fresh ``started`` carrying the new
     /// ``stream_id``.
     ///
+    /// A handler that takes them (by name or ``**kwargs``) also gets
+    /// ``party`` (``offerer``/``answerer``, the party a takeover took),
+    /// ``mode`` (``join``/``whisper`` for a bot that joined) and
+    /// ``whisper_to``; one that does not is called as it always was.
+    ///
     /// Delivered by the native **siphon-rtp** backend only.
     ///
     /// ```python,ignore
     /// @rtpengine.on_ws_bridge_started
-    /// def bridge_up(call_id, from_tag, stream_id, ws_uri, sample_rate):
-    ///     log.info(f"bridge {stream_id} @ {sample_rate}Hz -> {ws_uri}")
+    /// def bridge_up(call_id, from_tag, stream_id, ws_uri, sample_rate, party=None):
+    ///     log.info(f"bridge {stream_id} @ {sample_rate}Hz -> {ws_uri} ({party})")
     /// ```
     ///
     /// Args:
@@ -3089,7 +3123,11 @@ impl PyRtpEngine {
     ///
     /// Fires exactly once per started bridge, including when the *server* ends
     /// it.  ``reason`` is one of ``detached``, ``server_closed``,
-    /// ``server_stopped``, ``call_ended`` or ``transport_error``.
+    /// ``server_stopped``, ``call_ended``, ``transport_error`` or
+    /// ``restored`` (a standby took the call over without the bot that had
+    /// joined it).  ``party``, ``mode`` and ``whisper_to`` come as on
+    /// :meth:`on_ws_bridge_started`; a bot that joined leaves the call
+    /// relaying however it ends.
     ///
     /// ``detached`` and ``call_ended`` (the call was torn down, taking the
     /// bridge with it) are orderly.  Every other reason leaves a **live call
@@ -4573,6 +4611,131 @@ mod tests {
                     .is_err(),
                 "nothing may reach the engine"
             );
+        }
+
+        /// A namespace over the test engine with `ws_takeover_party` and
+        /// `ws_bridge_join`, holding `call-9` answered by `tag-b`.
+        async fn takeover_namespace() -> (
+            PyRtpEngine,
+            crate::rtpengine::test_native_engine::NativeTestEngine,
+        ) {
+            let native =
+                crate::rtpengine::test_native_engine::NativeTestEngine::start_with_ws_takeover()
+                    .await;
+            native.admit("call-9");
+            native
+                .backend()
+                .answer(
+                    "call-9",
+                    "tag-a",
+                    "tag-b",
+                    b"v=0\r\nc=IN IP4 192.0.2.20\r\nm=audio 40000 RTP/AVP 0\r\n",
+                    &crate::rtpengine::NgFlags::default(),
+                )
+                .await
+                .unwrap();
+            let engine = PyRtpEngine::new(
+                native.backend(),
+                Arc::new(MediaSessionStore::new()),
+                Arc::new(ProfileRegistry::new()),
+            );
+            (engine, native)
+        }
+
+        fn attach_frames(
+            native: &crate::rtpengine::test_native_engine::NativeTestEngine,
+        ) -> Vec<serde_json::Value> {
+            native
+                .commands("attach_ws_bridge")
+                .iter()
+                .map(|command| serde_json::from_str(command.detail.as_deref().unwrap()).unwrap())
+                .collect()
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn attach_ws_bridge_sends_the_party_mode_and_whisper_to_it_was_given() {
+            Python::initialize();
+            let (engine, native) = takeover_namespace().await;
+            with_engine(engine, |python, engine| {
+                let kwargs = PyDict::new(python);
+                kwargs.set_item("party", "answerer").unwrap();
+                await_attach_ws_bridge(python, engine, &kwargs).unwrap();
+            })
+            .await;
+            let frames = attach_frames(&native);
+            assert_eq!(frames[0]["party"], "answerer", "{frames:?}");
+            assert_eq!(frames[0]["from_tag"], "tag-a");
+
+            let (engine, native) = takeover_namespace().await;
+            with_engine(engine, |python, engine| {
+                let kwargs = PyDict::new(python);
+                kwargs.set_item("mode", "whisper").unwrap();
+                kwargs.set_item("whisper_to", "offerer").unwrap();
+                await_attach_ws_bridge(python, engine, &kwargs).unwrap();
+            })
+            .await;
+            let frames = attach_frames(&native);
+            let whisper = &frames[0];
+            assert!(whisper.get("party").is_none_or(|party| party.is_null()));
+            assert_eq!(whisper["mode"], "whisper", "{frames:?}");
+            assert_eq!(whisper["whisper_to"], "offerer", "{frames:?}");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn attach_ws_bridge_refuses_an_unknown_party_and_sends_nothing() {
+            Python::initialize();
+            let (engine, native) = takeover_namespace().await;
+            let raised = with_engine(engine, |python, engine| {
+                let mut raised = Vec::new();
+                for (name, value) in [("party", "callee"), ("mode", "barge"), ("whisper_to", "x")] {
+                    let kwargs = PyDict::new(python);
+                    kwargs.set_item(name, value).unwrap();
+                    let error = await_attach_ws_bridge(python, engine, &kwargs)
+                        .expect_err("an unknown value must raise");
+                    assert!(error.is_instance_of::<pyo3::exceptions::PyValueError>(python));
+                    raised.push(error.to_string());
+                }
+                let kwargs = PyDict::new(python);
+                kwargs.set_item("mode", "join").unwrap();
+                kwargs.set_item("party", "offerer").unwrap();
+                let error = await_attach_ws_bridge(python, engine, &kwargs).expect_err("refused");
+                raised.push(error.to_string());
+                raised
+            })
+            .await;
+            assert!(raised[0].contains("party: "), "{raised:?}");
+            assert!(raised[1].contains("mode: "), "{raised:?}");
+            assert!(raised[2].contains("whisper_to: "), "{raised:?}");
+            assert!(raised[3].contains("ws-takeover-join-party"), "{raised:?}");
+            assert!(native.commands("attach_ws_bridge").is_empty());
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn attach_ws_bridge_raises_the_engines_refusal_with_its_token() {
+            Python::initialize();
+            let native =
+                crate::rtpengine::test_native_engine::NativeTestEngine::start_with_ws_takeover()
+                    .await;
+            native.admit("call-9");
+            let engine = PyRtpEngine::new(
+                native.backend(),
+                Arc::new(MediaSessionStore::new()),
+                Arc::new(ProfileRegistry::new()),
+            );
+            let token = with_engine(engine, |python, engine| {
+                let kwargs = PyDict::new(python);
+                kwargs.set_item("party", "answerer").unwrap();
+                let error = await_attach_ws_bridge(python, engine, &kwargs).expect_err("refused");
+                assert!(error.is_instance_of::<pyo3::exceptions::PyRuntimeError>(python));
+                error
+                    .value(python)
+                    .getattr("token")
+                    .unwrap()
+                    .extract::<String>()
+                    .unwrap()
+            })
+            .await;
+            assert_eq!(token, "ws-takeover-no-answerer");
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

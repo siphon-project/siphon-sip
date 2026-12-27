@@ -697,6 +697,24 @@ async fn on_play_finished(
     .await;
 }
 
+/// The keywords a bridge handler gets when it takes them: the leg's `scope`,
+/// and what the bridge was (`party` for a takeover, the offerer when the
+/// engine named none; `mode` and `whisper_to` for a bot that joined).
+fn bridge_keywords(
+    scope: Option<&CallScope>,
+    party: Option<crate::rtpengine::ws_bridge_shape::TakeoverParty>,
+    mode: Option<crate::rtpengine::ws_bridge_shape::WsBridgeMode>,
+    whisper_to: Option<crate::rtpengine::ws_bridge_shape::TakeoverParty>,
+) -> [(&'static str, Option<&str>); 4] {
+    use crate::rtpengine::ws_bridge_shape::{mode_name, party_name, reported_party};
+    [
+        ("scope", scope.map(CallScope::as_str)),
+        ("party", reported_party(party, mode).map(party_name)),
+        ("mode", mode.map(mode_name)),
+        ("whisper_to", whisper_to.map(party_name)),
+    ]
+}
+
 async fn on_ws_bridge_started(
     state: &Arc<DispatcherState>,
     bridge: crate::rtpengine::events::WsBridgeStarted,
@@ -725,7 +743,7 @@ async fn on_ws_bridge_started(
         pyo3::Python::attach(|python| {
             for handler in handlers {
                 let callable = handler.callable.bind(python);
-                let result = crate::script::handler_keyword::call_with_optional_keyword(
+                let result = crate::script::handler_keyword::call_with_optional_keywords(
                     python,
                     callable,
                     (
@@ -736,8 +754,12 @@ async fn on_ws_bridge_started(
                         bridge_clone.sample_rate,
                     ),
                     5,
-                    "scope",
-                    scope.as_ref().map(CallScope::as_str),
+                    &bridge_keywords(
+                        scope.as_ref(),
+                        bridge_clone.party,
+                        bridge_clone.mode,
+                        bridge_clone.whisper_to,
+                    ),
                 );
                 match result {
                     Ok(ret) => {
@@ -774,7 +796,7 @@ async fn on_ws_bridge_ended(
     // was never in the streaming path.  WARN even with no
     // handler registered, so it is visible rather than
     // inferred from both parties going silent.
-    if bridge.reason.is_unexpected() {
+    if bridge.strands_call() {
         tracing::warn!(
             call_id = %bridge.call_id,
             from_tag = %bridge.from_tag,
@@ -806,7 +828,7 @@ async fn on_ws_bridge_ended(
         pyo3::Python::attach(|python| {
             for handler in handlers {
                 let callable = handler.callable.bind(python);
-                let result = crate::script::handler_keyword::call_with_optional_keyword(
+                let result = crate::script::handler_keyword::call_with_optional_keywords(
                     python,
                     callable,
                     (
@@ -816,8 +838,12 @@ async fn on_ws_bridge_ended(
                         bridge_clone.reason.as_str(),
                     ),
                     4,
-                    "scope",
-                    scope.as_ref().map(CallScope::as_str),
+                    &bridge_keywords(
+                        scope.as_ref(),
+                        bridge_clone.party,
+                        bridge_clone.mode,
+                        bridge_clone.whisper_to,
+                    ),
                 );
                 match result {
                     Ok(ret) => {

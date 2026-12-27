@@ -13,6 +13,18 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+### Added
+
+- Control plane: `stream_start {mode: "bridge", party}` names the party a takeover takes, `offerer` (the default, the `from_tag` leg) or `answerer` (the to-tag leg). The other party is parked, and `play`, `dtmf` and `stop` take `party` to reach it; toward the party a bot holds they are `invalid_state` with the engine's token (`play-media-party-taken-over`, `play-dtmf-party-taken-over`). An answerer takeover needs a siphon-rtp that lists `ws_takeover_party` (1.11.0); on an older engine it is `unsupported_verb` naming the argument and the feature, and nothing is sent, so the offerer is never taken over instead. `WsBridgeStarted` / `WsBridgeEnded` carry `party`, and the reply is `{channel, state: "bridged", party}`.
+- Control plane: `stream_start {mode: "join"}` adds a bot to a call that both parties hear while they keep talking, and with `whisper_to` (`offerer` or `answerer`) one party alone, a coach the other never hears. `stream_stop {mode: "join"}` takes it off and the call relays on. It needs a siphon-rtp that lists `ws_bridge_join` (1.12.0), `unsupported_verb` otherwise with nothing sent. A whisper without `whisper_to`, a `whisper_to` without a join and a `party` on a join are refused `bad_request` before the engine is asked, with the engine's token. The engine's `ws-takeover-` refusals (`whisper-to-missing`, `whisper-to-unexpected`, `join-party`, `join-profile`, `no-answerer`, `party-mismatch`, `mode-mismatch`) come back typed with the token in `details.token`. `WsBridgeStarted` / `WsBridgeEnded` carry `mode` and `whisper_to`; a joined bot's end is never `unexpected`, since the call keeps relaying, and `reason: "restored"` reports a standby that took the call over without the bot.
+- Scripts: `rtpengine.attach_ws_bridge(party=, mode=, whisper_to=)`, refused with `ValueError` naming the argument for an unknown value or a combination the engine refuses; an engine refusal raises `RuntimeError` carrying its token as `token`. `@rtpengine.on_ws_bridge_started` / `on_ws_bridge_ended` handlers that take `party`, `mode` or `whisper_to` (by name or `**kwargs`) get them; other handlers are called as before. The `siphon-sip` mock mirrors both.
+- Control SDKs 0.24.0: Rust `StreamOptions::party`, `StreamOptions::join()` / `whisper()`, `PlayOptions::party`, `DtmfOptions::party`, `Call::stop_party`, `BridgeParty` / `BridgeJoinMode` on the bridge event payloads; Python `party=` / `whisper_to=` on `stream_start` and `party=` on `play`, `dtmf` and `stop`; TypeScript `party` / `whisperTo`, `mode: "join"`, `party` on `play` / `dtmf` / `stop(party)`.
+
+### Changed
+
+- siphon-rtp-proto 1.12.0 (from 1.9.0). An `answer` the engine refuses with `secure-release-in-progress` (a held call still being handed back to its bridge, siphon-rtp 1.11.1) is sent again up to three times, 50 ms apart and doubling, inside the answer timeout; `secure-release-failed` fails the answer at once with an error naming it, since sending it again would be refused the same way.
+- Control plane: an unknown `party` on `stream_start` is now refused `bad_request` with `details: {argument: "party", reason: "invalid_value"}`. It was ignored before, and the offerer taken over.
+
 ## [1.30.0] — 2026-12-24
 
 ### Added

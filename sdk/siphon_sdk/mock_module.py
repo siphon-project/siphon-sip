@@ -5915,6 +5915,65 @@ def _media_scope(scope: Optional[str], targets: tuple[Any, ...], verb: str) -> O
     return scope
 
 
+def _call_bridge_handler(fn: Any, arguments: tuple, keywords: dict[str, Optional[str]]) -> Any:
+    """Call a bridge event handler the way the runtime does: each keyword with a
+    value (``scope``, ``party``, ``mode``, ``whisper_to``) goes to a handler that
+    accepts it, by name or through ``**kwargs``, judged one at a time, so a
+    handler written before they existed is called exactly as before."""
+    accepted: dict[str, str] = {}
+    for name, value in keywords.items():
+        if value is None:
+            continue
+        try:
+            inspect.signature(fn).bind(*arguments, **{name: value})
+        except (TypeError, ValueError):
+            continue
+        accepted[name] = value
+    return fn(*arguments, **accepted)
+
+
+_BRIDGE_PARTIES = ("offerer", "answerer")
+_BRIDGE_MODES = ("takeover", "join", "whisper")
+
+
+def _bridge_event_party(party: Optional[str], mode: Optional[str]) -> Optional[str]:
+    """The party a bridge event reports: on a takeover the engine's word, or the
+    offerer when it named none; on a join or a whisper whatever it named."""
+    if mode in (None, "takeover"):
+        return party or "offerer"
+    return party
+
+
+def _check_bridge_shape(
+    party: Optional[str], mode: Optional[str], whisper_to: Optional[str]
+) -> None:
+    """Refuse what siphon refuses before the engine is touched: a name that is
+    not a party or a mode, and the combinations the engine refuses (with its
+    token)."""
+    for argument, value, allowed in (
+        ("party", party, _BRIDGE_PARTIES),
+        ("mode", mode, _BRIDGE_MODES),
+        ("whisper_to", whisper_to, _BRIDGE_PARTIES),
+    ):
+        if value is not None and value not in allowed:
+            raise ValueError(
+                f"{argument}: must be {' or '.join(repr(name) for name in allowed)}, got {value!r}"
+            )
+    effective = mode or "takeover"
+    if effective == "whisper" and whisper_to is None:
+        raise ValueError(
+            "whisper_to: ws-takeover-whisper-to-missing: a whisper needs whisper_to"
+        )
+    if effective != "whisper" and whisper_to is not None:
+        raise ValueError(
+            "whisper_to: ws-takeover-whisper-to-unexpected: whisper_to applies to a whisper only"
+        )
+    if effective != "takeover" and party is not None:
+        raise ValueError(
+            "party: ws-takeover-join-party: a bot that joins or whispers takes no party"
+        )
+
+
 def _call_media_handler(fn: Any, arguments: tuple, scope: Optional[str]) -> Any:
     """Call a media event handler the way the runtime does.
 
@@ -8377,7 +8436,8 @@ class MockRtpEngine(_WsSplitMixin):
 
     async def attach_ws_bridge(
         self, target: Any, ws_uri: str, profile: Optional[str] = None,
-        scope: Optional[str] = None,
+        scope: Optional[str] = None, party: Optional[str] = None,
+        mode: Optional[str] = None, whisper_to: Optional[str] = None,
     ) -> bool:
         """Attach a **WebSocket takeover bridge** to a live call, or re-point an
         existing one at a different server.
@@ -8401,6 +8461,15 @@ class MockRtpEngine(_WsSplitMixin):
         uplink processing off (a re-point keeps what the bridge had), so a bot
         attached after a greeting gets no barge-in and 8 kHz on a G.711 leg.
 
+        ``party="answerer"`` takes the callee (the to-tag leg) over instead of
+        the caller; the caller is parked and hears what :meth:`play_media`
+        sends it. ``mode="join"`` adds the bot to the call instead (both
+        parties keep talking and hear it), and ``mode="whisper",
+        whisper_to="offerer"`` lets one party hear it alone. Each needs an
+        engine that lists the feature (``ws_takeover_party``,
+        ``ws_bridge_join``) and raises without it rather than taking the
+        offerer over.
+
         Args:
             target: Request, Reply, or Call object, a ``(call_id, from_tag)``
                 pair, or a bare ``call_id``.
@@ -8409,6 +8478,12 @@ class MockRtpEngine(_WsSplitMixin):
             profile: Name of a media profile (built-in such as ``"voice_ai"``,
                 or one from ``media.profiles``). siphon raises ``ValueError``
                 for an unknown name before anything reaches the engine.
+            party: ``"offerer"`` (the default) or ``"answerer"``: who a
+                takeover takes. ``ValueError`` for any other value, and with
+                ``mode="join"`` or ``"whisper"``.
+            mode: ``"takeover"`` (the default), ``"join"`` or ``"whisper"``.
+            whisper_to: ``"offerer"`` or ``"answerer"``, the party that hears
+                a whisper. Required with ``mode="whisper"``, refused otherwise.
             scope: The per-call scope the leg was offered under
                 (``offer(..., scope=)``), for a proxy anchoring two legs of
                 one Call-ID. Omitted: the node's call, or the call's one
@@ -8419,6 +8494,13 @@ class MockRtpEngine(_WsSplitMixin):
         Returns:
             ``True`` on success.
 
+        Raises:
+            ValueError: an unknown ``party`` / ``mode`` / ``whisper_to``, or a
+                combination the engine refuses (its token in the message).
+            RuntimeError: the engine refused the attach; the exception's
+                ``token`` attribute carries its token
+                (``ws-takeover-no-answerer``, ``ws-takeover-mode-mismatch``, ...).
+
         Example::
 
             # Greet first, then hand the caller to the assistant with the
@@ -8427,7 +8509,11 @@ class MockRtpEngine(_WsSplitMixin):
                                              profile="voice_ai")
             # ... later, hand the same caller to a different model session:
             await rtpengine.attach_ws_bridge(call, "wss://ai.internal/session-2")
+            # A coach only the caller hears:
+            await rtpengine.attach_ws_bridge(call, "wss://coach.example.com/s",
+                                             mode="whisper", whisper_to="offerer")
         """
+        _check_bridge_shape(party, mode, whisper_to)
         ws_uri = self._expand_ws_uri(ws_uri, target)
         call_id, from_tag = _resolve_media_target(target)
         scope = self._leg_scope(scope, target, call_id, "attach_ws_bridge")
@@ -8439,6 +8525,9 @@ class MockRtpEngine(_WsSplitMixin):
             "from_tag": from_tag,
             "ws_uri": ws_uri,
             "profile": profile,
+            "party": party,
+            "mode": mode,
+            "whisper_to": whisper_to,
         })
         return True
 
@@ -9067,13 +9156,18 @@ class MockRtpEngine(_WsSplitMixin):
         reason ``detached`` followed by a fresh ``started`` carrying the new
         ``stream_id``.
 
+        A handler that takes them (by name or ``**kwargs``) also gets
+        ``party`` (``"offerer"`` / ``"answerer"``, the party a takeover took),
+        ``mode`` (``"join"`` / ``"whisper"`` for a bot that joined) and
+        ``whisper_to``; one that does not is called as it always was.
+
         Delivered by the native **siphon-rtp** backend only.
 
         Usage::
 
             @rtpengine.on_ws_bridge_started
-            def bridge_up(call_id, from_tag, stream_id, ws_uri, sample_rate):
-                log.info(f"bridge {stream_id} @ {sample_rate}Hz -> {ws_uri}")
+            def bridge_up(call_id, from_tag, stream_id, ws_uri, sample_rate, party=None):
+                log.info(f"bridge {stream_id} @ {sample_rate}Hz -> {ws_uri} ({party})")
         """
         def decorator(fn: Any) -> Any:
             self._ws_bridge_started_handlers.append({
@@ -9088,21 +9182,36 @@ class MockRtpEngine(_WsSplitMixin):
 
     def fire_ws_bridge_started(self, call_id: str, from_tag: str,
                                stream_id: str, ws_uri: str,
-                               sample_rate: int = 8000, scope: Optional[str] = None) -> int:
+                               sample_rate: int = 8000, scope: Optional[str] = None,
+                               party: Optional[str] = None, mode: Optional[str] = None,
+                               whisper_to: Optional[str] = None) -> int:
         """Test helper: fire a ws-bridge-started event.  Returns the number of
         handlers that matched (and were invoked).
 
         ``scope``: fire it as an event of a leg anchored under that
         per-call scope; a handler that accepts a ``scope`` keyword is
         given it, any other is called as before.
+
+        ``party`` / ``mode`` / ``whisper_to``: what the bridge was, as the
+        engine reports it (``mode`` ``"join"`` or ``"whisper"`` for a bot that
+        joined). A takeover that names no party reports ``party="offerer"``,
+        as the runtime does. Each goes to a handler that accepts it.
         """
+        keywords = {
+            "scope": scope,
+            "party": _bridge_event_party(party, mode),
+            "mode": mode,
+            "whisper_to": whisper_to,
+        }
         fired = 0
         for entry in self._ws_bridge_started_handlers:
             if entry["call_id"] is not None and entry["call_id"] != call_id:
                 continue
             if entry["from_tag"] is not None and entry["from_tag"] != from_tag:
                 continue
-            _call_media_handler(entry["fn"], (call_id, from_tag, stream_id, ws_uri, sample_rate), scope)
+            _call_bridge_handler(
+                entry["fn"], (call_id, from_tag, stream_id, ws_uri, sample_rate), keywords
+            )
             fired += 1
         return fired
 
@@ -9113,7 +9222,11 @@ class MockRtpEngine(_WsSplitMixin):
 
         Fires exactly once per started bridge, including when the *server* ends
         it. ``reason`` is one of ``detached``, ``server_closed``,
-        ``server_stopped``, ``call_ended`` or ``transport_error``.
+        ``server_stopped``, ``call_ended``, ``transport_error`` or
+        ``restored`` (a standby took the call over without the bot that had
+        joined it). ``party``, ``mode`` and ``whisper_to`` come as on
+        :meth:`on_ws_bridge_started`; a bot that joined leaves the call
+        relaying however it ends.
 
         ``detached`` and ``call_ended`` (the call was torn down, taking the
         bridge with it) are orderly. Every other reason leaves a **live call
@@ -9144,21 +9257,32 @@ class MockRtpEngine(_WsSplitMixin):
         return decorator
 
     def fire_ws_bridge_ended(self, call_id: str, from_tag: str, stream_id: str,
-                             reason: str = "detached", scope: Optional[str] = None) -> int:
+                             reason: str = "detached", scope: Optional[str] = None,
+                             party: Optional[str] = None, mode: Optional[str] = None,
+                             whisper_to: Optional[str] = None) -> int:
         """Test helper: fire a ws-bridge-ended event.  Returns the number of
         handlers that matched (and were invoked).
 
         ``scope``: fire it as an event of a leg anchored under that
         per-call scope; a handler that accepts a ``scope`` keyword is
         given it, any other is called as before.
+
+        ``party`` / ``mode`` / ``whisper_to``: as on
+        :meth:`fire_ws_bridge_started`.
         """
+        keywords = {
+            "scope": scope,
+            "party": _bridge_event_party(party, mode),
+            "mode": mode,
+            "whisper_to": whisper_to,
+        }
         fired = 0
         for entry in self._ws_bridge_ended_handlers:
             if entry["call_id"] is not None and entry["call_id"] != call_id:
                 continue
             if entry["from_tag"] is not None and entry["from_tag"] != from_tag:
                 continue
-            _call_media_handler(entry["fn"], (call_id, from_tag, stream_id, reason), scope)
+            _call_bridge_handler(entry["fn"], (call_id, from_tag, stream_id, reason), keywords)
             fired += 1
         return fired
 

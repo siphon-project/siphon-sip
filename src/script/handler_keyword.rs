@@ -137,6 +137,34 @@ where
     }
 }
 
+/// [`call_with_optional_keyword`] for several keywords: each `name=value`
+/// with a value goes to a handler that accepts that name, each judged on its
+/// own, so a handler written for `scope` alone keeps getting only `scope`.
+pub fn call_with_optional_keywords<'py, A>(
+    python: Python<'py>,
+    handler: &Bound<'py, PyAny>,
+    arguments: A,
+    positional: usize,
+    keywords: &[(&str, Option<&str>)],
+) -> PyResult<Bound<'py, PyAny>>
+where
+    A: PyCallArgs<'py>,
+{
+    let accepted = PyDict::new(python);
+    for (name, value) in keywords {
+        if let Some(value) = value {
+            if accepts_keyword(python, handler, positional, name) {
+                accepted.set_item(*name, *value)?;
+            }
+        }
+    }
+    if accepted.is_empty() {
+        handler.call1(arguments)
+    } else {
+        handler.call(arguments, Some(&accepted))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,6 +229,38 @@ mod tests {
                     .expect("called");
             assert_eq!(result.extract::<String>().expect("a str"), "unset");
             assert!(accepted_keyword(python, &plain, 2, "scope", "orig").is_none());
+        });
+    }
+
+    #[test]
+    fn each_keyword_goes_only_to_a_handler_that_takes_it() {
+        Python::initialize();
+        Python::attach(|python| {
+            let keywords = [
+                ("scope", Some("orig")),
+                ("party", Some("answerer")),
+                ("mode", None),
+            ];
+            let scope_only = handler(
+                python,
+                "def handler(a, scope=None):\n    return f'{a}|{scope}'\n",
+            );
+            let result = call_with_optional_keywords(python, &scope_only, ("x",), 1, &keywords)
+                .expect("called");
+            assert_eq!(result.extract::<String>().expect("a str"), "x|orig");
+
+            let everything = handler(
+                python,
+                "def handler(a, **extra):\n    return ','.join(sorted(extra))\n",
+            );
+            let result = call_with_optional_keywords(python, &everything, ("x",), 1, &keywords)
+                .expect("called");
+            assert_eq!(result.extract::<String>().expect("a str"), "party,scope");
+
+            let plain = handler(python, "def handler(a):\n    return a\n");
+            let result = call_with_optional_keywords(python, &plain, ("x",), 1, &keywords)
+                .expect("called as it always was");
+            assert_eq!(result.extract::<String>().expect("a str"), "x");
         });
     }
 

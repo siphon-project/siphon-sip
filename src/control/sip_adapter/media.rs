@@ -41,7 +41,7 @@ pub(super) async fn apply_media_verb(command: AdapterCommand) -> ControlResult {
 
     match command.verb.as_str() {
         "play" => play(&channel, &command.args).await,
-        "stop" => stop(&channel).await,
+        "stop" => stop(&channel, &command.args).await,
         "record_start" => record_start(&channel, &command.args).await,
         "record_stop" => record_stop(&channel, &command.args).await,
         "record_add_source" => super::record_source::record_add_source(&channel, &command).await,
@@ -275,6 +275,11 @@ pub(super) enum StreamMode {
     /// Both legs of an answered call to one duplex stereo WebSocket, the two
     /// parties isolated from each other ([`super::split`]).
     Split,
+    /// A bot joins an answered two-party call as a third participant: both
+    /// parties keep hearing each other and hear the bot, or with `whisper_to`
+    /// only that party hears it ([`super::bridge_party`]). Detached like a
+    /// takeover bridge.
+    Join,
 }
 
 /// Parse the optional `mode` arg. Absent means `tee`.
@@ -289,14 +294,15 @@ pub(super) fn parse_stream_mode(
             "tee" => Ok(StreamMode::Tee),
             "bridge" => Ok(StreamMode::Bridge),
             "split" => Ok(StreamMode::Split),
+            "join" => Ok(StreamMode::Join),
             other => Err(ControlResult::error(
                 ControlErrorCode::BadRequest,
-                format!("{verb} args.mode must be one of tee/bridge/split, got '{other}'"),
+                format!("{verb} args.mode must be one of tee/bridge/split/join, got '{other}'"),
             )),
         },
         Some(_) => Err(ControlResult::error(
             ControlErrorCode::BadRequest,
-            format!("{verb} args.mode must be a string, one of tee/bridge/split"),
+            format!("{verb} args.mode must be a string, one of tee/bridge/split/join"),
         )),
     }
 }
@@ -505,11 +511,16 @@ pub(super) async fn play(channel: &ChannelRef, args: &serde_json::Value) -> Cont
         Err(refusal) => return refusal,
     };
 
-    let (backend, call_id, from_tag) = match media_target(channel) {
-        Ok(target) => target,
-        Err(result) => return result,
+    // `party` names who hears it: a prompt to the parked party of a takeover.
+    let (backend, call_id, from_tag) =
+        match super::bridge_party::party_target(channel, args, "play") {
+            Ok(target) => target,
+            Err(result) => return result,
+        };
+    let result = match start_playback(&backend, &call_id, &from_tag, &source, &options).await {
+        Err(error) => return super::bridge_party::prompt_error(error, "play"),
+        accepted => accepted,
     };
-    let result = start_playback(&backend, &call_id, &from_tag, &source, &options).await;
     let (reply, started) = play_accept(&channel.channel_id, &source, result);
     if let Some(payload) = started {
         crate::control::notify_channel_event(&channel.sip_call_id, "PlayStarted", payload);
@@ -517,17 +528,19 @@ pub(super) async fn play(channel: &ChannelRef, args: &serde_json::Value) -> Cont
     reply
 }
 
-/// `stop` — stop any prompt currently playing on the A-leg's media.
-async fn stop(channel: &ChannelRef) -> ControlResult {
-    let (backend, call_id, from_tag) = match media_target(channel) {
-        Ok(target) => target,
-        Err(result) => return result,
-    };
+/// `stop` — stop any prompt currently playing on the A-leg's media, or toward
+/// the party `party` names.
+async fn stop(channel: &ChannelRef, args: &serde_json::Value) -> ControlResult {
+    let (backend, call_id, from_tag) =
+        match super::bridge_party::party_target(channel, args, "stop") {
+            Ok(target) => target,
+            Err(result) => return result,
+        };
     match backend.stop_media(&call_id, &from_tag, None).await {
         Ok(()) => ControlResult::Ok(
             serde_json::json!({ "channel": channel.channel_id, "state": "stopped" }),
         ),
-        Err(error) => media_error(error),
+        Err(error) => super::bridge_party::prompt_error(error, "stop"),
     }
 }
 
@@ -670,10 +683,11 @@ pub(super) async fn dtmf(channel: &ChannelRef, args: &serde_json::Value) -> Cont
         .and_then(|value| value.as_str())
         .map(|value| value.to_string());
 
-    let (backend, call_id, from_tag) = match media_target(channel) {
-        Ok(target) => target,
-        Err(result) => return result,
-    };
+    let (backend, call_id, from_tag) =
+        match super::bridge_party::party_target(channel, args, "dtmf") {
+            Ok(target) => target,
+            Err(result) => return result,
+        };
     match backend
         .play_dtmf(
             &call_id,
@@ -689,7 +703,7 @@ pub(super) async fn dtmf(channel: &ChannelRef, args: &serde_json::Value) -> Cont
         Ok(()) => ControlResult::Ok(
             serde_json::json!({ "channel": channel.channel_id, "state": "playing", "digits": digits }),
         ),
-        Err(error) => media_error(error),
+        Err(error) => super::bridge_party::prompt_error(error, "dtmf"),
     }
 }
 
@@ -765,8 +779,15 @@ pub(super) async fn stream_start(channel: &ChannelRef, args: &serde_json::Value)
         Ok(stream_id) => stream_id,
         Err(result) => return result,
     };
-    // A takeover's `start` frame is the only place `metadata` goes.
-    if mode != StreamMode::Bridge {
+    // The party a takeover takes, or how a bot joins; refused on a tee and a
+    // split, where it would go unread.
+    let shape = match super::bridge_party::parse_shape(args, mode) {
+        Ok(shape) => shape,
+        Err(result) => return result,
+    };
+    let bridges = matches!(mode, StreamMode::Bridge | StreamMode::Join);
+    // A bot's `start` frame is the only place `metadata` goes.
+    if !bridges {
         if let Some(refused) = super::stream_metadata::out_of_place(args) {
             return refused;
         }
@@ -797,7 +818,7 @@ pub(super) async fn stream_start(channel: &ChannelRef, args: &serde_json::Value)
             );
         }
     }
-    if mode == StreamMode::Bridge {
+    if bridges {
         // `direction`, `channels` and `sample_rate` shape a *tee's* wire; a
         // takeover bridge has one leg and negotiates its own rate with the
         // server. Refused rather than ignored, because silently dropping a
@@ -851,25 +872,16 @@ pub(super) async fn stream_start(channel: &ChannelRef, args: &serde_json::Value)
             Ok(ws_uri) => ws_uri,
             Err(result) => return result,
         };
-        return match backend
-            .attach_ws_bridge_carrying(
-                &call_id,
-                &from_tag,
-                &ws_uri,
-                profile.as_ref(),
-                metadata.as_ref(),
-            )
-            .await
-        {
-            Ok(()) => {
-                crate::dispatcher::b2bua_media_set_ws_bridge_attached(&channel.sip_call_id, true);
-                ControlResult::Ok(serde_json::json!({
-                    "channel": channel.channel_id,
-                    "state": "bridged",
-                }))
-            }
-            Err(error) => super::stream_metadata::attach_error(error),
+        let request = super::bridge_party::BridgeRequest {
+            ws_uri,
+            profile,
+            metadata,
+            shape,
         };
+        return super::bridge_party::attach_bridge(
+            &backend, &call_id, &from_tag, channel, &request,
+        )
+        .await;
     }
     // A tee's processing is shaped by `direction` / `channels` / `sample_rate`;
     // a profile would be silently ignored, so it is refused, as the tee-only
@@ -878,8 +890,8 @@ pub(super) async fn stream_start(channel: &ChannelRef, args: &serde_json::Value)
     if args.get("profile").is_some_and(|value| !value.is_null()) {
         return ControlResult::error(
             ControlErrorCode::BadRequest,
-            "stream_start args.profile applies to mode=bridge only; a tee takes \
-             direction, channels and sample_rate",
+            "stream_start args.profile applies to mode=join and mode=bridge only; a tee \
+             takes direction, channels and sample_rate",
         );
     }
     if args
@@ -1180,7 +1192,11 @@ pub(super) async fn stream_stop(channel: &ChannelRef, args: &serde_json::Value) 
             )
             .await
         }
-        StreamMode::Bridge => backend.detach_ws_bridge(&call_id, &from_tag).await,
+        // A joined bot is ended the way a takeover is: the parties go back
+        // to talking only to each other.
+        StreamMode::Bridge | StreamMode::Join => {
+            backend.detach_ws_bridge(&call_id, &from_tag).await
+        }
         // Idempotent like a tee's, and its own reply: the engine's refusal
         // carries a token a controller branches on.
         StreamMode::Split => {
@@ -1190,10 +1206,12 @@ pub(super) async fn stream_stop(channel: &ChannelRef, args: &serde_json::Value) 
     match outcome {
         Ok(()) => {
             match mode {
-                StreamMode::Bridge => crate::dispatcher::b2bua_media_set_ws_bridge_attached(
-                    &channel.sip_call_id,
-                    false,
-                ),
+                StreamMode::Bridge | StreamMode::Join => {
+                    crate::dispatcher::b2bua_media_set_ws_bridge_attached(
+                        &channel.sip_call_id,
+                        false,
+                    )
+                }
                 // Answered above, each with its own reply.
                 StreamMode::Tee | StreamMode::Split => {}
             }

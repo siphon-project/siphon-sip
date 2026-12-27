@@ -582,6 +582,8 @@ mod unacked_answer_tests;
 #[cfg(test)]
 mod undialled_replacement_tests;
 #[cfg(test)]
+mod ws_bridge_events_tests;
+#[cfg(test)]
 mod ws_split_events_tests;
 #[cfg(test)]
 mod ws_tee_streams_tests;
@@ -628,7 +630,9 @@ pub(crate) use b2bua::{
     OriginateLegProgress, PeerAdoptionRefusal, ReplacementDial, RunningDispatcher,
     DIAL_BRIDGE_CALLER_GONE, DIAL_CANCELLED, DIAL_RINGBACK_ORIGIN,
 };
-pub(crate) use b2bua::{b2bua_capture_media_start, b2bua_capture_media_stop};
+pub(crate) use b2bua::{
+    b2bua_capture_media_start, b2bua_capture_media_stop, b2bua_media_party_tags,
+};
 pub(crate) use b2bua::{
     b2bua_dial_refusal, b2bua_progress_call_anchored_from, b2bua_progress_call_anchored_with_flags,
 };

@@ -640,6 +640,13 @@ pub struct WsBridgeStarted {
     pub ws_uri: String,
     /// Wire sample rate in Hz (L16, little-endian).
     pub sample_rate: u32,
+    /// The party a takeover took (`None` from an engine that does not say,
+    /// which took the offerer); `None` on a join or a whisper.
+    pub party: Option<crate::rtpengine::ws_bridge_shape::TakeoverParty>,
+    /// `Join` or `Whisper` when the bot joined the call; `None` for a takeover.
+    pub mode: Option<crate::rtpengine::ws_bridge_shape::WsBridgeMode>,
+    /// The party that hears a whispering bot; `None` unless `mode` is a whisper.
+    pub whisper_to: Option<crate::rtpengine::ws_bridge_shape::TakeoverParty>,
 }
 
 /// A WebSocket takeover bridge ended, carried by
@@ -657,6 +664,22 @@ pub struct WsBridgeEnded {
     pub stream_id: String,
     /// Why the bridge ended.
     pub reason: WsBridgeEndReason,
+    /// As on [`WsBridgeStarted::party`].
+    pub party: Option<crate::rtpengine::ws_bridge_shape::TakeoverParty>,
+    /// As on [`WsBridgeStarted::mode`].
+    pub mode: Option<crate::rtpengine::ws_bridge_shape::WsBridgeMode>,
+    /// As on [`WsBridgeStarted::whisper_to`].
+    pub whisper_to: Option<crate::rtpengine::ws_bridge_shape::TakeoverParty>,
+}
+
+impl WsBridgeEnded {
+    /// Whether the end left a live call with no media far side: an
+    /// unexpected end of a takeover. A bot that joined or whispered was never
+    /// either party's far side, and the engine puts the two parties back on
+    /// their relay however it ends.
+    pub fn strands_call(&self) -> bool {
+        self.reason.is_unexpected() && self.mode.is_none()
+    }
 }
 
 /// Why a WebSocket takeover bridge ended.  A siphon-side mirror of the native
@@ -674,6 +697,10 @@ pub enum WsBridgeEndReason {
     CallEnded,
     /// A WebSocket/transport error ended it.
     TransportError,
+    /// A standby restored the call after a failover without the bot that had
+    /// joined it: the two parties talk on, the bot is gone. Only a join or a
+    /// whisper ends this way.
+    Restored,
     /// A reason this build of siphon does not know — a newer engine.  Carries
     /// the wire spelling so a script can still act on it.
     Other(&'static str),
@@ -688,6 +715,7 @@ impl WsBridgeEndReason {
             Self::ServerStopped => "server_stopped",
             Self::CallEnded => "call_ended",
             Self::TransportError => "transport_error",
+            Self::Restored => "restored",
             Self::Other(reason) => reason,
         }
     }
@@ -1037,10 +1065,40 @@ mod tests {
             WsBridgeEndReason::ServerClosed,
             WsBridgeEndReason::ServerStopped,
             WsBridgeEndReason::TransportError,
+            WsBridgeEndReason::Restored,
             WsBridgeEndReason::Other("newer_reason"),
         ] {
             assert!(reason.is_unexpected(), "{}", reason.as_str());
         }
+        assert_eq!(WsBridgeEndReason::Restored.as_str(), "restored");
+    }
+
+    #[test]
+    fn only_an_unexpected_end_of_a_takeover_strands_the_call() {
+        use crate::rtpengine::ws_bridge_shape::{TakeoverParty, WsBridgeMode};
+        let ended = |reason, mode, whisper_to| WsBridgeEnded {
+            call_id: "c".to_string(),
+            from_tag: "f".to_string(),
+            stream_id: "s".to_string(),
+            reason,
+            party: None,
+            mode,
+            whisper_to,
+        };
+        assert!(ended(WsBridgeEndReason::ServerClosed, None, None).strands_call());
+        assert!(!ended(WsBridgeEndReason::Detached, None, None).strands_call());
+        assert!(!ended(
+            WsBridgeEndReason::ServerClosed,
+            Some(WsBridgeMode::Join),
+            None
+        )
+        .strands_call());
+        assert!(!ended(
+            WsBridgeEndReason::Restored,
+            Some(WsBridgeMode::Whisper),
+            Some(TakeoverParty::Answerer)
+        )
+        .strands_call());
     }
 
     fn make_dtmf_dict(digit: &str) -> Vec<u8> {

@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::split::{WsSplitChannel, WsSplitEndedPayload, WsSplitStartedPayload};
 
+pub use crate::ws_bridge::{
+    BridgeJoinMode, BridgeParty, WsBridgeEndedPayload, WsBridgeStartedPayload,
+};
+
 pub use crate::app_event::{
     DialogDirection, DialogIdentity, DialogState, DialogStateChangedPayload, OutboundRegistration,
     OutboundRegistrationsReply, RegistrantChangedPayload, Registration, RegistrationChangedPayload,
@@ -321,8 +325,9 @@ pub enum SipEvent {
     WsBridgeStarted,
     /// A WebSocket takeover bridge ended ([`WsBridgeEndedPayload`]). Exactly
     /// one per `WsBridgeStarted`; a re-point arrives as an ended (reason
-    /// `detached`) followed by a fresh started. Any reason other than
-    /// `detached` leaves a live call with no media far side.
+    /// `detached`) followed by a fresh started. On a takeover any reason other
+    /// than `detached` or `call_ended` leaves a live call with no media far
+    /// side; a bot that joined leaves the call relaying however it ends.
     WsBridgeEnded,
     /// A **split bridge** started on this channel
     /// ([`WsSplitStartedPayload`]): both legs of the call stream to one duplex
@@ -1445,45 +1450,6 @@ pub struct MediaStartedPayload {
     /// the engine. `None` unless both were reported.
     #[serde(default)]
     pub nat_rewritten: Option<bool>,
-}
-
-/// Payload of [`SipEvent::WsBridgeStarted`].
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct WsBridgeStartedPayload {
-    /// The bridged leg's from-tag.
-    #[serde(default)]
-    pub from_tag: String,
-    /// Correlator between this event and the `start` frame on the socket.
-    #[serde(default)]
-    pub stream_id: String,
-    /// The URI the engine dialled.
-    #[serde(default)]
-    pub ws_uri: String,
-    /// Wire sample rate in Hz (L16, little-endian).
-    #[serde(default)]
-    pub sample_rate: u32,
-}
-
-/// Payload of [`SipEvent::WsBridgeEnded`].
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct WsBridgeEndedPayload {
-    #[serde(default)]
-    pub from_tag: String,
-    /// The stream id from the matching `WsBridgeStarted`.
-    #[serde(default)]
-    pub stream_id: String,
-    /// `detached`, `server_closed`, `server_stopped`, `call_ended` or
-    /// `transport_error`.
-    #[serde(default)]
-    pub reason: String,
-    /// Whether the bridge ended for a reason the app did not ask for.
-    ///
-    /// Weightier than the tee's flag of the same name: a bridge *is* the call's
-    /// media path, so anything but `detached` or `call_ended` leaves both
-    /// parties up and hearing nothing. An app that branches on nothing else should branch on
-    /// this.
-    #[serde(default)]
-    pub unexpected: bool,
 }
 
 #[cfg(test)]
