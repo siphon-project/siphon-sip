@@ -2394,6 +2394,100 @@ def test_stream_verbs_roundtrip():
     asyncio.run(scenario())
 
 
+def test_bridge_party_join_and_prompt_party_roundtrip():
+    """`stream_start(party=..., whisper_to=...)`, `mode="join"` and `party=` on
+    `play` / `dtmf` / `stop` reach the wire under their own names; a party that
+    is not `offerer` or `answerer` raises `ValueError` before a frame goes out."""
+
+    async def scenario():
+        frames = []
+        refused = []
+
+        def reply(frame):
+            return {"channel": "ch1", "state": "bridged"}
+
+        stub = _verb_stub(
+            {"stream_start", "stream_stop", "play", "dtmf", "stop"}, reply, frames
+        )
+        async with websockets.serve(
+            stub, "127.0.0.1", 0, subprotocols=[SUBPROTOCOL]
+        ) as server:
+            port = server.sockets[0].getsockname()[1]
+            url = f"ws://127.0.0.1:{port}/control/ws"
+            client = ControlClient(app=APP, token=TOKEN, url=url)
+            done = asyncio.get_event_loop().create_future()
+
+            @client.on_call
+            async def handle(call):
+                await call.stream_start(
+                    "wss://bot.example.com/s", mode="bridge", party="answerer"
+                )
+                await call.stream_start("wss://bot.example.com/s", mode="join")
+                await call.stream_start(
+                    "wss://bot.example.com/s", mode="join", whisper_to="offerer"
+                )
+                await call.stream_stop(mode="join")
+                await call.play(tone="ringback", party="offerer")
+                await call.dtmf("5", party="offerer")
+                await call.stop(party="offerer")
+                await call.stop()
+                for name, invoke in (
+                    ("party", lambda: call.stream_start("wss://x.invalid/s", mode="bridge", party="callee")),
+                    ("whisper_to", lambda: call.stream_start("wss://x.invalid/s", mode="join", whisper_to="both")),
+                    ("party", lambda: call.play(tone="ringback", party="caller")),
+                    ("party", lambda: call.dtmf("1", party="")),
+                    ("party", lambda: call.stop(party="nobody")),
+                ):
+                    try:
+                        invoke()
+                    except ValueError as error:
+                        refused.append((name, str(error)))
+                if not done.done():
+                    done.set_result(True)
+
+            await client.connect()
+            run_task = asyncio.ensure_future(client.run())
+            await asyncio.sleep(0.3)
+            await client.command("test_push_stasis")
+            await asyncio.wait_for(done, timeout=5)
+
+            assert [frame["verb"] for frame in frames] == [
+                "stream_start",
+                "stream_start",
+                "stream_start",
+                "stream_stop",
+                "play",
+                "dtmf",
+                "stop",
+                "stop",
+            ]
+            assert frames[0]["args"] == {
+                "ws_uri": "wss://bot.example.com/s",
+                "mode": "bridge",
+                "party": "answerer",
+            }
+            assert frames[1]["args"] == {"ws_uri": "wss://bot.example.com/s", "mode": "join"}
+            assert frames[2]["args"] == {
+                "ws_uri": "wss://bot.example.com/s",
+                "mode": "join",
+                "whisper_to": "offerer",
+            }
+            assert frames[3]["args"] == {"mode": "join"}
+            assert frames[4]["args"] == {"tone": "ringback", "party": "offerer"}
+            assert frames[5]["args"] == {"digits": "5", "party": "offerer"}
+            assert frames[6]["args"] == {"party": "offerer"}
+            assert frames[7]["args"] == {}
+            assert len(refused) == 5, refused
+            for name, message in refused:
+                assert message.startswith(name), (name, message)
+
+            client.shutdown()
+            with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
+                await asyncio.wait_for(run_task, timeout=5)
+
+    asyncio.run(scenario())
+
+
 # The identity a transfer's new leg presents, as the keyword arguments name it
 # and as the wire names it: `from` is a Python keyword, so it is `from_uri` here.
 _IDENTITY_KWARGS = {

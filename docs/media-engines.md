@@ -135,6 +135,31 @@ and hearing nothing, which is why an unexpected end is logged at WARN
 even when no handler is registered. A re-point arrives as an `ended` with reason
 `detached` followed by a fresh `started`.
 
+**Which party, or a bot that joins.** A takeover takes the offerer (the
+call's `from_tag` leg) unless `party="answerer"` names the other one. The
+party left behind is parked: it hears what `play_media` sends it (address it
+by its tag), and a prompt toward the taken party is refused with
+`play-media-party-taken-over`. `mode="join"` adds the bot to the call
+instead: both parties keep talking and both hear it. `mode="whisper",
+whisper_to="offerer"` lets only that party hear it, a coach the customer never
+hears. Each needs an engine that lists the feature (`ws_takeover_party`,
+`ws_bridge_join`, siphon-rtp 1.12.0); without it the call raises before
+anything is sent, never taking the offerer over instead. A value that is not a
+party or a mode, a `whisper_to` without `mode="whisper"` and a `party` with a
+join raise `ValueError` naming the argument; an engine refusal raises
+`RuntimeError` with the token on its `token` attribute
+(`ws-takeover-no-answerer`, `ws-takeover-mode-mismatch`, ...).
+
+```python
+await rtpengine.attach_ws_bridge(call, "wss://bot.example.com/agent", party="answerer")
+await rtpengine.attach_ws_bridge(call, "wss://coach.example.com/s",
+                                 mode="whisper", whisper_to="offerer")
+```
+
+The bridge handlers get `party`, `mode` and `whisper_to` as keywords when they
+take them. A bot that joined leaves the call relaying however it ends, and a
+standby that took a joined call over reports `restored`.
+
 **Split (`attach_ws_split`).** A third shape, for live translation and
 coaching: both legs of an *answered two-party call* stream to **one duplex
 stereo WebSocket**, and the two parties are isolated from each other for as long

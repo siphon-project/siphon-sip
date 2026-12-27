@@ -236,6 +236,9 @@ async fn per_party_media_events_on_a_pair_reach_the_leg_they_name() {
             stream_id: "bridge-1".to_string(),
             ws_uri: "wss://stream.example.test/bridge".to_string(),
             sample_rate: 16000,
+            party: None,
+            mode: None,
+            whisper_to: None,
         },
     );
     publish_ws_bridge_ended(
@@ -245,6 +248,9 @@ async fn per_party_media_events_on_a_pair_reach_the_leg_they_name() {
             from_tag: pair.phone_tag.clone(),
             stream_id: "bridge-1".to_string(),
             reason: WsBridgeEndReason::Detached,
+            party: None,
+            mode: None,
+            whisper_to: None,
         },
     );
     let (caller, phone) = pair.published();
@@ -262,6 +268,81 @@ async fn per_party_media_events_on_a_pair_reach_the_leg_they_name() {
     // tees on one call can tell which one started or ended.
     assert_eq!(phone[0].1["stream_id"], "transcript");
     assert_eq!(phone[1].1["stream_id"], "transcript");
+    // A takeover from an engine that does not name the party took the
+    // offerer, and says so; it names no mode.
+    assert_eq!(phone[2].1["party"], "offerer");
+    assert!(phone[2].1.get("mode").is_none(), "{:?}", phone[2].1);
+    assert_eq!(phone[3].1["party"], "offerer");
+}
+
+/// What a bridge was reaches the controller on both events: the party a
+/// takeover took, or the mode of a bot that joined and who hears a whisper.
+/// A joined bot that goes away leaves the call relaying, so its end is not
+/// one to act on.
+#[tokio::test(flavor = "multi_thread")]
+async fn bridge_events_carry_party_mode_and_whisper_to() {
+    use crate::rtpengine::ws_bridge_shape::{TakeoverParty, WsBridgeMode};
+    let pair = formed_pair("pair-bridge-shape", "198.51.100.196:5060").await;
+    let _ = pair.published();
+    let state = pair.state();
+    let started = |party, mode, whisper_to| WsBridgeStarted {
+        call_id: pair.engine_call_id.clone(),
+        from_tag: pair.phone_tag.clone(),
+        stream_id: "bridge-2".to_string(),
+        ws_uri: "wss://stream.example.test/bridge".to_string(),
+        sample_rate: 16000,
+        party,
+        mode,
+        whisper_to,
+    };
+    let ended = |reason, party, mode, whisper_to| WsBridgeEnded {
+        call_id: pair.engine_call_id.clone(),
+        from_tag: pair.phone_tag.clone(),
+        stream_id: "bridge-2".to_string(),
+        reason,
+        party,
+        mode,
+        whisper_to,
+    };
+    publish_ws_bridge_started(state, &started(Some(TakeoverParty::Answerer), None, None));
+    publish_ws_bridge_ended(
+        state,
+        &ended(
+            WsBridgeEndReason::ServerClosed,
+            Some(TakeoverParty::Answerer),
+            None,
+            None,
+        ),
+    );
+    publish_ws_bridge_started(
+        state,
+        &started(
+            None,
+            Some(WsBridgeMode::Whisper),
+            Some(TakeoverParty::Offerer),
+        ),
+    );
+    publish_ws_bridge_ended(
+        state,
+        &ended(
+            WsBridgeEndReason::Restored,
+            None,
+            Some(WsBridgeMode::Whisper),
+            Some(TakeoverParty::Offerer),
+        ),
+    );
+    let (_caller, phone) = pair.published();
+    assert_eq!(phone.len(), 4, "{phone:?}");
+    assert_eq!(phone[0].1["party"], "answerer");
+    assert_eq!(phone[1].1["party"], "answerer");
+    assert_eq!(phone[1].1["unexpected"], true, "a stranded takeover");
+    for event in &phone[2..] {
+        assert!(event.1.get("party").is_none(), "{:?}", event.1);
+        assert_eq!(event.1["mode"], "whisper");
+        assert_eq!(event.1["whisper_to"], "offerer");
+    }
+    assert_eq!(phone[3].1["reason"], "restored");
+    assert_eq!(phone[3].1["unexpected"], false, "a join never strands");
 }
 
 /// Media starting on the pair's engine call reaches the leg it started on: the

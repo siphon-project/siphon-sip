@@ -24,7 +24,7 @@ use siphon_control_proto::sip::{
 };
 // The `bridge` verb's teardown policy is an argument of this facade, so it is
 // re-exported here rather than reached for through the proto crate.
-pub use siphon_control_proto::sip::{PeerHangupPolicy, PlayRepeat};
+pub use siphon_control_proto::sip::{BridgeJoinMode, BridgeParty, PeerHangupPolicy, PlayRepeat};
 use siphon_control_proto::verbs::MODULE_SIP;
 use siphon_control_proto::{ChannelSnapshot, EventFrame};
 
@@ -160,10 +160,14 @@ pub struct PlayOptions {
     pub gain_decibels: Option<i32>,
     /// Scope the prompt to one peer of an MPTY bridge (its To-tag).
     pub to_tag: Option<String>,
+    /// The party that hears it (the offerer when unset): the parked party of
+    /// a takeover. Toward the party a bot holds it is `invalid_state`.
+    pub party: Option<BridgeParty>,
 }
 
 impl PlayOptions {
     fn insert_into(&self, args: &mut serde_json::Map<String, serde_json::Value>) {
+        crate::stream::insert_party(args, self.party);
         if let Some(repeat) = self.repeat {
             args.insert("repeat".to_string(), json!(repeat));
         }
@@ -193,10 +197,13 @@ pub struct DtmfOptions {
     pub pause_ms: Option<u64>,
     /// Scope the tones to one peer of an MPTY bridge (its To-tag).
     pub to_tag: Option<String>,
+    /// The party that hears them, as [`PlayOptions::party`].
+    pub party: Option<BridgeParty>,
 }
 
 impl DtmfOptions {
     fn insert_into(&self, args: &mut serde_json::Map<String, serde_json::Value>) {
+        crate::stream::insert_party(args, self.party);
         if let Some(duration_ms) = self.duration_ms {
             args.insert("duration_ms".to_string(), json!(duration_ms));
         }
@@ -2914,6 +2921,114 @@ mod tests {
             lock(&recorder.calls)[0].args,
             json!({ "ws_uri": "wss://ai.example/agent", "mode": "bridge" })
         );
+    }
+
+    #[tokio::test]
+    async fn stream_start_names_the_party_a_bridge_takes_and_who_hears_a_whisper() {
+        let recorder = recorder(json!({ "channel": "ch1", "state": "bridged" }));
+        let transport: Arc<dyn CommandTransport> = recorder.clone();
+        let call = make_call(transport);
+        call.stream_start_with(
+            "wss://bot.example.com/s",
+            StreamOptions::bridge().party(BridgeParty::Answerer),
+        )
+        .await
+        .expect("stream_start");
+        call.stream_start_with("wss://bot.example.com/s", StreamOptions::join())
+            .await
+            .expect("join");
+        call.stream_start_with(
+            "wss://bot.example.com/s",
+            StreamOptions::whisper(BridgeParty::Offerer),
+        )
+        .await
+        .expect("whisper");
+        call.stream_stop_with(StreamMode::Join).await.expect("stop");
+        let calls = lock(&recorder.calls);
+        assert_eq!(
+            calls[0].args,
+            json!({ "ws_uri": "wss://bot.example.com/s", "mode": "bridge", "party": "answerer" })
+        );
+        assert_eq!(
+            calls[1].args,
+            json!({ "ws_uri": "wss://bot.example.com/s", "mode": "join" })
+        );
+        assert_eq!(
+            calls[2].args,
+            json!({ "ws_uri": "wss://bot.example.com/s", "mode": "join", "whisper_to": "offerer" })
+        );
+        assert_eq!(calls[3].args, json!({ "mode": "join" }));
+        assert_eq!(StreamMode::from_name("JOIN"), Some(StreamMode::Join));
+    }
+
+    #[tokio::test]
+    async fn play_dtmf_and_stop_name_the_party_that_hears_them() {
+        let recorder = recorder(json!({ "channel": "ch1" }));
+        let transport: Arc<dyn CommandTransport> = recorder.clone();
+        let call = make_call(transport);
+        let party = Some(BridgeParty::Offerer);
+        call.play(
+            PlaySource::tone("ringback"),
+            PlayOptions {
+                party,
+                ..PlayOptions::default()
+            },
+        )
+        .await
+        .expect("play");
+        call.dtmf(
+            "5",
+            DtmfOptions {
+                party,
+                ..DtmfOptions::default()
+            },
+        )
+        .await
+        .expect("dtmf");
+        call.stop_party(BridgeParty::Offerer).await.expect("stop");
+        call.play(PlaySource::tone("ringback"), PlayOptions::default())
+            .await
+            .expect("play");
+        let calls = lock(&recorder.calls);
+        assert_eq!(calls[0].args["party"], "offerer");
+        assert_eq!(calls[1].args["party"], "offerer");
+        assert_eq!(calls[1].args["digits"], "5");
+        assert_eq!(calls[2].args, json!({ "party": "offerer" }));
+        assert!(calls[3].args.get("party").is_none());
+    }
+
+    #[test]
+    fn bridge_events_carry_the_party_and_mode() {
+        let event = |kind: &str, payload: serde_json::Value| {
+            CallEvent::from_frame(EventFrame::new(
+                kind,
+                "ch1",
+                "ivr-app",
+                "call-uuid",
+                "sip@host",
+                payload,
+            ))
+        };
+        let started = event(
+            "WsBridgeStarted",
+            json!({ "from_tag": "a", "stream_id": "s", "ws_uri": "wss://bot.example.com/s",
+                    "sample_rate": 16000, "party": "answerer" }),
+        );
+        assert_eq!(
+            started
+                .ws_bridge_started()
+                .and_then(|payload| payload.party),
+            Some(BridgeParty::Answerer)
+        );
+        let ended = event(
+            "WsBridgeEnded",
+            json!({ "from_tag": "a", "stream_id": "s", "reason": "restored",
+                    "unexpected": false, "mode": "whisper", "whisper_to": "offerer" }),
+        );
+        let payload = ended.ws_bridge_ended().expect("typed");
+        assert_eq!(payload.mode, Some(BridgeJoinMode::Whisper));
+        assert_eq!(payload.whisper_to, Some(BridgeParty::Offerer));
+        assert!(!payload.unexpected);
     }
 
     #[tokio::test]

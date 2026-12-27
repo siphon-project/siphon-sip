@@ -28,6 +28,7 @@ import {
   sipEventKind,
 } from "./protocol";
 import type {
+  BridgeParty,
   ChannelSnapshot,
   DialBranchPayload,
   EventFrame,
@@ -1600,6 +1601,11 @@ export interface PlayOptions {
   gainDecibels?: number;
   /** Scope the prompt to one peer of an MPTY bridge (its To-tag). */
   toTag?: string;
+  /**
+   * The party that hears it (the offerer when unset): the parked party of a
+   * takeover. Toward the party a bot holds it rejects with `invalid_state`.
+   */
+  party?: BridgeParty;
 }
 
 /** Optional shaping for {@link Call.dtmf}. */
@@ -1612,6 +1618,8 @@ export interface DtmfOptions {
   pauseMs?: number;
   /** Scope the tones to one peer of an MPTY bridge (its To-tag). */
   toTag?: string;
+  /** The party that hears them, as {@link PlayOptions.party}. */
+  party?: BridgeParty;
 }
 
 /**
@@ -1620,9 +1628,11 @@ export interface DtmfOptions {
  * the call keeps relaying), a `"bridge"` is a takeover (the server becomes the
  * leg's far side and the call's own media path is unwired), and a `"split"`
  * streams both legs of an answered two-party call to one duplex stereo socket
- * and isolates the parties from each other (live translation).
+ * and isolates the parties from each other (live translation). A `"join"`
+ * adds a bot to the call that both parties hear, or one alone
+ * (`whisperTo`); it needs an engine that lists `ws_bridge_join`.
  */
-export type StreamMode = "tee" | "bridge" | "split";
+export type StreamMode = "tee" | "bridge" | "split" | "join";
 
 /** Options for {@link Call.streamStart}. */
 export interface StreamOptions {
@@ -1690,6 +1700,16 @@ export interface StreamOptions {
    * `unsupported_verb` on an engine that cannot carry it.
    */
   metadata?: Record<string, unknown>;
+  /**
+   * Bridge only: the party the takeover takes, `"offerer"` (default) or
+   * `"answerer"`, which needs an engine that lists `ws_takeover_party`
+   * (`unsupported_verb` otherwise, never the offerer taken instead). The other
+   * party is parked and hears what {@link Call.play} sends it with the same
+   * `party`.
+   */
+  party?: BridgeParty;
+  /** Join only: the party that hears the bot alone (a whisper). */
+  whisperTo?: BridgeParty;
 }
 
 /** The most bytes a bridge's `metadata` may take as compact JSON. */
@@ -1715,9 +1735,10 @@ function streamMetadataArg(metadata: unknown): Record<string, unknown> {
 /** Options for {@link Call.streamStop}. */
 export interface StreamStopOptions {
   /**
-   * Which stream to detach: `"tee"` (default, always sent), `"bridge"` or
-   * `"split"`. A split detach puts the direct path back between the parties
-   * without a re-INVITE and is idempotent.
+   * Which stream to detach: `"tee"` (default, always sent), `"bridge"`,
+   * `"split"` or `"join"`. A split detach puts the direct path back between
+   * the parties without a re-INVITE and is idempotent; a join detach takes
+   * the bot off the call, which keeps relaying.
    */
   mode?: StreamMode;
   /**
@@ -1755,6 +1776,9 @@ function playArgs(source: PlaySource, options?: PlayOptions): Record<string, unk
   if (options?.toTag !== undefined) {
     args.to_tag = options.toTag;
   }
+  if (options?.party !== undefined) {
+    args.party = options.party;
+  }
   return args;
 }
 
@@ -1771,6 +1795,9 @@ function dtmfArgs(digits: string, options?: DtmfOptions): Record<string, unknown
   }
   if (options?.toTag !== undefined) {
     args.to_tag = options.toTag;
+  }
+  if (options?.party !== undefined) {
+    args.party = options.party;
   }
   return args;
 }
@@ -2427,9 +2454,12 @@ export class Call {
     await this.play({ file });
   }
 
-  /** Stop the announcement currently playing on the A-leg media. */
-  async stop(): Promise<void> {
-    await this.sip(SipVerb.Stop, {});
+  /**
+   * Stop the announcement currently playing on the A-leg media, or toward
+   * `party` (the parked party of a takeover).
+   */
+  async stop(party?: BridgeParty): Promise<void> {
+    await this.sip(SipVerb.Stop, party === undefined ? {} : { party });
   }
 
   /**
@@ -2480,6 +2510,11 @@ export class Call {
    *   sampleRate: 16000,
    *   offererProfile: "denoise",
    * });
+   * // Hand the callee to a bot; the caller is parked and hears what
+   * // `play(source, { party: "offerer" })` sends it.
+   * await call.streamStart("wss://bot.example.com/agent", { mode: "bridge", party: "answerer" });
+   * // A coach only the caller hears; `streamStop({ mode: "join" })` ends it.
+   * await call.streamStart("wss://coach.example.com/s", { mode: "join", whisperTo: "offerer" });
    * // A takeover that tells the bot why it was connected, in its start frame.
    * await call.streamStart("wss://ai.example/agent", {
    *   mode: "bridge",
@@ -2530,6 +2565,12 @@ export class Call {
     }
     if (options?.metadata !== undefined) {
       args.metadata = streamMetadataArg(options.metadata);
+    }
+    if (options?.party !== undefined) {
+      args.party = options.party;
+    }
+    if (options?.whisperTo !== undefined) {
+      args.whisper_to = options.whisperTo;
     }
     await this.sip(SipVerb.StreamStart, args);
   }

@@ -962,6 +962,35 @@ describe("Call verbs map to the in-process-mirrored wire verbs", () => {
     ]);
   });
 
+  it("stream: a bridge names its party, a join who hears a whisper, and prompts their party", async () => {
+    const transport = new RecordingTransport();
+    const call = makeCall(transport);
+    await call.streamStart("wss://bot.example.com/s", { mode: "bridge", party: "answerer" });
+    await call.streamStart("wss://bot.example.com/s", { mode: "join" });
+    await call.streamStart("wss://bot.example.com/s", { mode: "join", whisperTo: "offerer" });
+    await call.streamStop({ mode: "join" });
+    await call.play({ tone: "ringback" }, { party: "offerer" });
+    await call.dtmf("5", { party: "offerer" });
+    await call.stop("offerer");
+    await call.stop();
+    const at = (args: Record<string, unknown>, verb: string) => ({
+      module: MODULE_SIP,
+      verb,
+      target: { channel: "ch1" },
+      args,
+    });
+    expect(transport.calls).toEqual([
+      at({ ws_uri: "wss://bot.example.com/s", mode: "bridge", party: "answerer" }, "stream_start"),
+      at({ ws_uri: "wss://bot.example.com/s", mode: "join" }, "stream_start"),
+      at({ ws_uri: "wss://bot.example.com/s", mode: "join", whisper_to: "offerer" }, "stream_start"),
+      at({ mode: "join" }, "stream_stop"),
+      at({ tone: "ringback", party: "offerer" }, "play"),
+      at({ digits: "5", party: "offerer" }, "dtmf"),
+      at({ party: "offerer" }, "stop"),
+      at({}, "stop"),
+    ]);
+  });
+
   it("stream: a bridge carries its metadata object as is, and a bad one never leaves", async () => {
     const transport = new RecordingTransport();
     const call = makeCall(transport);

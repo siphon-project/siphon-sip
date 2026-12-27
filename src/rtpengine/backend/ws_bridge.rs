@@ -4,6 +4,7 @@
 use super::MediaBackend;
 use crate::rtpengine::error::RtpEngineError;
 use crate::rtpengine::profile::NgFlags;
+use crate::rtpengine::ws_bridge_shape::WsBridgeShape;
 
 impl MediaBackend {
     /// [`MediaBackend::attach_ws_bridge`], handing the bot `metadata` (a JSON
@@ -21,10 +22,36 @@ impl MediaBackend {
         profile: Option<&NgFlags>,
         metadata: Option<&serde_json::Value>,
     ) -> Result<(), RtpEngineError> {
+        self.attach_ws_bridge_shaped(
+            call_id,
+            from_tag,
+            ws_uri,
+            profile,
+            metadata,
+            &WsBridgeShape::default(),
+        )
+        .await
+    }
+
+    /// [`MediaBackend::attach_ws_bridge_carrying`] taking the party
+    /// `shape.party` names, or joining the call (`shape.mode` `join` or
+    /// `whisper`). siphon-rtp only, and only an engine that lists the feature
+    /// the shape needs (`ws_takeover_party`, `ws_bridge_join`); refused with
+    /// nothing sent otherwise, since an engine that ignored the field would
+    /// take the offerer over.
+    pub async fn attach_ws_bridge_shaped(
+        &self,
+        call_id: &str,
+        from_tag: &str,
+        ws_uri: &str,
+        profile: Option<&NgFlags>,
+        metadata: Option<&serde_json::Value>,
+        shape: &WsBridgeShape,
+    ) -> Result<(), RtpEngineError> {
         match self {
             Self::SiphonRtp(client) => {
                 client
-                    .attach_ws_bridge_carrying(call_id, from_tag, ws_uri, profile, metadata)
+                    .attach_ws_bridge_shaped(call_id, from_tag, ws_uri, profile, metadata, shape)
                     .await
             }
             Self::RtpEngine(_) => Err(RtpEngineError::Unsupported {

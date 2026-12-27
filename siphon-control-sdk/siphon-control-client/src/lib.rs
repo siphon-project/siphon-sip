@@ -79,10 +79,11 @@ pub use stream_metadata::{StreamMetadata, StreamMetadataError, MAX_STREAM_METADA
 
 // Ergonomic top-level re-exports of the common SIP facade.
 pub use sip::{
-    AppEvent, AppEventStream, Call, CallEvent, CallStream, DialOffer, DialOptions, DialStrategy,
-    DialTarget, Dialing, DtmfOptions, PeerHangupPolicy, PlayOptions, PlaySource, RecordChannels,
-    RecordDirection, RecordFormat, RecordOptions, Recording, RecordingAccept, RouteTarget,
-    SipClient, SipServer, StreamChannels, StreamDirection, StreamMode, StreamOptions,
+    AppEvent, AppEventStream, BridgeJoinMode, BridgeParty, Call, CallEvent, CallStream, DialOffer,
+    DialOptions, DialStrategy, DialTarget, Dialing, DtmfOptions, PeerHangupPolicy, PlayOptions,
+    PlaySource, RecordChannels, RecordDirection, RecordFormat, RecordOptions, Recording,
+    RecordingAccept, RouteTarget, SipClient, SipServer, StreamChannels, StreamDirection,
+    StreamMode, StreamOptions,
 };
 
 // Re-export the wire contract so downstreams need only depend on this crate.

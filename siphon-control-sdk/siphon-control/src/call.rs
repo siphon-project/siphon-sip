@@ -14,7 +14,7 @@ use siphon_control_client::sip::{
 
 use crate::args::{
     build_play_source, extract_dial_offer, extract_dial_on_answer, extract_dial_strategy,
-    extract_dial_targets, extract_headers, extract_play_repeat, extract_privacy,
+    extract_dial_targets, extract_headers, extract_party, extract_play_repeat, extract_privacy,
     extract_record_channels, extract_record_direction, extract_record_format, extract_route_target,
     extract_source_options, extract_stream_channels, extract_stream_direction,
     extract_stream_metadata, extract_stream_mode, optional_media_flags, parse_peer_hangup,
@@ -936,10 +936,11 @@ impl Call {
     /// `repeat` is a total play count, or `"inf"` to play until stopped (music
     /// on hold; `stop` ends it). Any other value raises `ValueError`.
     /// `gain_decibels` plays louder (positive) or quieter (negative) by that
-    /// many decibels.
+    /// many decibels. `party` (`"offerer"`, the default, or `"answerer"`)
+    /// names who hears it: the parked party of a takeover.
     #[pyo3(signature = (
         file=None, db_id=None, blob=None, repeat=None, start_ms=None, duration_ms=None,
-        to_tag=None, *, tone=None, url=None, gain_decibels=None,
+        to_tag=None, *, tone=None, url=None, gain_decibels=None, party=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn play<'py>(
@@ -955,6 +956,7 @@ impl Call {
         tone: Option<String>,
         url: Option<String>,
         gain_decibels: Option<i32>,
+        party: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let source = build_play_source(file, db_id, blob, tone, url)?;
         let options = PlayOptions {
@@ -963,6 +965,7 @@ impl Call {
             duration_ms,
             gain_decibels,
             to_tag,
+            party: extract_party("party", party)?,
         };
         let call = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
@@ -978,17 +981,26 @@ impl Call {
         })
     }
 
-    /// Stop the announcement currently playing on the A-leg media.
-    fn stop<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+    /// Stop the announcement currently playing on the A-leg media, or toward
+    /// `party` (`"offerer"` or `"answerer"`).
+    #[pyo3(signature = (*, party=None))]
+    fn stop<'py>(&self, py: Python<'py>, party: Option<String>) -> PyResult<Bound<'py, PyAny>> {
+        let party = extract_party("party", party)?;
         let call = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            call.stop().await.map_err(to_pyerr)
+            match party {
+                Some(party) => call.stop_party(party).await,
+                None => call.stop().await,
+            }
+            .map_err(to_pyerr)
         })
     }
 
     /// Inject DTMF digits toward the A-leg (fire-and-forget). The optional
-    /// `duration_ms` / `volume_dbm0` / `pause_ms` / `to_tag` shape the tones.
-    #[pyo3(signature = (digits, duration_ms=None, volume_dbm0=None, pause_ms=None, to_tag=None))]
+    /// `duration_ms` / `volume_dbm0` / `pause_ms` / `to_tag` shape the tones;
+    /// `party` names who hears them, as on `play`.
+    #[pyo3(signature = (digits, duration_ms=None, volume_dbm0=None, pause_ms=None, to_tag=None, *, party=None))]
+    #[allow(clippy::too_many_arguments)]
     fn dtmf<'py>(
         &self,
         py: Python<'py>,
@@ -997,12 +1009,14 @@ impl Call {
         volume_dbm0: Option<i64>,
         pause_ms: Option<u64>,
         to_tag: Option<String>,
+        party: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let options = DtmfOptions {
             duration_ms,
             volume_dbm0,
             pause_ms,
             to_tag,
+            party: extract_party("party", party)?,
         };
         let call = self.inner.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
@@ -1057,6 +1071,16 @@ impl Call {
     ///   after a ``WsSplitEnded`` whose ``isolated`` is true the call stays
     ///   isolated and silent until ``await call.stream_stop(mode="split")``.
     ///
+    /// - ``"join"`` adds a bot to the call: both parties keep talking and hear
+    ///   it, or only the ``whisper_to`` party (``"offerer"`` or
+    ///   ``"answerer"``) for a whisper. It needs an engine that lists
+    ///   ``ws_bridge_join``; ``stream_stop(mode="join")`` ends it.
+    ///
+    /// ``party`` (``"bridge"`` only) is the party a takeover takes:
+    /// ``"offerer"`` (default) or ``"answerer"``, which needs an engine that
+    /// lists ``ws_takeover_party``. The other party is parked and hears what
+    /// ``play(party=...)`` sends it.
+    ///
     /// ``mode`` always goes on the wire, ``"tee"`` included, so a server whose
     /// default moved can never turn a transcription into a takeover.
     ///
@@ -1106,7 +1130,7 @@ impl Call {
     /// (``unsupported_verb``) rather than replacing the default tee, and a
     /// fifth tee ``invalid_state`` (``details["token"] == "ws-tee-limit"``).
     /// The tee's ``WsTeeStarted`` / ``WsTeeEnded`` carry it as ``stream_id``.
-    #[pyo3(signature = (ws_uri, direction=None, channels=None, *, mode="tee", sample_rate=None, profile=None, media_flags=None, offerer_profile=None, answerer_profile=None, metadata=None, stream_id=None))]
+    #[pyo3(signature = (ws_uri, direction=None, channels=None, *, mode="tee", sample_rate=None, profile=None, media_flags=None, offerer_profile=None, answerer_profile=None, metadata=None, stream_id=None, party=None, whisper_to=None))]
     #[allow(clippy::too_many_arguments)]
     fn stream_start<'py>(
         &self,
@@ -1122,8 +1146,12 @@ impl Call {
         answerer_profile: Option<String>,
         metadata: Option<Bound<'py, PyAny>>,
         stream_id: Option<String>,
+        party: Option<String>,
+        whisper_to: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let options = StreamOptions {
+            party: extract_party("party", party)?,
+            whisper_to: extract_party("whisper_to", whisper_to)?,
             mode: extract_stream_mode(mode)?,
             direction: extract_stream_direction(direction)?,
             channels: extract_stream_channels(channels)?,

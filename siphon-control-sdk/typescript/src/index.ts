@@ -118,6 +118,7 @@ export type {
   WsTeeEndedPayload,
   WsBridgeStartedPayload,
   WsBridgeEndedPayload,
+  BridgeParty,
   WsSplitChannel,
   WsSplitStartedPayload,
   WsSplitEndedPayload,

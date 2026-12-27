@@ -117,6 +117,17 @@ pub(super) fn report_under_leg(
     }
 }
 
+/// The token of an `answer` refused while a held call is handed back to its
+/// bridge (siphon-rtp 1.11.1): the engine asks for the answer again.
+pub(crate) const SECURE_RELEASE_IN_PROGRESS: &str = "secure-release-in-progress";
+
+/// How many times such an answer is sent again before its refusal is
+/// returned: with the doubling backoff, at most 350 ms on top of the answer.
+const SECURE_RELEASE_RETRIES: u32 = 3;
+
+/// The first wait before an answer is sent again; it doubles each time.
+const SECURE_RELEASE_FIRST_BACKOFF: std::time::Duration = std::time::Duration::from_millis(50);
+
 impl SiphonRtpClient {
     /// Send `command` under the per-call scope of the current task
     /// ([`in_frame_scope`]), or the node's outside one.
@@ -253,20 +264,48 @@ impl SiphonRtpClient {
     ) -> Result<Vec<u8>, RtpEngineError> {
         let framed = framed(scope);
         let scope = self.per_call_scope(framed.as_ref()).await?;
-        let result = self
-            .request_in(
-                scope,
-                Command::Answer {
-                    call_id: call_id.to_string(),
-                    from_tag: from_tag.to_string(),
-                    to_tag: to_tag.to_string(),
-                    sdp: String::from_utf8_lossy(sdp).into_owned(),
-                    profile: profile_flags_from_ng(flags),
-                    association,
-                },
-            )
-            .await?;
-        expect_sdp(result)
+        let command = Command::Answer {
+            call_id: call_id.to_string(),
+            from_tag: from_tag.to_string(),
+            to_tag: to_tag.to_string(),
+            sdp: String::from_utf8_lossy(sdp).into_owned(),
+            profile: profile_flags_from_ng(flags),
+            association,
+        };
+        let mut backoff = SECURE_RELEASE_FIRST_BACKOFF;
+        let mut attempt = 0;
+        loop {
+            let outcome = expect_sdp(self.request_in(scope, command.clone()).await?);
+            match &outcome {
+                // The engine is handing a held call back to its bridge and
+                // asks for the answer again: a short, bounded wait, never the
+                // refusal of a re-handshake that was only early.
+                Err(error)
+                    if error.refusal_token() == Some(SECURE_RELEASE_IN_PROGRESS)
+                        && attempt < SECURE_RELEASE_RETRIES =>
+                {
+                    attempt += 1;
+                    tracing::debug!(
+                        call_id,
+                        attempt,
+                        backoff_ms = backoff.as_millis() as u64,
+                        "answer refused while the held call goes back to its bridge; sending it again"
+                    );
+                    tokio::time::sleep(backoff).await;
+                    backoff *= 2;
+                }
+                Err(error) if error.is_secure_release_failed() => {
+                    tracing::error!(
+                        call_id,
+                        error = %error,
+                        "answer refused: the engine could not hand the held call back to its \
+                         bridge, so the new association was not installed"
+                    );
+                    return outcome;
+                }
+                _ => return outcome,
+            }
+        }
     }
 
     /// Send a `delete` under `scope` and drop the call's active-session entry.
@@ -609,3 +648,7 @@ impl SiphonRtpClientSet {
 #[cfg(test)]
 #[path = "per_call_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "secure_release_tests.rs"]
+mod secure_release_tests;

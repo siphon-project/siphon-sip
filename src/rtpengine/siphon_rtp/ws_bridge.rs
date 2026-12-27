@@ -10,12 +10,75 @@
 //! drop the field, so with metadata the attach is refused as unsupported with
 //! nothing sent. Without metadata the frame is the one every engine reads.
 
-use super::node_features::require_feature;
+use super::node_features::require_features;
 use super::*;
+use crate::rtpengine::ws_bridge_shape::WsBridgeShape;
+use siphon_rtp_proto::WsBridgeAttach;
 
 /// What `node_info.features` lists when the engine carries an attach's
 /// `metadata` into the bot's `start` frame.
 pub(crate) const WS_BRIDGE_METADATA_FEATURE: &str = "ws_bridge_metadata";
+
+/// What `node_info.features` lists when the engine takes over the answerer
+/// (`party: answerer`). An engine without it ignores the field and takes the
+/// offerer.
+pub(crate) const WS_TAKEOVER_PARTY_FEATURE: &str = "ws_takeover_party";
+
+/// What `node_info.features` lists when a bot can join a call (`mode: join`
+/// or `whisper`). An engine without it ignores the field and takes over the
+/// offerer.
+pub(crate) const WS_BRIDGE_JOIN_FEATURE: &str = "ws_bridge_join";
+
+/// The engine features an attach needs, each with the argument it serves.
+fn needed_features(
+    shape: &WsBridgeShape,
+    metadata: Option<&serde_json::Value>,
+) -> Vec<(&'static str, &'static str)> {
+    let mut needed = Vec::new();
+    if metadata.is_some() {
+        needed.push((WS_BRIDGE_METADATA_FEATURE, "attach_ws_bridge metadata"));
+    }
+    if shape.needs_party_feature() {
+        needed.push((WS_TAKEOVER_PARTY_FEATURE, "attach_ws_bridge party"));
+    }
+    if shape.needs_join_feature() {
+        needed.push((WS_BRIDGE_JOIN_FEATURE, "attach_ws_bridge mode"));
+    }
+    needed
+}
+
+/// The attach frame: the shape's fields only when they say something, so a
+/// plain takeover is the frame every engine reads.
+fn attach_frame(
+    call_id: &str,
+    from_tag: &str,
+    ws_uri: &str,
+    profile: Option<&NgFlags>,
+    metadata: Option<&serde_json::Value>,
+    shape: &WsBridgeShape,
+) -> WsBridgeAttach {
+    let mut attach = WsBridgeAttach::new(
+        call_id.to_string(),
+        from_tag.to_string(),
+        ws_uri.to_string(),
+    );
+    if let Some(profile) = profile {
+        attach = attach.with_profile(profile_flags_from_ng(profile));
+    }
+    if let Some(metadata) = metadata {
+        attach = attach.with_metadata(metadata.clone());
+    }
+    if let Some(party) = shape.party {
+        attach = attach.with_party(party);
+    }
+    if let Some(mode) = shape.wire_mode() {
+        attach = attach.with_mode(mode);
+    }
+    if let Some(whisper_to) = shape.whisper_to {
+        attach = attach.with_whisper_to(whisper_to);
+    }
+    attach
+}
 
 impl SiphonRtpClient {
     /// Attach or re-point a WebSocket takeover bridge, handing the bot
@@ -33,24 +96,47 @@ impl SiphonRtpClient {
         profile: Option<&NgFlags>,
         metadata: Option<&serde_json::Value>,
     ) -> Result<(), RtpEngineError> {
-        if metadata.is_some() {
-            require_feature(
+        self.attach_ws_bridge_shaped(
+            call_id,
+            from_tag,
+            ws_uri,
+            profile,
+            metadata,
+            &WsBridgeShape::default(),
+        )
+        .await
+    }
+
+    /// [`Self::attach_ws_bridge_carrying`] taking the party named by
+    /// `shape.party`, or joining the call (`shape.mode` `join` or `whisper`).
+    ///
+    /// A shape the engine would refuse is refused first, with nothing sent.
+    /// One `node_info` checks every feature the attach needs, and an engine
+    /// missing one is refused as unsupported, with nothing sent: an engine
+    /// without `ws_takeover_party` would take the offerer, one without
+    /// `ws_bridge_join` would take the offerer over instead of joining.
+    pub async fn attach_ws_bridge_shaped(
+        &self,
+        call_id: &str,
+        from_tag: &str,
+        ws_uri: &str,
+        profile: Option<&NgFlags>,
+        metadata: Option<&serde_json::Value>,
+        shape: &WsBridgeShape,
+    ) -> Result<(), RtpEngineError> {
+        shape.validate().map_err(|refusal| {
+            RtpEngineError::EngineError(format!("attach_ws_bridge: {}: {refusal}", refusal.token()))
+        })?;
+        let needed = needed_features(shape, metadata);
+        if !needed.is_empty() {
+            require_features(
                 self.request_in(None, Command::NodeInfo).await?,
-                WS_BRIDGE_METADATA_FEATURE,
-                "attach_ws_bridge metadata",
-                "siphon-rtp (needs an engine that lists ws_bridge_metadata)",
+                &needed,
+                "siphon-rtp (needs an engine that lists the feature)",
             )?;
         }
-        expect_ok(
-            self.request(Command::AttachWsBridge {
-                call_id: call_id.to_string(),
-                from_tag: from_tag.to_string(),
-                ws_uri: ws_uri.to_string(),
-                profile: profile.map(profile_flags_from_ng),
-                metadata: metadata.cloned(),
-            })
-            .await?,
-        )
+        let attach = attach_frame(call_id, from_tag, ws_uri, profile, metadata, shape);
+        expect_ok(self.request(Command::AttachWsBridge(attach)).await?)
     }
 }
 
@@ -69,11 +155,28 @@ impl SiphonRtpClientSet {
             .attach_ws_bridge_carrying(call_id, from_tag, ws_uri, profile, metadata)
             .await
     }
+
+    /// [`SiphonRtpClient::attach_ws_bridge_shaped`] on the instance owning
+    /// this call.
+    pub async fn attach_ws_bridge_shaped(
+        &self,
+        call_id: &str,
+        from_tag: &str,
+        ws_uri: &str,
+        profile: Option<&NgFlags>,
+        metadata: Option<&serde_json::Value>,
+        shape: &WsBridgeShape,
+    ) -> Result<(), RtpEngineError> {
+        self.select(call_id)
+            .attach_ws_bridge_shaped(call_id, from_tag, ws_uri, profile, metadata, shape)
+            .await
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rtpengine::ws_bridge_shape::{TakeoverParty, WsBridgeMode};
     use siphon_rtp_proto::{frame, Response};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -283,5 +386,164 @@ mod tests {
             }
             other => panic!("expected the engine's refusal, got {other:?}"),
         }
+    }
+
+    fn shape(
+        party: Option<TakeoverParty>,
+        mode: Option<WsBridgeMode>,
+        whisper_to: Option<TakeoverParty>,
+    ) -> WsBridgeShape {
+        WsBridgeShape {
+            party,
+            mode,
+            whisper_to,
+        }
+    }
+
+    async fn attach_shaped(
+        address: SocketAddr,
+        shape: &WsBridgeShape,
+    ) -> Result<(), RtpEngineError> {
+        client(address)
+            .attach_ws_bridge_shaped("call-1", "tag-a", "wss://bot.invalid/s", None, None, shape)
+            .await
+    }
+
+    /// A takeover of the answerer names it on the frame, on an engine that
+    /// lists `ws_takeover_party`; the call's offerer tag stays the frame's
+    /// `from_tag`.
+    #[tokio::test]
+    async fn an_answerer_takeover_names_the_party_on_an_engine_that_lists_it() {
+        let (address, mut capture) = spawn_engine(&["ws_takeover_party"], None).await;
+        attach_shaped(address, &shape(Some(TakeoverParty::Answerer), None, None))
+            .await
+            .expect("attach");
+        let frames = attaches(&mut capture);
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert_eq!(frames[0]["party"], "answerer");
+        assert_eq!(frames[0]["from_tag"], "tag-a");
+        assert!(frames[0].get("mode").is_none(), "{}", frames[0]);
+    }
+
+    /// An engine without `ws_takeover_party` would take the offerer: refused
+    /// as unsupported, naming the argument, and nothing is sent.
+    #[tokio::test]
+    async fn an_answerer_takeover_is_refused_by_an_engine_without_the_feature() {
+        let (address, mut capture) = spawn_engine(&["relay", "ws_bridge_join"], None).await;
+        let error = attach_shaped(address, &shape(Some(TakeoverParty::Answerer), None, None))
+            .await
+            .expect_err("refused");
+        assert!(
+            matches!(
+                error,
+                RtpEngineError::Unsupported {
+                    operation: "attach_ws_bridge party",
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert!(attaches(&mut capture).is_empty());
+    }
+
+    /// An explicit offerer needs no feature: every engine takes the offerer.
+    #[tokio::test]
+    async fn an_offerer_takeover_needs_no_feature() {
+        let (address, mut capture) = spawn_engine(&["relay"], None).await;
+        attach_shaped(address, &shape(Some(TakeoverParty::Offerer), None, None))
+            .await
+            .expect("attach");
+        let frames = attaches(&mut capture);
+        assert_eq!(frames[0]["party"], "offerer");
+    }
+
+    /// A join and a whisper go on the frame on an engine that lists
+    /// `ws_bridge_join`, the whisper with the party that hears the bot.
+    #[tokio::test]
+    async fn a_join_and_a_whisper_reach_the_frame() {
+        let (address, mut capture) = spawn_engine(&["ws_bridge_join"], None).await;
+        attach_shaped(address, &shape(None, Some(WsBridgeMode::Join), None))
+            .await
+            .expect("join");
+        attach_shaped(
+            address,
+            &shape(
+                None,
+                Some(WsBridgeMode::Whisper),
+                Some(TakeoverParty::Answerer),
+            ),
+        )
+        .await
+        .expect("whisper");
+        let frames = attaches(&mut capture);
+        assert_eq!(frames.len(), 2, "{frames:?}");
+        assert_eq!(frames[0]["mode"], "join");
+        assert!(frames[0].get("whisper_to").is_none());
+        assert!(frames[0].get("party").is_none());
+        assert_eq!(frames[1]["mode"], "whisper");
+        assert_eq!(frames[1]["whisper_to"], "answerer");
+    }
+
+    /// An engine without `ws_bridge_join` would take the offerer over instead
+    /// of joining: refused, naming the argument, nothing sent.
+    #[tokio::test]
+    async fn a_join_is_refused_by_an_engine_without_the_feature() {
+        let (address, mut capture) = spawn_engine(&["ws_takeover_party"], None).await;
+        let error = attach_shaped(address, &shape(None, Some(WsBridgeMode::Join), None))
+            .await
+            .expect_err("refused");
+        assert!(
+            matches!(
+                error,
+                RtpEngineError::Unsupported {
+                    operation: "attach_ws_bridge mode",
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert!(attaches(&mut capture).is_empty());
+    }
+
+    /// A shape the engine would refuse is refused first, with its token and
+    /// without even asking the engine what it lists.
+    #[tokio::test]
+    async fn a_shape_the_engine_would_refuse_is_refused_with_nothing_sent() {
+        let (address, mut capture) =
+            spawn_engine(&["ws_bridge_join", "ws_takeover_party"], None).await;
+        let error = attach_shaped(address, &shape(None, Some(WsBridgeMode::Whisper), None))
+            .await
+            .expect_err("refused");
+        assert_eq!(
+            error.refusal_token(),
+            Some("ws-takeover-whisper-to-missing")
+        );
+        let error = attach_shaped(
+            address,
+            &shape(
+                Some(TakeoverParty::Answerer),
+                Some(WsBridgeMode::Join),
+                None,
+            ),
+        )
+        .await
+        .expect_err("refused");
+        assert_eq!(error.refusal_token(), Some("ws-takeover-join-party"));
+        let frames: Vec<_> = std::iter::from_fn(|| capture.try_recv().ok()).collect();
+        assert!(frames.is_empty(), "{frames:?}");
+    }
+
+    /// The engine's own takeover refusal comes back with its token.
+    #[tokio::test]
+    async fn the_engines_party_refusal_comes_back_with_its_token() {
+        let (address, _capture) = spawn_engine(
+            &["ws_takeover_party"],
+            Some("attach_ws_bridge: ws-takeover-no-answerer: the call has no answerer"),
+        )
+        .await;
+        let error = attach_shaped(address, &shape(Some(TakeoverParty::Answerer), None, None))
+            .await
+            .expect_err("refused");
+        assert_eq!(error.refusal_token(), Some("ws-takeover-no-answerer"));
     }
 }

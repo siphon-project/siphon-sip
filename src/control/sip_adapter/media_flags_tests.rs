@@ -181,14 +181,16 @@ async fn a_bridge_refuses_a_bad_value_before_touching_the_call() {
 
 /// The `attach_ws_bridge` frame a bridge's flags go on the wire as.
 fn attach_ws_bridge_frame(profile: Option<&crate::rtpengine::NgFlags>) -> String {
-    serde_json::to_string(&siphon_rtp_proto::Command::AttachWsBridge {
-        call_id: "call-bridge".to_string(),
-        from_tag: "leg-a".to_string(),
-        ws_uri: "wss://ai.invalid/agent".to_string(),
-        profile: profile.map(crate::rtpengine::siphon_rtp::profile_flags_from_ng),
-        metadata: None,
-    })
-    .expect("the frame encodes")
+    let mut attach = siphon_rtp_proto::WsBridgeAttach::new(
+        "call-bridge".to_string(),
+        "leg-a".to_string(),
+        "wss://ai.invalid/agent".to_string(),
+    );
+    if let Some(profile) = profile {
+        attach = attach.with_profile(crate::rtpengine::siphon_rtp::profile_flags_from_ng(profile));
+    }
+    serde_json::to_string(&siphon_rtp_proto::Command::AttachWsBridge(attach))
+        .expect("the frame encodes")
 }
 
 fn voice_ai_answer() -> crate::rtpengine::NgFlags {

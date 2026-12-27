@@ -39,6 +39,10 @@ pub(super) struct SplitModel {
     events: Mutex<Vec<RtpEngineEvent>>,
     /// Refusal tokens for the next attaches, one each.
     refuse_next: Mutex<Vec<String>>,
+    /// The engine's other WebSocket stream: a bridge's party and mode, and
+    /// the prompts its takeover refuses. Kept here so the engine loop asks
+    /// one stream model what it refuses and keeps.
+    takeover: super::takeover::TakeoverModel,
 }
 
 impl SplitModel {
@@ -64,7 +68,7 @@ impl SplitModel {
     /// The engine's refusal of a split command.
     pub(super) fn refusal(&self, command: &Command, scope: &Option<String>) -> Option<String> {
         let Command::AttachWsSplit(attach) = command else {
-            return None;
+            return self.takeover.refusal(command, scope);
         };
         if let Ok(mut tokens) = self.refuse_next.lock() {
             if !tokens.is_empty() {
@@ -86,6 +90,7 @@ impl SplitModel {
 
     /// Keep what an accepted command changed, and the events it caused.
     pub(super) fn accepted(&self, command: &Command, scope: &Option<String>) {
+        self.takeover.accepted(command, scope);
         let (Ok(mut held), Ok(mut events)) = (self.held.lock(), self.events.lock()) else {
             return;
         };
@@ -175,4 +180,30 @@ fn ended(call_id: &str, split: HeldSplit, reason: WsSplitEndReason) -> RtpEngine
         stream_id: split.stream_id,
         reason: crate::rtpengine::siphon_rtp::ws_split_end_reason_name(reason),
     })
+}
+
+impl super::NativeTestEngine {
+    /// The `ws_split_started` and `ws_split_ended` the engine would have sent
+    /// since this was last asked, oldest first.
+    pub(crate) fn take_split_events(&self) -> Vec<RtpEngineEvent> {
+        self.split.take_events()
+    }
+
+    /// End the split on the unscoped `call_id` as the engine would on its own
+    /// (`reason`: the bot closed the socket, a failure): reported once, and the
+    /// call stays isolated until a detach.
+    pub(crate) fn end_split(&self, call_id: &str, reason: WsSplitEndReason) {
+        self.split.end(&None, call_id, reason);
+    }
+
+    /// Refuse the next `attach_ws_split` with `token`
+    /// (`ws-split-renegotiation`, ...).
+    pub(crate) fn refuse_next_split(&self, token: &str) {
+        self.split.refuse_next(token);
+    }
+
+    /// How many calls the engine holds isolated by a split.
+    pub(crate) fn split_count(&self) -> usize {
+        self.split.count()
+    }
 }

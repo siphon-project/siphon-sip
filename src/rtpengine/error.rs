@@ -36,23 +36,48 @@ pub enum RtpEngineError {
     },
 }
 
+/// The families of engine refusal tokens [`RtpEngineError::refusal_token`]
+/// reads.
+const REFUSAL_TOKEN_PREFIXES: &[&str] = &[
+    "ws-split-",
+    "ws-tee-",
+    "ws-takeover-",
+    "play-media-",
+    "play-dtmf-",
+    "secure-release-",
+];
+
 impl RtpEngineError {
     /// The refusal token of an engine refusal that carries one: the
     /// `ws-split-<reason>` an `attach_ws_split` (or an `answer` re-offered over
-    /// a split) is refused with, or the `ws-tee-<reason>` an `attach_ws_tee`
-    /// is (`ws-tee-stream-id`, `ws-tee-limit`), so a caller can branch on it
-    /// without parsing the text. The engine writes a refusal as `<verb>: <token>: <text>`; a
-    /// token is lowercase ASCII words joined by hyphens.
+    /// a split) is refused with, the `ws-tee-<reason>` an `attach_ws_tee`
+    /// is (`ws-tee-stream-id`, `ws-tee-limit`), the `ws-takeover-<reason>` of
+    /// an `attach_ws_bridge`, the `play-media-` / `play-dtmf-` refusal of a
+    /// prompt toward a party a bot holds, or the `secure-release-<reason>` an
+    /// `answer` gets while a held call goes back to its bridge, so a caller can
+    /// branch on it without parsing the text. The engine writes a refusal as
+    /// `<verb>: <token>: <text>`; a token is lowercase ASCII words joined by
+    /// hyphens.
     pub fn refusal_token(&self) -> Option<&str> {
         let RtpEngineError::EngineError(reason) = self else {
             return None;
         };
         reason.split(": ").find(|segment| {
-            (segment.starts_with("ws-split-") || segment.starts_with("ws-tee-"))
+            REFUSAL_TOKEN_PREFIXES
+                .iter()
+                .any(|prefix| segment.starts_with(prefix))
                 && segment
                     .bytes()
                     .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
         })
+    }
+
+    /// True when an `answer` was refused because the engine could not hand
+    /// a held call back to its bridge (`secure-release-failed`, siphon-rtp
+    /// 1.11.1): the new association was not installed and sending the answer
+    /// again would be refused the same way.
+    pub fn is_secure_release_failed(&self) -> bool {
+        self.refusal_token() == Some("secure-release-failed")
     }
 
     /// True when the error means "the engine has no such call" — the media
@@ -313,6 +338,38 @@ mod tests {
             RtpEngineError::Protocol("ws-split-seated".to_string()),
         ] {
             assert_eq!(error.refusal_token(), None, "{error}");
+        }
+    }
+
+    #[test]
+    fn takeover_prompt_and_secure_release_refusals_expose_their_tokens() {
+        for (reason, token) in [
+            (
+                "attach_ws_bridge: ws-takeover-no-answerer: the call has no answerer",
+                "ws-takeover-no-answerer",
+            ),
+            (
+                "attach_ws_bridge: ws-takeover-whisper-to-missing: a whisper needs whisper_to",
+                "ws-takeover-whisper-to-missing",
+            ),
+            (
+                "play-media-party-taken-over: this party is taken over by a WebSocket bot",
+                "play-media-party-taken-over",
+            ),
+            (
+                "play_dtmf: play-dtmf-party-taken-over: this party hears only the bot",
+                "play-dtmf-party-taken-over",
+            ),
+            (
+                "answer: secure-release-in-progress: the call is going back to its bridge",
+                "secure-release-in-progress",
+            ),
+        ] {
+            assert_eq!(
+                RtpEngineError::EngineError(reason.to_string()).refusal_token(),
+                Some(token),
+                "{reason}"
+            );
         }
     }
 

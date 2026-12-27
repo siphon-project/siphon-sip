@@ -2929,13 +2929,13 @@ mod tests {
 
     #[test]
     fn attach_ws_bridge_carries_the_ws_uri() {
-        let json = serde_json::to_value(Command::AttachWsBridge {
-            call_id: "call-bridge".into(),
-            from_tag: "leg-a".into(),
-            ws_uri: "wss://ai.invalid/session-1".into(),
-            profile: None,
-            metadata: None,
-        })
+        let json = serde_json::to_value(Command::AttachWsBridge(
+            siphon_rtp_proto::WsBridgeAttach::new(
+                "call-bridge".into(),
+                "leg-a".into(),
+                "wss://ai.invalid/session-1".into(),
+            ),
+        ))
         .expect("serialize attach_ws_bridge");
         assert_eq!(json["command"], "attach_ws_bridge");
         assert_eq!(json["ws_uri"], "wss://ai.invalid/session-1");
@@ -3006,12 +3006,13 @@ mod tests {
     /// that would silently hide a call whose media far side has gone away.
     #[test]
     fn an_unmodelled_bridge_end_reason_is_never_orderly() {
-        let mapped = convert_event(Event::WsBridgeEnded {
-            call_id: "c".into(),
-            from_tag: "t".into(),
-            stream_id: "s".into(),
-            reason: ProtoWsBridgeEndReason::TransportError,
-        });
+        let mapped = convert_event(Event::ws_bridge_ended(
+            "c".into(),
+            "t".into(),
+            "s".into(),
+            ProtoWsBridgeEndReason::TransportError,
+            None,
+        ));
         match mapped {
             RtpEngineEvent::WsBridgeEnded(ended) => {
                 assert!(ended.reason.is_unexpected());
@@ -3023,13 +3024,14 @@ mod tests {
 
     #[test]
     fn bridge_started_carries_the_negotiated_wire_shape() {
-        let mapped = convert_event(Event::WsBridgeStarted {
-            call_id: "c".into(),
-            from_tag: "t".into(),
-            stream_id: "s".into(),
-            ws_uri: "wss://ai.invalid/one".into(),
-            sample_rate: 16_000,
-        });
+        let mapped = convert_event(Event::ws_bridge_started(
+            "c".into(),
+            "t".into(),
+            "s".into(),
+            "wss://ai.invalid/one".into(),
+            16_000,
+            None,
+        ));
         match mapped {
             RtpEngineEvent::WsBridgeStarted(started) => {
                 assert_eq!(started.ws_uri, "wss://ai.invalid/one");

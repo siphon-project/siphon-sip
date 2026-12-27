@@ -514,9 +514,27 @@ pub(crate) fn extract_source_options(
 pub(crate) fn extract_stream_mode(mode: &str) -> PyResult<StreamMode> {
     StreamMode::from_name(mode).ok_or_else(|| {
         PyValueError::new_err(format!(
-            "stream mode must be \"tee\", \"bridge\" or \"split\", not {mode:?}"
+            "stream mode must be \"tee\", \"bridge\", \"split\" or \"join\", not {mode:?}"
         ))
     })
+}
+
+/// Parse a `party=` / `whisper_to=` argument: `"offerer"` or `"answerer"`.
+/// Anything else raises `ValueError` naming the argument, never read as the
+/// default party.
+pub(crate) fn extract_party(
+    argument: &str,
+    party: Option<String>,
+) -> PyResult<Option<siphon_control_client::BridgeParty>> {
+    party
+        .map(|name| {
+            siphon_control_client::BridgeParty::from_name(&name).ok_or_else(|| {
+                PyValueError::new_err(format!(
+                    "{argument} must be \"offerer\" or \"answerer\", not {name:?}"
+                ))
+            })
+        })
+        .transpose()
 }
 
 /// Parse `stream_start(direction=...)`.
