@@ -59,6 +59,12 @@ import type { ControlErrorCode } from "./errors";
 export interface ReplyError {
   code: ControlErrorCode;
   message: string;
+  /**
+   * Machine-readable fields beside the prose (the engine refusal `token`, the
+   * `argument` it is about, the bound it broke). Absent from a refusal with
+   * nothing to add.
+   */
+  details?: Record<string, unknown>;
 }
 
 /** A reply frame (siphon → client, `id` echoed). */

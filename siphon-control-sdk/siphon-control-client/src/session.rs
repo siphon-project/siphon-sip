@@ -166,16 +166,17 @@ impl CommandTransport for SessionCore {
 fn reply_to_result(reply: ReplyFrame) -> Result<serde_json::Value, ControlError> {
     match reply.status {
         ReplyStatus::Ok => Ok(reply.result.unwrap_or(serde_json::Value::Null)),
-        ReplyStatus::Error => {
-            let (code, message) = reply
-                .error
-                .map(|error| (error.code, error.message))
-                .unwrap_or((
-                    ControlErrorCode::ProtocolError,
-                    "error reply without an error body".to_string(),
-                ));
-            Err(ControlError::Command { code, message })
-        }
+        ReplyStatus::Error => Err(match reply.error {
+            Some(error) => ControlError::Command {
+                code: error.code,
+                message: error.message,
+                details: error.details,
+            },
+            None => ControlError::command(
+                ControlErrorCode::ProtocolError,
+                "error reply without an error body",
+            ),
+        }),
     }
 }
 
@@ -302,14 +303,69 @@ mod tests {
             error: Some(siphon_control_proto::ReplyError {
                 code: ControlErrorCode::NotFound,
                 message: "gone".into(),
+                details: None,
             }),
         };
         match reply_to_result(error) {
-            Err(ControlError::Command { code, message }) => {
-                assert_eq!(code, ControlErrorCode::NotFound);
-                assert_eq!(message, "gone");
+            Err(error @ ControlError::Command { .. }) => {
+                assert_eq!(error.code(), Some(ControlErrorCode::NotFound));
+                assert!(error.to_string().ends_with(": gone"), "{error}");
+                assert_eq!(error.details(), None);
+                assert_eq!(error.token(), None);
+                assert_eq!(error.argument(), None);
             }
             other => panic!("expected Command error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn reply_to_result_carries_the_details_of_a_refusal() {
+        let text = concat!(
+            r#"{"id":"3","type":"reply","status":"error","error":{"code":"invalid_state","#,
+            r#""message":"the engine refused the takeover","details":{"verb":"stream_start","#,
+            r#""token":"ws-takeover-party-mismatch","argument":"party"}}}"#,
+        );
+        let reply: ReplyFrame = serde_json::from_str(text).unwrap();
+        let error = reply_to_result(reply).unwrap_err();
+        assert_eq!(error.code(), Some(ControlErrorCode::InvalidState));
+        assert_eq!(
+            error.details(),
+            Some(&serde_json::json!({
+                "verb": "stream_start",
+                "token": "ws-takeover-party-mismatch",
+                "argument": "party",
+            }))
+        );
+        assert_eq!(error.token(), Some("ws-takeover-party-mismatch"));
+        assert_eq!(error.argument(), Some("party"));
+    }
+
+    #[test]
+    fn details_accessors_are_none_off_a_command_error() {
+        for error in [
+            ControlError::Closed,
+            ControlError::Handshake("no".into()),
+            ControlError::Timeout(std::time::Duration::from_secs(1)),
+        ] {
+            assert_eq!(error.details(), None, "{error}");
+            assert_eq!(error.token(), None, "{error}");
+            assert_eq!(error.argument(), None, "{error}");
+        }
+        // Details that are not an object, or name non-string fields, yield
+        // no token or argument rather than a guess.
+        let odd = ControlError::command_with_details(
+            ControlErrorCode::BadRequest,
+            "bad",
+            serde_json::json!({ "token": 7, "argument": ["party"] }),
+        );
+        assert!(odd.details().is_some());
+        assert_eq!(odd.token(), None);
+        assert_eq!(odd.argument(), None);
+        let scalar = ControlError::command_with_details(
+            ControlErrorCode::BadRequest,
+            "bad",
+            serde_json::json!("x"),
+        );
+        assert_eq!(scalar.token(), None);
     }
 }

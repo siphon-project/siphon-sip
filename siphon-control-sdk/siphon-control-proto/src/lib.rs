@@ -156,6 +156,12 @@ pub struct ReplyError {
     pub code: ControlErrorCode,
     /// Human-readable detail.
     pub message: String,
+    /// Stable machine-readable fields beside the prose, so a controller can
+    /// branch on a refusal without parsing English, e.g.
+    /// `{"verb": "stream_start", "token": "ws-takeover-party-mismatch",
+    /// "argument": "party"}`. Absent from a refusal with nothing to add.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<serde_json::Value>,
 }
 
 /// A reply frame (siphon → client, `id` echoed).
@@ -283,7 +289,11 @@ impl ControlResult {
                 frame_type: FrameType::Reply,
                 status: ReplyStatus::Error,
                 result: None,
-                error: Some(ReplyError { code, message }),
+                error: Some(ReplyError {
+                    code,
+                    message,
+                    details: None,
+                }),
             },
         }
     }
@@ -488,6 +498,36 @@ mod tests {
         let parsed: ReplyFrame = serde_json::from_str(&text).unwrap();
         assert_eq!(parsed, reply);
         assert!(!parsed.is_ok());
+    }
+
+    #[test]
+    fn an_error_reply_keeps_its_details() {
+        // The server's wire shape: `details` follows `message`, and is absent
+        // from a refusal with nothing to add. (The keys inside `details` are
+        // written sorted, the order serde_json re-emits a map in.)
+        let text = concat!(
+            r#"{"id":"c-8","type":"reply","status":"error","error":{"code":"invalid_state","#,
+            r#""message":"the engine refused the takeover","details":{"argument":"party","#,
+            r#""token":"ws-takeover-party-mismatch","verb":"stream_start"}}}"#,
+        );
+        let parsed: ReplyFrame = serde_json::from_str(text).unwrap();
+        let error = parsed.error.as_ref().unwrap();
+        assert_eq!(error.code, ControlErrorCode::InvalidState);
+        assert_eq!(
+            error.details,
+            Some(serde_json::json!({
+                "verb": "stream_start",
+                "token": "ws-takeover-party-mismatch",
+                "argument": "party",
+            }))
+        );
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), text);
+
+        let bare: ReplyFrame = serde_json::from_str(
+            r#"{"id":"c-9","type":"reply","status":"error","error":{"code":"not_found","message":"gone"}}"#,
+        )
+        .unwrap();
+        assert_eq!(bare.error.unwrap().details, None);
     }
 
     #[test]

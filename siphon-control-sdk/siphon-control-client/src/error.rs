@@ -12,12 +12,22 @@ use siphon_control_proto::ControlErrorCode;
 #[non_exhaustive]
 pub enum ControlError {
     /// The server rejected a command with a typed error reply.
+    ///
+    /// Non-exhaustive: match it with `ControlError::Command { code, .. }` and
+    /// build it with [`ControlError::command`] /
+    /// [`ControlError::command_with_details`].
     #[error("control command rejected ({code:?}): {message}")]
+    #[non_exhaustive]
     Command {
         /// The stable machine-readable error code from the reply.
         code: ControlErrorCode,
         /// The human-readable detail from the reply.
         message: String,
+        /// The reply's machine-readable `details` (the engine refusal `token`,
+        /// the `argument` it is about, the bound it broke), when it sent any.
+        /// Read the common fields with [`ControlError::token`] and
+        /// [`ControlError::argument`].
+        details: Option<serde_json::Value>,
     },
 
     /// The WebSocket upgrade was rejected before it opened (bad/missing token →
@@ -56,6 +66,55 @@ pub enum ControlError {
 }
 
 impl ControlError {
+    /// A command rejection without details.
+    pub fn command(code: ControlErrorCode, message: impl Into<String>) -> Self {
+        ControlError::Command {
+            code,
+            message: message.into(),
+            details: None,
+        }
+    }
+
+    /// A command rejection carrying the reply's machine-readable `details`.
+    pub fn command_with_details(
+        code: ControlErrorCode,
+        message: impl Into<String>,
+        details: serde_json::Value,
+    ) -> Self {
+        ControlError::Command {
+            code,
+            message: message.into(),
+            details: Some(details),
+        }
+    }
+
+    /// The reply's machine-readable `details`, when this is a command
+    /// rejection that carried any.
+    pub fn details(&self) -> Option<&serde_json::Value> {
+        match self {
+            ControlError::Command { details, .. } => details.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// `details.token`: the stable refusal token (for example an engine
+    /// refusal such as `ws-takeover-party-mismatch`), when present as a string.
+    pub fn token(&self) -> Option<&str> {
+        self.detail_str("token")
+    }
+
+    /// `details.argument`: the command argument the refusal is about, when
+    /// present as a string.
+    pub fn argument(&self) -> Option<&str> {
+        self.detail_str("argument")
+    }
+
+    fn detail_str(&self, field: &str) -> Option<&str> {
+        self.details()
+            .and_then(|details| details.get(field))
+            .and_then(serde_json::Value::as_str)
+    }
+
     /// The stable error code, when this error came from a server reply.
     ///
     /// Returns `None` for transport / handshake / local errors that never had a
