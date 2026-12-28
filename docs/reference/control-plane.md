@@ -491,7 +491,12 @@ same way every other verb does — never a hang:
   adds a bot to the call instead: both parties keep talking and both hear it.
   With `whisper_to` (`offerer` or `answerer`) only that party hears it, a
   coach the customer never hears. `stream_stop {mode: "join"}` takes it off
-  and the call relays on. A `party` or `whisper_to` that is neither name is
+  and the call relays on. A join reads only `ws_sample_rate` from `profile` /
+  `media_flags` (the bot hears a mono mix at that rate, else the higher of
+  the two parties' rates); the processing settings a takeover bot uses
+  (`echo_*`, `noise_suppression`, `ws_vad*`, `ws_barge_in`) are refused
+  with the engine token `ws-takeover-join-profile`, so send a join the raw
+  bot profile, not the takeover's. A `party` or `whisper_to` that is neither name is
   `bad_request` with `details: {verb, argument, reason: "invalid_value"}`: it
   is never read as the default (an unknown `party` was ignored before, and the
   offerer taken). `party` on a join, `whisper_to` on a bridge, and either on
