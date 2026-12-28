@@ -42,14 +42,17 @@ async def _reply_ok(websocket, frame_id, result):
     )
 
 
-async def _reply_error(websocket, frame_id, code, message):
+async def _reply_error(websocket, frame_id, code, message, details=None):
+    error = {"code": code, "message": message}
+    if details is not None:
+        error["details"] = details
     await websocket.send(
         json.dumps(
             {
                 "id": frame_id,
                 "type": "reply",
                 "status": "error",
-                "error": {"code": code, "message": message},
+                "error": error,
             }
         )
     )
@@ -86,6 +89,18 @@ async def _stub_handler(websocket):
             )
         elif verb == "boom":
             await _reply_error(websocket, frame_id, "not_found", "no such channel")
+        elif verb == "refuse_with_details":
+            await _reply_error(
+                websocket,
+                frame_id,
+                "invalid_state",
+                "the engine refused the takeover",
+                {
+                    "verb": "stream_start",
+                    "token": "ws-takeover-party-mismatch",
+                    "argument": "party",
+                },
+            )
         elif verb in ("stream_start", "stream_stop"):
             await _reply_error(
                 websocket,
@@ -287,6 +302,38 @@ def test_command_roundtrip_and_typed_error():
             with pytest.raises(ControlError) as excinfo:
                 await client.command("boom", module="sip", target={"channel": "ch1"})
             assert excinfo.value.code == "not_found"
+
+            client.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_typed_error_carries_details_token_and_argument():
+    async def scenario():
+        async with _serve_stub() as url:
+            client = ControlClient(app=APP, token=TOKEN, url=url)
+            await client.connect()
+
+            with pytest.raises(ControlError) as excinfo:
+                await client.command(
+                    "refuse_with_details", module="sip", target={"channel": "ch1"}
+                )
+            error = excinfo.value
+            assert error.code == "invalid_state"
+            assert error.details == {
+                "verb": "stream_start",
+                "token": "ws-takeover-party-mismatch",
+                "argument": "party",
+            }
+            assert error.token == "ws-takeover-party-mismatch"
+            assert error.argument == "party"
+
+            # A refusal without details carries None in all three.
+            with pytest.raises(ControlError) as excinfo:
+                await client.command("boom", module="sip", target={"channel": "ch1"})
+            assert excinfo.value.details is None
+            assert excinfo.value.token is None
+            assert excinfo.value.argument is None
 
             client.shutdown()
 

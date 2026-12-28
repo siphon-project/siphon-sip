@@ -407,7 +407,7 @@ async fn error_reply_maps_to_typed_control_error() {
         )
         .await
     {
-        Err(ControlError::Command { code, message }) => {
+        Err(ControlError::Command { code, message, .. }) => {
             assert_eq!(code, ControlErrorCode::NotFound);
             assert_eq!(message, "no such channel");
         }

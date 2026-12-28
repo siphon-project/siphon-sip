@@ -20,7 +20,7 @@ export interface CommandFrameLike {
 /** A reply body the stub returns for a command (`undefined` = deliberately drop). */
 export type ReplyBody =
   | { status: "ok"; result?: unknown }
-  | { status: "error"; error: { code: string; message: string } };
+  | { status: "error"; error: { code: string; message: string; details?: unknown } };
 
 export interface StubOptions {
   /** Reject the upgrade unless the bearer token matches this (per-call-connect style). */

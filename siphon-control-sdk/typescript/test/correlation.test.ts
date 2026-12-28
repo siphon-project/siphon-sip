@@ -50,6 +50,58 @@ describe("request/reply correlation over a live socket", () => {
     client.shutdown();
   });
 
+  it("carries a refusal's details with typed token and argument", async () => {
+    stub = await ControlStub.start({
+      onCommand: (frame) => {
+        if (frame.verb === "stream_start") {
+          return {
+            status: "error",
+            error: {
+              code: "invalid_state",
+              message: "the engine refused the takeover",
+              details: {
+                verb: "stream_start",
+                token: "ws-takeover-party-mismatch",
+                argument: "party",
+              },
+            },
+          };
+        }
+        return { status: "error", error: { code: "not_found", message: "no such channel" } };
+      },
+    });
+
+    const client = await ControlClient.connect({ url: stub.url(), app: "ivr-app", token: "t" });
+
+    const refused = await client
+      .command("sip", "stream_start", { channel: "ch1" }, { mode: "bridge", party: "answerer" })
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+    expect(refused).toBeInstanceOf(ControlError);
+    const withDetails = refused as ControlError;
+    expect(withDetails.code).toBe("invalid_state");
+    expect(withDetails.details).toEqual({
+      verb: "stream_start",
+      token: "ws-takeover-party-mismatch",
+      argument: "party",
+    });
+    expect(withDetails.token).toBe("ws-takeover-party-mismatch");
+    expect(withDetails.argument).toBe("party");
+
+    const bare = (await client.command("sip", "hangup", { channel: "ch1" }, {}).then(
+      () => undefined,
+      (error: unknown) => error,
+    )) as ControlError;
+    expect(bare.code).toBe("not_found");
+    expect(bare.details).toBeUndefined();
+    expect(bare.token).toBeUndefined();
+    expect(bare.argument).toBeUndefined();
+
+    client.shutdown();
+  });
+
   it("times out when no reply arrives within the window", async () => {
     stub = await ControlStub.start({
       onCommand: (frame) => (frame.verb === "slow" ? undefined : { status: "ok", result: {} }),

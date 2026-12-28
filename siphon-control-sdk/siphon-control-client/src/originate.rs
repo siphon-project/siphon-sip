@@ -748,10 +748,10 @@ fn placed_call(
 }
 
 fn channel_in_use(channel: &str) -> ControlError {
-    ControlError::Command {
-        code: ControlErrorCode::Conflict,
-        message: format!("channel {channel} is already live on this client"),
-    }
+    ControlError::command(
+        ControlErrorCode::Conflict,
+        format!("channel {channel} is already live on this client"),
+    )
 }
 
 /// Build and send an `originate`, split from [`SipClient::originate`] so the
@@ -902,10 +902,10 @@ mod tests {
                 .handle_client_event(ClientEvent::Event(self.event.clone()), &commander);
             let reply = match &self.reply {
                 Ok(result) => Ok(result.clone()),
-                Err(_) => Err(ControlError::Command {
-                    code: ControlErrorCode::NotFound,
-                    message: "no route".to_string(),
-                }),
+                Err(_) => Err(ControlError::command(
+                    ControlErrorCode::NotFound,
+                    "no route",
+                )),
             };
             Box::pin(async move { reply })
         }

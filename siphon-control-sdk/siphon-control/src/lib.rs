@@ -166,7 +166,7 @@ pyo3::create_exception!(
     siphon_control,
     ControlError,
     PyException,
-    "Raised when a control command is rejected (carrying a stable `.code`) or the connection fails."
+    "Raised when a control command is rejected or the connection fails.\n\nA rejection carries a stable `.code` (e.g. \"invalid_state\"), the reply's machine-readable `.details` dict, and the two fields a controller most often branches on, `.token` (e.g. \"ws-takeover-party-mismatch\") and `.argument` (e.g. \"party\"). Each is None when the reply did not send it, and all four are None for a connection failure."
 );
 
 // ---------------------------------------------------------------------------
@@ -202,7 +202,8 @@ fn code_to_str(code: ControlErrorCode) -> Option<String> {
         .and_then(|value| value.as_str().map(str::to_string))
 }
 
-/// Map a client error to the Python `ControlError` exception, attaching `.code`.
+/// Map a client error to the Python `ControlError` exception, attaching `.code`,
+/// `.details`, `.token` and `.argument`.
 ///
 /// Called from inside `future_into_py` futures, i.e. on the tokio runtime, so
 /// it can run after the interpreter has gone — attaching to set `.code` has to
@@ -211,10 +212,23 @@ fn code_to_str(code: ControlErrorCode) -> Option<String> {
 /// lazily, so returning it re-enters nothing.
 pub(crate) fn to_pyerr(error: ClientError) -> PyErr {
     let code = error.code().and_then(code_to_str);
+    let details = error.details().cloned();
+    let token = error.token().map(str::to_string);
+    let argument = error.argument().map(str::to_string);
     let message = error.to_string();
     let err = ControlError::new_err(message);
     attach_if_running(|py| {
-        let _ = err.value(py).setattr("code", code);
+        let value = err.value(py);
+        let _ = value.setattr("code", code);
+        let details = match details.as_ref() {
+            // A details value that cannot be rendered is left as None rather
+            // than losing the exception it rides on.
+            Some(details) => json_to_py(py, details).ok(),
+            None => None,
+        };
+        let _ = value.setattr("details", details);
+        let _ = value.setattr("token", token);
+        let _ = value.setattr("argument", argument);
     });
     err
 }

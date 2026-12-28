@@ -105,7 +105,7 @@ export class Session implements CommandTransport {
       } else {
         const code = frame.error?.code ?? "protocol_error";
         const message = frame.error?.message ?? "error reply without an error body";
-        pending.reject(ControlError.command(code, message));
+        pending.reject(ControlError.command(code, message, replyDetails(frame.error?.details)));
       }
     } else {
       this.eventSink(frame);
@@ -148,4 +148,11 @@ export class Session implements CommandTransport {
     }
     return new Promise((resolve) => this.closeWaiters.push(resolve));
   }
+}
+
+/** A reply's `details` when it is a JSON object; anything else is dropped. */
+function replyDetails(details: unknown): Record<string, unknown> | undefined {
+  return typeof details === "object" && details !== null && !Array.isArray(details)
+    ? (details as Record<string, unknown>)
+    : undefined;
 }

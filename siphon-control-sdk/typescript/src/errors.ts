@@ -45,17 +45,29 @@ export class ControlError extends Error {
   readonly code?: ControlErrorCode;
   /** The HTTP status of a rejected upgrade, present only for `unauthorized`. */
   readonly status?: number;
+  /**
+   * The reply's machine-readable `details`, present only for a `command`
+   * rejection that sent any.
+   */
+  readonly details?: Record<string, unknown>;
+  /** `details.token`: the stable refusal token (e.g. `"ws-takeover-party-mismatch"`), when a string. */
+  readonly token?: string;
+  /** `details.argument`: the command argument the refusal is about (e.g. `"party"`), when a string. */
+  readonly argument?: string;
 
   constructor(
     kind: ControlErrorKind,
     message: string,
-    options?: { code?: ControlErrorCode; status?: number },
+    options?: { code?: ControlErrorCode; status?: number; details?: Record<string, unknown> },
   ) {
     super(message);
     this.name = "ControlError";
     this.kind = kind;
     this.code = options?.code;
     this.status = options?.status;
+    this.details = options?.details;
+    this.token = detailString(options?.details, "token");
+    this.argument = detailString(options?.details, "argument");
     // Restore the prototype chain across the transpiled `extends Error`.
     Object.setPrototypeOf(this, ControlError.prototype);
   }
@@ -69,10 +81,15 @@ export class ControlError extends Error {
     return this.kind === "command" && this.code === "unsupported_verb";
   }
 
-  /** A server `status:"error"` reply. */
-  static command(code: ControlErrorCode, message: string): ControlError {
+  /** A server `status:"error"` reply, with its `details` when it sent any. */
+  static command(
+    code: ControlErrorCode,
+    message: string,
+    details?: Record<string, unknown>,
+  ): ControlError {
     return new ControlError("command", `control command rejected (${code}): ${message}`, {
       code,
+      details,
     });
   }
 
@@ -109,4 +126,13 @@ export class ControlError extends Error {
   static config(detail: string): ControlError {
     return new ControlError("config", `configuration error: ${detail}`);
   }
+}
+
+/** A string field of a reply's `details`, or undefined when absent or not a string. */
+function detailString(
+  details: Record<string, unknown> | undefined,
+  field: string,
+): string | undefined {
+  const value = details?.[field];
+  return typeof value === "string" ? value : undefined;
 }
