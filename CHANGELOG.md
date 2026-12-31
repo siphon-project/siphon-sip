@@ -13,6 +13,8 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+## [1.32.0] — 2026-12-31
+
 ### Added
 
 - Control SDKs 0.25.0: a rejected command carries the reply's machine-readable `details`, so a controller can branch on an engine refusal without matching the message text. Rust `ControlError::details()`, `token()` (`details.token`, e.g. `ws-takeover-party-mismatch`) and `argument()` (`details.argument`, e.g. `party`), plus `ControlError::command` / `command_with_details`; Python `ControlError.details` / `.token` / `.argument`; TypeScript `ControlError.details` / `.token` / `.argument`. Each is empty when the reply sent no details. **BREAKING (Rust SDK):** `ControlError::Command` is `#[non_exhaustive]` and has a `details` field, so match it as `ControlError::Command { code, .. }` and build it with `ControlError::command`; `ReplyError` in `siphon-control-proto` has a `details` field, so a struct literal needs `details: None`.
