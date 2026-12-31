@@ -814,6 +814,21 @@ impl MediaSessionStore {
         }
     }
 
+    /// Record that the media engine joined a leg into `call_id`'s engine call
+    /// `engine_call_id` keeping the leg `kept_tag` names (siphon-rtp
+    /// `join_leg`). The engine collapses a two-leg call to that one leg, whose
+    /// tag is the call's from-tag from then on: a later re-offer, `unjoin_leg`
+    /// or second join names it by that tag, and the released party is no
+    /// longer on it. A session on another engine call is left alone.
+    pub fn collapse_to_kept_leg(&self, call_id: &str, engine_call_id: &str, kept_tag: &str) {
+        if let Some(mut entry) = self.sessions.get_mut(call_id) {
+            if entry.rtpengine_id() == engine_call_id {
+                entry.from_tag = kept_tag.to_string();
+                entry.to_tag = None;
+            }
+        }
+    }
+
     /// Record the caller's answer to a delayed offer (RFC 3264 §4) on the
     /// session the callee's offer created, and name the two parties in the
     /// order every other session does: the caller on
@@ -1037,6 +1052,28 @@ mod tests {
         assert!(!side("pins_the_offerer", ProfileHalf::Answer).pins_ingress(&registry));
         // A profile the registry does not carry pins nothing.
         assert!(!side("no_such_profile", ProfileHalf::Offer).pins_ingress(&registry));
+    }
+
+    #[test]
+    fn a_join_collapses_the_hosts_session_to_the_leg_it_kept() {
+        let store = MediaSessionStore::new();
+        let mut relay = make_session("call-1");
+        relay.to_tag = Some("tag-b".to_string());
+        store.insert(relay);
+        // A join on another engine call changes nothing here.
+        store.collapse_to_kept_leg("call-1", "other-engine-call", "tag-b");
+        let unchanged = store.get("call-1").expect("the session");
+        assert_eq!(
+            (unchanged.from_tag.as_str(), unchanged.to_tag.as_deref()),
+            ("tag-a", Some("tag-b"))
+        );
+        // Keeping the answerer: its tag is the call's from-tag from then on.
+        store.collapse_to_kept_leg("call-1", "call-1", "tag-b");
+        let kept = store.get("call-1").expect("the session");
+        assert_eq!((kept.from_tag.as_str(), kept.to_tag), ("tag-b", None));
+        // An unknown call is a no-op.
+        store.collapse_to_kept_leg("call-2", "call-2", "tag-a");
+        assert!(store.get("call-2").is_none());
     }
 
     #[test]

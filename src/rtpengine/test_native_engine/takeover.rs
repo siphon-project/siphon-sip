@@ -153,6 +153,9 @@ pub(super) fn stream_record(
         Command::AttachWsBridge(_) | Command::DetachWsBridge { .. } | Command::PlayDtmf { .. } => {
             Some((TakeoverModel::record(command), None, false, true))
         }
+        Command::JoinLeg { .. } | Command::UnjoinLeg { .. } => {
+            Some((super::join::JoinModel::record(command), None, false, true))
+        }
         _ => None,
     }
 }

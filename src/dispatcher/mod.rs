@@ -188,6 +188,8 @@ mod control_bridge_elsewhere_tests;
 #[cfg(test)]
 mod control_bridge_ingress_tests;
 #[cfg(test)]
+mod control_bridge_join_tests;
+#[cfg(test)]
 mod control_bridge_media_tests;
 #[cfg(test)]
 mod control_bridge_relay_tests;

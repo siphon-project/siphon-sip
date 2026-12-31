@@ -9,8 +9,9 @@
 //! credentials and an unchanged fingerprint, so the browser keeps its old
 //! association: it has no RFC 8842 `tls-id` to tell a new one by. ICE restarts
 //! and nominates a pair, nothing keys the new call, and the bridge forms with
-//! no audio. Until the engine can join two calls in place, such a bridge is
-//! refused before anything moves.
+//! no audio. Where the engine lists `join_leg` the browser's leg is joined
+//! into the other leg's call in place instead ([`join_plan`], and
+//! `bridge_join`); elsewhere such a bridge is refused before anything moves.
 
 use super::bridge::BridgeLegSnapshot;
 
@@ -48,8 +49,49 @@ pub(crate) fn reanchor_refusal(
 /// endpoint description is a browser's (`UDP/TLS/RTP/SAVPF` with ICE and a
 /// fingerprint on the audio section, read by the same test `webrtc: auto`
 /// uses). A desk phone keyed with SDES, or plain RTP, has no DTLS to lose.
-fn ends_dtls_on_engine(leg: &BridgeLegSnapshot) -> bool {
+pub(super) fn ends_dtls_on_engine(leg: &BridgeLegSnapshot) -> bool {
     leg.media.is_some() && crate::rtpengine::webrtc_auto::offer_is_webrtc(&leg.last_sdp)
+}
+
+/// The join that bridges `anchor` and `peer` in place when
+/// [`reanchor_refusal`] named `lender_sip_call_id`: that leg (the browser) is
+/// lent into the other leg's engine call. `None` when the two cannot be
+/// joined, and the bridge is refused as before:
+///
+/// - the lender must sit alone on an engine call of its own that the engine
+///   answered or offered itself (`relaying` false): the engine lends only a
+///   single-leg call's leg;
+/// - the host must name an engine call and its own tag on it: a leg whose own
+///   session an earlier bridge retired has neither.
+///
+/// The host's tag is the leg that stays when the host relays two parties
+/// (the anchor of a parted bridge is its session's `from_tag` party).
+pub(super) fn join_plan(
+    anchor: &BridgeLegSnapshot,
+    peer: &BridgeLegSnapshot,
+    lender_sip_call_id: &str,
+) -> Option<crate::b2bua::bridge::JoinedMedia> {
+    let (lender, host) = if anchor.sip_call_id == lender_sip_call_id {
+        (anchor, peer)
+    } else {
+        (peer, anchor)
+    };
+    let lender_media = lender
+        .media
+        .as_ref()
+        .filter(|media| !media.relaying && !media.media_call_id.is_empty())?;
+    let host_media = host
+        .media
+        .as_ref()
+        .filter(|media| !media.media_call_id.is_empty() && !media.from_tag.is_empty())?;
+    Some(crate::b2bua::bridge::JoinedMedia {
+        host_sip_call_id: host.sip_call_id.clone(),
+        host_media_call_id: host_media.media_call_id.clone(),
+        host_from_tag: host_media.from_tag.clone(),
+        lender_sip_call_id: lender.sip_call_id.clone(),
+        lender_media_call_id: lender_media.media_call_id.clone(),
+        lender_from_tag: lender_media.from_tag.clone(),
+    })
 }
 
 #[cfg(test)]
@@ -190,6 +232,64 @@ mod tests {
         let anchor = leg("browser", BROWSER, None);
         let peer = leg("other-browser", BROWSER, None);
         assert_eq!(reanchor_refusal(&anchor, &peer, false), None);
+    }
+
+    #[test]
+    fn a_browser_peer_is_lent_into_the_anchors_own_call() {
+        let anchor = leg("caller", DESK_PHONE, Some(media("caller", false)));
+        let peer = leg("browser", BROWSER, Some(media("browser", false)));
+        let plan = join_plan(&anchor, &peer, "browser").expect("joinable");
+        assert_eq!(plan.lender_sip_call_id, "browser");
+        assert_eq!(plan.lender_media_call_id, "browser");
+        assert_eq!(plan.lender_from_tag, "browser-tag");
+        assert_eq!(plan.host_sip_call_id, "caller");
+        assert_eq!(plan.host_media_call_id, "caller");
+        assert_eq!(plan.host_from_tag, "caller-tag");
+        assert_eq!(
+            plan.engine_leg_of("browser"),
+            Some(("browser", "browser-tag"))
+        );
+        assert_eq!(plan.engine_leg_of("caller"), Some(("caller", "caller-tag")));
+        assert_eq!(plan.engine_leg_of("someone-else"), None);
+    }
+
+    #[test]
+    fn a_relaying_anchor_hosts_the_join_keeping_its_own_leg() {
+        let anchor = leg("caller", DESK_PHONE, Some(media("pair", true)));
+        let peer = leg("browser", BROWSER, Some(media("browser", false)));
+        let plan = join_plan(&anchor, &peer, "browser").expect("joinable");
+        assert_eq!(plan.host_media_call_id, "pair");
+        assert_eq!(plan.host_from_tag, "pair-tag");
+    }
+
+    #[test]
+    fn a_browser_anchor_is_lent_into_the_peers_call() {
+        let anchor = leg("browser", BROWSER, Some(media("browser", false)));
+        let peer = leg("desk", DESK_PHONE, Some(media("desk", false)));
+        let plan = join_plan(&anchor, &peer, "browser").expect("joinable");
+        assert_eq!(plan.lender_sip_call_id, "browser");
+        assert_eq!(plan.host_sip_call_id, "desk");
+        assert_eq!(plan.host_media_call_id, "desk");
+    }
+
+    #[test]
+    fn a_lender_on_a_relay_or_a_host_with_no_engine_call_cannot_be_joined() {
+        // The browser sits on another pair's relay: the engine lends only a
+        // single-leg call's leg.
+        let anchor = leg("caller", DESK_PHONE, Some(media("caller", false)));
+        let peer = leg("browser", BROWSER, Some(media("other-pair", true)));
+        assert_eq!(join_plan(&anchor, &peer, "browser"), None);
+        // The host's own session was retired by an earlier bridge: there is
+        // no engine call or tag to join into.
+        let anchor = leg("browser", BROWSER, Some(media("browser", false)));
+        let mut retired = media("desk", false);
+        retired.media_call_id.clear();
+        retired.from_tag.clear();
+        let peer = leg("desk", DESK_PHONE, Some(retired));
+        assert_eq!(join_plan(&anchor, &peer, "browser"), None);
+        // No engine session on the host at all.
+        let peer = leg("desk", DESK_PHONE, None);
+        assert_eq!(join_plan(&anchor, &peer, "browser"), None);
     }
 
     #[test]

@@ -60,6 +60,17 @@ pub(crate) async fn bridge_offered_with_state(
             "the legs are media-anchored but no media backend is configured".to_string(),
         )
     })?;
+    // A browser caller would be re-INVITEd from the phone's allocation, a call
+    // other than its own, and left silent (see `bridge_reanchor`): it is
+    // joined into the allocation in place instead, where the engine can, and
+    // refused before anything moves where it cannot.
+    let lends_caller = super::bridge_reanchor::ends_dtls_on_engine(&anchor);
+    if lends_caller && !backend.supports_join_leg(&offered.media_call_id).await {
+        return Err(crate::b2bua::bridge::BridgeRefusal::WebrtcPeerReanchor {
+            id: anchor.sip_call_id.clone(),
+        }
+        .into_bridge_error());
+    }
     let (peer_answer_tag, peer_answer, peer_offer) = state
         .call_actors
         .get_call(&peer.internal_call_id)
@@ -121,10 +132,11 @@ pub(crate) async fn bridge_offered_with_state(
         },
         &offered.media_call_id,
     );
-    for step in teardown
-        .iter()
-        .filter(|step| !matches!(step, MediaStep::Offer { .. } | MediaStep::Reoffer { .. }))
-    {
+    // A tee is carried across a join, and the caller keeps its own call then.
+    for step in teardown.iter().filter(|step| {
+        !matches!(step, MediaStep::Offer { .. } | MediaStep::Reoffer { .. })
+            && !(lends_caller && matches!(step, MediaStep::DetachTee { .. }))
+    }) {
         if let Err(error) =
             bridge_run_media_step(&backend, state.rtpengine_profiles.as_ref(), step).await
         {
@@ -149,6 +161,7 @@ pub(crate) async fn bridge_offered_with_state(
         media_pending_adoption: true,
         last_local_offer,
         release_reason: None,
+        joined: None,
     };
     let anchor_half = half(
         &peer.internal_call_id,
@@ -197,6 +210,26 @@ pub(crate) async fn bridge_offered_with_state(
         }
     };
 
+    // The allocation now relays the phone. A browser caller is joined into
+    // it, keeping the phone's leg, rather than re-INVITEd.
+    if lends_caller {
+        let plan = crate::b2bua::bridge::JoinedMedia {
+            host_sip_call_id: peer.sip_call_id.clone(),
+            host_media_call_id: offered.media_call_id.clone(),
+            host_from_tag: peer_answer_tag.clone(),
+            lender_sip_call_id: anchor.sip_call_id.clone(),
+            lender_media_call_id: anchor_media.media_call_id.clone(),
+            lender_from_tag: anchor_media.from_tag.clone(),
+        };
+        let legs = super::bridge_join::JoinLegs {
+            anchor: (&anchor.internal_call_id, &anchor.sip_call_id),
+            peer: (&peer.internal_call_id, &peer.sip_call_id),
+            on_peer_hangup: PeerHangupPolicy::default(),
+        };
+        return super::bridge_join::join_now(state, &backend, plan, legs, release_anchor)
+            .await
+            .map_err(crate::b2bua::bridge::BridgeRefusal::into_bridge_error);
+    }
     state
         .call_actors
         .set_bridge(&anchor.internal_call_id, anchor_half);
@@ -234,5 +267,6 @@ pub(crate) async fn bridge_offered_with_state(
         anchor_sip_call_id: anchor.sip_call_id,
         peer_call_id: peer.internal_call_id,
         anchored: true,
+        joined: false,
     })
 }

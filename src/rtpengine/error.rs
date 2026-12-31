@@ -45,6 +45,7 @@ const REFUSAL_TOKEN_PREFIXES: &[&str] = &[
     "play-media-",
     "play-dtmf-",
     "secure-release-",
+    "join-leg-",
 ];
 
 impl RtpEngineError {
@@ -53,9 +54,10 @@ impl RtpEngineError {
     /// a split) is refused with, the `ws-tee-<reason>` an `attach_ws_tee`
     /// is (`ws-tee-stream-id`, `ws-tee-limit`), the `ws-takeover-<reason>` of
     /// an `attach_ws_bridge`, the `play-media-` / `play-dtmf-` refusal of a
-    /// prompt toward a party a bot holds, or the `secure-release-<reason>` an
-    /// `answer` gets while a held call goes back to its bridge, so a caller can
-    /// branch on it without parsing the text. The engine writes a refusal as
+    /// prompt toward a party a bot holds, the `secure-release-<reason>` an
+    /// `answer` gets while a held call goes back to its bridge, or the
+    /// `join-leg-<reason>` of a `join_leg`, an `unjoin_leg` or a `reoffer` of
+    /// a joined call, so a caller can branch on it without parsing the text. The engine writes a refusal as
     /// `<verb>: <token>: <text>`; a token is lowercase ASCII words joined by
     /// hyphens.
     pub fn refusal_token(&self) -> Option<&str> {
@@ -363,6 +365,30 @@ mod tests {
             (
                 "answer: secure-release-in-progress: the call is going back to its bridge",
                 "secure-release-in-progress",
+            ),
+        ] {
+            assert_eq!(
+                RtpEngineError::EngineError(reason.to_string()).refusal_token(),
+                Some(token),
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn join_refusals_expose_their_tokens() {
+        for (reason, token) in [
+            (
+                "join_leg: join-leg-dtls-both: the host's kept leg is DTLS-SRTP too",
+                "join-leg-dtls-both",
+            ),
+            (
+                "unjoin_leg: join-leg-busy: another operation holds the call",
+                "join-leg-busy",
+            ),
+            (
+                "reoffer: join-leg-codec-changed: the re-offer drops the relayed codec",
+                "join-leg-codec-changed",
             ),
         ] {
             assert_eq!(
