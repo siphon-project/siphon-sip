@@ -191,6 +191,16 @@ pub(super) async fn join_now(
         });
     }
 
+    // The engine kept the host leg the join named and released the other
+    // leg of a two-leg host: the host's session says so, so a later verb
+    // names the call by the tag the engine knows it by.
+    if let Some(sessions) = state.rtpengine_sessions.as_ref() {
+        sessions.collapse_to_kept_leg(
+            &plan.host_sip_call_id,
+            &plan.host_media_call_id,
+            &plan.host_from_tag,
+        );
+    }
     let (anchor_call_id, anchor_sip_call_id) = legs.anchor;
     let (peer_call_id, peer_sip_call_id) = legs.peer;
     let half = |other_call_id: &str, other_sip_call_id: &str, role| BridgeContext {

@@ -16,8 +16,9 @@ use super::control_bridge_media_tests::{second_leg, stored};
 use super::control_bridge_webrtc_reanchor_tests::{browser_sdp, describe};
 use super::control_originate_tests::Controller;
 use super::dial_bridge_test_harness::{
-    answered_caller, assert_drained, bridging_dispatcher, caller_sends, command, controller_owning,
-    dial, eventually, invite_to, register, reinvites_to, sent_until, wait_drained, Caller,
+    answered_caller, answered_caller_tagged, assert_drained, bridging_dispatcher, caller_sends,
+    command, controller_owning, dial, eventually, invite_to, register, reinvites_to, sent_until,
+    wait_drained, Caller,
 };
 use super::originate_test_harness::{
     drain, phone_offer, phone_response, phone_sends, requests_to, socket, Sent,
@@ -41,11 +42,12 @@ async fn pair(name: &str, on_peer_hangup_lost: &str) -> Pair {
     let dispatcher = bridging_dispatcher(&engine);
     let caller = answered_caller(&dispatcher, &format!("{name}@192.0.2.10"));
     let controller = controller_owning(name, dispatcher, &caller, "anchor", on_peer_hangup_lost);
-    let browser = second_leg(
+    let browser = owned_leg(
         &controller,
         &format!("{name}-browser@198.51.100.191"),
         BROWSER,
         "peer",
+        "browser-tag",
     );
     describe(
         &controller.dispatcher.state,
@@ -100,6 +102,34 @@ impl Pair {
         [&self.caller, &self.browser]
             .map(|leg| self.state().call_actors.bridge(&leg.internal_call_id))
     }
+}
+
+/// [`second_leg`] whose dialog carries the From tag `tag`, so each party is
+/// told apart by the tag its engine leg is keyed on.
+fn owned_leg(
+    controller: &Controller,
+    call_id: &str,
+    address: &str,
+    channel: &str,
+    tag: &str,
+) -> Caller {
+    let leg = answered_caller_tagged(
+        &controller.dispatcher,
+        call_id,
+        address,
+        "rtp_passthrough",
+        101,
+        tag,
+    );
+    controller.bus.register_channel(
+        channel,
+        &controller.connection,
+        &leg.internal_call_id,
+        &leg.call_id,
+        "hangup",
+        std::collections::HashMap::new(),
+    );
+    leg
 }
 
 /// Every in-dialog request siphon sent to `address` among `sent`.
@@ -751,4 +781,346 @@ async fn a_browser_caller_on_an_engine_that_cannot_join_is_refused_and_the_phone
     assert!(engine.commands("answer").is_empty(), "nothing moved");
     assert!(engine.commands("join_leg").is_empty());
     assert!(engine.holds(&caller.call_id));
+}
+
+/// The tag of a `From` or `To` header value.
+fn tag_of(header: &str) -> String {
+    header
+        .split(";tag=")
+        .nth(1)
+        .and_then(|rest| rest.split(';').next())
+        .expect("a tag")
+        .to_string()
+}
+
+/// The `join_leg` the engine took, the only one sent.
+fn the_join(engine: &NativeTestEngine) -> crate::rtpengine::test_native_engine::NativeCommand {
+    let joins = engine.commands("join_leg");
+    assert_eq!(joins.len(), 1, "{joins:?}");
+    assert!(
+        !joins[0].refused,
+        "the engine took the join: {:?}",
+        joins[0]
+    );
+    joins[0].clone()
+}
+
+/// The host is the caller of a pair that relays: a bridge to a desk phone,
+/// parted, leaves the caller's engine call relaying the caller (its offerer)
+/// and the desk (its answerer). The browser joined into it keeps the caller's
+/// leg, by the offerer's tag; the engine collapses the call to that leg, so
+/// a re-INVITE from the caller while joined and the `unjoin_leg` name it by
+/// that tag, and the pair joins again on it after the unbridge.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relaying_caller_hosts_the_join_by_its_offerer_tag() {
+    use super::control_bridge_media_tests::{accepts, bridge_offer_to, caller_accepts};
+    const DESK: &str = "198.51.100.198:5060";
+    let pair = pair("join-relay", "hangup").await;
+    let desk = owned_leg(
+        &pair.controller,
+        "join-relay-desk@198.51.100.198",
+        DESK,
+        "desk",
+        "desk-tag",
+    );
+    let state = pair.state();
+    let udp = &pair.controller.dispatcher.udp;
+    drain(udp);
+    let (reply, _) = command(
+        &pair.controller,
+        "bridge",
+        "anchor",
+        serde_json::json!({ "with": "desk" }),
+    )
+    .await;
+    assert_eq!(reply["status"], "ok", "{reply}");
+    let offer = bridge_offer_to(udp, DESK).await;
+    accepts(state, DESK, &offer, &format!("sip:15550100001@{DESK}"));
+    caller_accepts(state, udp, &pair.caller).await;
+    assert!(
+        eventually(|| [&pair.caller, &desk].into_iter().all(|leg| state
+            .call_actors
+            .bridge(&leg.internal_call_id)
+            .is_some_and(|half| !half.stage.is_pending())))
+        .await,
+        "the caller and the desk are bridged"
+    );
+    b2bua_unbridge_with_state(state, &pair.caller.call_id, "unbridged")
+        .await
+        .expect("parted");
+    let holds = sent_until(udp, |sent| {
+        !reinvites_to(sent, DESK).is_empty() && !reinvites_to(sent, &pair.caller.address).is_empty()
+    })
+    .await;
+    for address in [DESK, pair.caller.address.as_str()] {
+        accepts(
+            state,
+            address,
+            &reinvites_to(&holds, address).remove(0),
+            &format!("sip:15550100001@{address}"),
+        );
+    }
+    assert!(
+        eventually(|| state
+            .call_actors
+            .bridge(&pair.caller.internal_call_id)
+            .is_none())
+        .await,
+        "parted and held"
+    );
+    drain(udp);
+    let relay = stored(state, &pair.caller.call_id).expect("the caller's pair session");
+    let answerer = relay.to_tag.clone().expect("the pair relays the desk");
+    let offerer = pair
+        .engine
+        .commands("offer")
+        .into_iter()
+        .rfind(|offer| offer.call_id == relay.rtpengine_id())
+        .expect("the pair was offered")
+        .from_tag;
+    assert_ne!(offerer, answerer);
+
+    let reply = pair.bridge(serde_json::json!({ "with": "peer" })).await;
+
+    assert_eq!(reply["status"], "ok", "{reply}");
+    assert_eq!(reply["result"]["joined"], true, "{reply}");
+    let join = the_join(&pair.engine);
+    assert_eq!(
+        join.call_id,
+        relay.rtpengine_id(),
+        "the caller's pair hosts"
+    );
+    assert_eq!(join.from_tag, offerer, "the caller, the offerer, stays");
+    leg_reinvites(&pair, &pair.caller, &phone_offer("192.0.2.10"));
+    let reoffer = pair
+        .engine
+        .commands("reoffer")
+        .pop()
+        .expect("the caller's re-offer");
+    assert_eq!(reoffer.from_tag, offerer);
+    assert!(!reoffer.refused, "{reoffer:?}");
+    assert!(pair.unbridge().await.is_ok());
+    let unjoin = pair.engine.commands("unjoin_leg").pop().expect("an unjoin");
+    assert_eq!(unjoin.from_tag, offerer);
+    assert!(!unjoin.refused, "{unjoin:?}");
+
+    let reply = pair.bridge(serde_json::json!({ "with": "peer" })).await;
+    assert_eq!(
+        reply["status"], "ok",
+        "joins again on the kept leg: {reply}"
+    );
+    assert_eq!(
+        pair.engine
+            .commands("join_leg")
+            .pop()
+            .map(|join| join.from_tag),
+        Some(offerer)
+    );
+}
+
+/// An originated leg whose INVITE went offerless: the callee's 2xx offered
+/// and the engine answered it (`answer_local`) on the callee's tag, its To
+/// tag. That is the leg's one engine leg, and it hosts the join by it, not
+/// by siphon's own From tag.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offerless_originated_leg_hosts_the_join_by_the_callees_tag() {
+    const PHONE: &str = "198.51.100.199:5060";
+    let engine = NativeTestEngine::start_with_join_leg().await;
+    let (controller, sip_call_id, siphon_tag) =
+        originated_beside_a_browser(&engine, "join-offerless", PHONE, None).await;
+
+    let (reply, _) = command(
+        &controller,
+        "bridge",
+        "orig",
+        serde_json::json!({ "with": "browser" }),
+    )
+    .await;
+
+    assert_eq!(reply["status"], "ok", "{reply}");
+    let join = the_join(&engine);
+    assert_eq!(join.call_id, sip_call_id);
+    let made = engine
+        .commands("answer_local")
+        .into_iter()
+        .find(|answer| answer.call_id == sip_call_id)
+        .expect("the callee's offer was answered by the engine");
+    assert_eq!(join.from_tag, made.from_tag, "the engine leg's own tag");
+    assert_eq!(join.from_tag, "callee-tag");
+    assert_ne!(join.from_tag, siphon_tag);
+}
+
+/// An originated leg offered early: the engine made the INVITE's offer
+/// (`offer_local`) on siphon's From tag, and the callee's 2xx answer, with
+/// its To tag, completed it as a one-leg call. It hosts the join by the tag
+/// it was made with; the To tag names no leg of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_early_originated_leg_hosts_the_join_by_the_tag_it_was_made_with() {
+    const PHONE: &str = "198.51.100.200:5060";
+    let engine = NativeTestEngine::start_with_offer_local_and_join_leg().await;
+    let (controller, sip_call_id, siphon_tag) =
+        originated_beside_a_browser(&engine, "join-offer-local", PHONE, Some("early")).await;
+
+    let (reply, _) = command(
+        &controller,
+        "bridge",
+        "orig",
+        serde_json::json!({ "with": "browser" }),
+    )
+    .await;
+
+    assert_eq!(reply["status"], "ok", "{reply}");
+    let join = the_join(&engine);
+    assert_eq!(join.call_id, sip_call_id);
+    let made = engine
+        .commands("offer_local")
+        .into_iter()
+        .find(|offer| offer.call_id == sip_call_id)
+        .expect("the engine made the INVITE's offer");
+    assert_eq!(
+        join.from_tag, made.from_tag,
+        "the tag the call was made with"
+    );
+    assert_eq!(join.from_tag, siphon_tag);
+}
+
+/// A browser (the `browser` channel) and a leg originated to `phone` (the
+/// `orig` channel, with `offer` when given), both owned by one controller,
+/// once the phone answered. Returns the controller, the originated leg's SIP
+/// Call-ID and siphon's From tag on it.
+async fn originated_beside_a_browser(
+    engine: &NativeTestEngine,
+    name: &str,
+    phone: &str,
+    offer: Option<&str>,
+) -> (Controller, String, String) {
+    use super::control_originate_tests::originate;
+    let dispatcher = bridging_dispatcher(engine);
+    let browser = answered_caller_tagged(
+        &dispatcher,
+        &format!("{name}@192.0.2.10"),
+        "192.0.2.10:5060",
+        "rtp_passthrough",
+        101,
+        "browser-tag",
+    );
+    let controller = controller_owning(name, dispatcher, &browser, "browser", "hangup");
+    let state = &controller.dispatcher.state;
+    let udp = &controller.dispatcher.udp;
+    describe(state, &browser, &browser_sdp("192.0.2.10"));
+    drain(udp);
+    let mut args = serde_json::json!({
+        "channel": "orig",
+        "to": format!("sip:300@{phone}"),
+        "media": true,
+    });
+    if let Some(offer) = offer {
+        args["offer"] = offer.into();
+    }
+    let reply = originate(&controller, args).await;
+    assert_eq!(reply["status"], "ok", "{reply}");
+    let invite = requests_to(&drain(udp), socket(phone), Method::Invite)
+        .pop()
+        .expect("the phone is INVITEd")
+        .message;
+    let sip_call_id = invite.headers.call_id().expect("a Call-ID").to_string();
+    let siphon_tag = tag_of(invite.headers.from().expect("a From"));
+    let host = phone.split(':').next().expect("a host");
+    phone_sends(
+        state,
+        socket(phone),
+        &phone_response(
+            &invite,
+            200,
+            "OK",
+            "callee-tag",
+            &format!("sip:300@{phone}"),
+            Some(&phone_offer(host)),
+        ),
+    );
+    let call_id = sip_call_id.clone();
+    assert!(
+        eventually(|| {
+            state
+                .call_actors
+                .find_by_sip_call_id(&call_id)
+                .and_then(|internal| state.call_actors.get_call(&internal))
+                .is_some_and(|call| call.state == crate::b2bua::actor::CallState::Answered)
+        })
+        .await,
+        "the originated leg is answered"
+    );
+    drain(udp);
+    (controller, sip_call_id, siphon_tag)
+}
+
+/// The early-offered phone's allocation keeps the phone's leg, by its To tag
+/// (the answerer stays). The engine collapses the allocation to that leg, so
+/// once parted the browser caller joins it again by that tag.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_early_offered_phone_hosts_by_its_to_tag_and_joins_again_by_it() {
+    const DESK: &str = "198.51.100.201:5060";
+    let engine = NativeTestEngine::start_with_join_leg().await;
+    let dispatcher = bridging_dispatcher(&engine);
+    let caller = answered_caller(&dispatcher, "join-early-again@192.0.2.10");
+    let controller = controller_owning("join-early-again", dispatcher, &caller, "caller", "hangup");
+    let state = &controller.dispatcher.state;
+    let udp = &controller.dispatcher.udp;
+    describe(state, &caller, &browser_sdp("192.0.2.10"));
+    crate::control::channel_event_capture::watch(&caller.call_id);
+    let (reply, _) = dial(
+        &controller,
+        "caller",
+        serde_json::json!({
+            "on_answer": "bridge",
+            "offer": "early",
+            "targets": [format!("sip:300@{DESK}")],
+        }),
+    )
+    .await;
+    assert_eq!(reply["status"], "ok", "{reply}");
+    let invite = invite_to(&drain(udp), DESK);
+    phone_sends(
+        state,
+        socket(DESK),
+        &phone_response(
+            &invite,
+            200,
+            "OK",
+            "desk-tag",
+            &format!("sip:300@{DESK}"),
+            Some(&phone_offer("198.51.100.201")),
+        ),
+    );
+    assert!(
+        eventually(|| engine.join_count() == 1).await,
+        "the caller is joined"
+    );
+    assert_eq!(the_join(&engine).from_tag, "desk-tag");
+
+    b2bua_unbridge_with_state(state, &caller.call_id, "unbridged")
+        .await
+        .expect("parted");
+    let unjoin = engine.commands("unjoin_leg").pop().expect("an unjoin");
+    assert_eq!(unjoin.from_tag, "desk-tag");
+    assert!(!unjoin.refused, "{unjoin:?}");
+    let desk_sip_call_id = invite.headers.call_id().expect("a Call-ID").to_string();
+
+    let bridged_again = bridge_calls_with_state(
+        state,
+        crate::dispatcher::BridgeParams {
+            anchor_sip_call_id: caller.call_id.clone(),
+            peer_sip_call_id: desk_sip_call_id,
+            on_peer_hangup: crate::b2bua::bridge::PeerHangupPolicy::default(),
+        },
+        None,
+    )
+    .await
+    .map(|accepted| accepted.joined)
+    .map_err(|refusal| refusal.to_string());
+
+    assert_eq!(bridged_again, Ok(true), "joins again");
+    let again = engine.commands("join_leg").pop().expect("a second join");
+    assert_eq!(again.from_tag, "desk-tag", "the leg the allocation kept");
+    assert!(!again.refused, "{again:?}");
 }
