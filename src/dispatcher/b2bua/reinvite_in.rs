@@ -1055,12 +1055,33 @@ fn one_legged_engine_answer(
     );
     answer_flags.stamp_sip_call_id_of(message);
 
-    let answer_sdp = crate::script::blocking::block_on_released(rtpengine_set.answer_local(
-        session.rtpengine_id(),
-        offer_tag,
-        &String::from_utf8_lossy(&offer),
-        &answer_flags,
-    ));
+    // A leg joined into another call's relay (`bridge_join`) is answered by
+    // its own engine call with `reoffer`, which keeps the join: the engine
+    // refuses a second `answer_local` there, since a re-answer would free the
+    // endpoint the join uses. Its engine leg is the one the join named, which
+    // for a phone offered early is its tag on the allocation, not the
+    // session's offerer tag.
+    let joined_leg = state
+        .call_actors
+        .bridge(call_id)
+        .and_then(|context| context.joined)
+        .and_then(|joined| {
+            joined
+                .engine_leg_of(&a_leg.dialog.call_id)
+                .map(|(engine_call_id, tag)| (engine_call_id.to_string(), tag.to_string()))
+        });
+    let answer_sdp = match &joined_leg {
+        Some((engine_call_id, tag)) => crate::script::blocking::block_on_released(
+            rtpengine_set.reoffer(engine_call_id, tag, &offer, &answer_flags),
+        ),
+        None => crate::script::blocking::block_on_released(rtpengine_set.answer_local(
+            session.rtpengine_id(),
+            offer_tag,
+            &String::from_utf8_lossy(&offer),
+            &answer_flags,
+        ))
+        .map(String::into_bytes),
+    };
 
     match answer_sdp {
         Ok(sdp) => {
@@ -1068,7 +1089,7 @@ fn one_legged_engine_answer(
             // the dialog's own `o=` at its next version (RFC 3264 §8): the engine
             // numbers its answers on its own, and the caller has seen SDP from
             // siphon in between.
-            let mut answer = sdp.into_bytes();
+            let mut answer = sdp;
             continue_sdp_origin_toward_leg(state, call_id, true, "application/sdp", &mut answer);
             debug!(call_id = %call_id, what, "B2BUA: answered a one-legged re-offer from the media engine");
             Some(answer)

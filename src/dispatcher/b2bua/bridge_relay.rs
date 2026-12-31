@@ -171,6 +171,11 @@ pub fn relay_bridged_offer(
     let Some(context) = state.call_actors.bridge(call_id) else {
         return false;
     };
+    // A joined pair shares no engine call to relay an offer through: each leg
+    // is answered by its own (see `bridge_join`).
+    if context.joined.is_some() {
+        return false;
+    }
     // A bridged leg is the A-leg of a call with no B-leg of its own; anything
     // else is an ordinary call and relays the ordinary way.
     if !state

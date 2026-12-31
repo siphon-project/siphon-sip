@@ -293,6 +293,10 @@ impl PyB2buaControl {
     /// contract `originate` has. A bridge is two RFC 3261 §14 re-INVITEs across
     /// two dialogs, and whether the far ends accept them is a far-end outcome;
     /// on the control rail that arrives as `ChannelBridged` / `BridgeFailed`.
+    /// A browser (WebRTC) leg whose DTLS ends on the media engine is joined
+    /// into the other leg's engine call instead, on an engine that lists
+    /// `join_leg`: no re-INVITE is sent, and the bridge has formed when it
+    /// resolves. An engine refusal raises `unsupported_verb: join_leg_refused`.
     ///
     /// `on_peer_hangup` decides what happens to the survivor when one party
     /// leaves: `"hangup"` (default) tears it down too, `"hold"` keeps it up and

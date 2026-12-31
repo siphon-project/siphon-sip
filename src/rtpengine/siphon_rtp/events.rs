@@ -13,11 +13,11 @@ use std::ops::ControlFlow;
 use tracing::{debug, warn};
 
 use super::super::events::{
-    ActiveSpeakerEvent, BeepDetectedEvent, CallLegSummary, CallSummary, DtmfEvent, MediaLeg,
-    MediaStartedEvent, PcapFinalized, PlayEndReason as SiphonPlayEndReason, PlayFinishedEvent,
-    RecordingFinished, RtpEngineEvent, TextEvent, TextStreamStats, WsBridgeEndReason,
-    WsBridgeEnded, WsBridgeStarted, WsSplitEnded, WsSplitStarted, WsTeeEndReason, WsTeeEnded,
-    WsTeeStarted, X3EndedEvent, X3LossEvent, X3StartedEvent,
+    ActiveSpeakerEvent, BeepDetectedEvent, CallLegSummary, CallSummary, DtmfEvent, JoinEndedEvent,
+    MediaLeg, MediaStartedEvent, PcapFinalized, PlayEndReason as SiphonPlayEndReason,
+    PlayFinishedEvent, RecordingFinished, RtpEngineEvent, TextEvent, TextStreamStats,
+    WsBridgeEndReason, WsBridgeEnded, WsBridgeStarted, WsSplitEnded, WsSplitStarted,
+    WsTeeEndReason, WsTeeEnded, WsTeeStarted, X3EndedEvent, X3LossEvent, X3StartedEvent,
 };
 use super::ws_tee_direction_from_proto;
 use crate::rtpengine::data_channel::{DataChannelEvent, DataChannelEventKind};
@@ -301,13 +301,28 @@ pub(super) fn convert_event(event: Event) -> RtpEngineEvent {
             // than mirrored: a reason this build has not heard of still means
             // delivery stopped, and the counts are what the record needs.
             reason: x3_end_reason_name(reason),
-            // Only a controller-driven detach is an orderly end. A reason this
-            // build does not recognise is treated as *not* orderly, because
-            // assuming otherwise would silently downgrade a new failure mode
-            // into a clean shutdown and skip the report the agency is owed.
-            orderly: matches!(reason, X3EndReason::Detached),
+            // A controller-driven detach is an orderly end, and so is a
+            // warrant whose target was the leg a `join_leg` released: the
+            // engine ends it once, with its counts, because the target left
+            // the call (the call goes on with a leg that is not the target),
+            // which is not a delivery fault. A reason this build does not
+            // recognise is treated as *not* orderly, because assuming
+            // otherwise would silently downgrade a new failure mode into a
+            // clean shutdown and skip the report the agency is owed.
+            orderly: matches!(reason, X3EndReason::Detached | X3EndReason::TargetLeft),
             delivered,
             dropped,
+        }),
+        Event::JoinEnded {
+            call_id,
+            from_tag,
+            peer_call_id,
+            reason,
+        } => RtpEngineEvent::JoinEnded(JoinEndedEvent {
+            call_id,
+            from_tag,
+            peer_call_id,
+            reason: join_end_reason_name(reason),
         }),
         Event::PcapFinalized(finalized) => RtpEngineEvent::PcapFinalized(PcapFinalized {
             call_id: finalized.call_id,
@@ -371,6 +386,20 @@ fn capture_end_reason_name(reason: siphon_rtp_proto::CaptureEndReason) -> &'stat
         CaptureEndReason::Stopped => "stopped",
         CaptureEndReason::CallDeleted => "call_deleted",
         CaptureEndReason::WriteError => "write_error",
+        _ => "unknown",
+    }
+}
+
+/// Why a join ended, as a stable string. `JoinEndReason` is
+/// `#[non_exhaustive]`: a reason a newer engine adds reads `unknown`, and the
+/// join has ended all the same.
+fn join_end_reason_name(reason: siphon_rtp_proto::JoinEndReason) -> &'static str {
+    use siphon_rtp_proto::JoinEndReason;
+    match reason {
+        JoinEndReason::Unjoined => "unjoined",
+        JoinEndReason::PeerDeleted => "peer_deleted",
+        JoinEndReason::PeerMediaTimeout => "peer_media_timeout",
+        JoinEndReason::Error => "error",
         _ => "unknown",
     }
 }

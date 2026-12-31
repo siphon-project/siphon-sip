@@ -86,6 +86,9 @@ pub fn spawn_rtpengine_events(
                     crate::rtpengine::events::RtpEngineEvent::ActiveSpeaker(speaker) => {
                         on_active_speaker(&state_for_events, speaker).await;
                     }
+                    crate::rtpengine::events::RtpEngineEvent::JoinEnded(ended) => {
+                        on_join_ended(&state_for_events, &ended);
+                    }
                     crate::rtpengine::events::RtpEngineEvent::DataChannel(event) => {
                         let (call_id, label) = (event.call_id.clone(), event.label.clone());
                         if !crate::app_client::channels::channels().deliver(event) {

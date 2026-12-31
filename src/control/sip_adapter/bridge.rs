@@ -34,7 +34,10 @@ pub(super) async fn apply_bridge_verb(command: AdapterCommand) -> ControlResult 
 /// rail follows: the media has been re-pointed and the first re-INVITE is on the
 /// wire. A bridge is two RFC 3261 §14 re-INVITEs across two dialogs, and whether
 /// the far ends accept them is a far-end outcome — it arrives as exactly one
-/// `ChannelBridged` / `BridgeFailed` on both channels.
+/// `ChannelBridged` / `BridgeFailed` on both channels. A bridge formed by
+/// joining a browser leg into the other leg's engine call sends no re-INVITE:
+/// it has formed, and `ChannelBridged` has gone out on both channels, by the
+/// time the reply (`state: bridged`, `joined: true`) is sent.
 async fn bridge(channel: &ChannelRef, command: &AdapterCommand) -> ControlResult {
     let Some((bus, _)) = super::dial_bridge::rail(&command.origin.app) else {
         return ControlResult::error(
@@ -159,7 +162,10 @@ pub(super) async fn bridge_with_bus(
                 "anchored": accepted.anchored,
                 "on_peer_hangup": on_peer_hangup.as_str(),
                 "profile": profile,
-                "state": "bridging",
+                "joined": accepted.joined,
+                // A join forms with no re-INVITE: ChannelBridged is already
+                // out. A re-INVITEd bridge is still forming.
+                "state": if accepted.joined { "bridged" } else { "bridging" },
             }))
         }
         Err(refusal) => {
@@ -271,9 +277,10 @@ pub(super) fn bridge_error(error: crate::b2bua::bridge::BridgeError) -> ControlR
 /// A bridge refusal as the control plane answers it: a published
 /// [`crate::b2bua::bridge::BridgeError`] as [`bridge_error`] does, and one it
 /// has no variant for with its own reason. A leg whose DTLS ends on the engine
-/// is in a state this bridge cannot take it from, so it is `invalid_state`,
-/// and the details name the leg by its channel (`channel_of` maps its SIP
-/// Call-ID) and its SIP Call-ID.
+/// is in a state this bridge cannot take it from, and so is a leg the engine
+/// refused to join (with its `join-leg-` token in `details.token`), so both are
+/// `invalid_state`, and the details name the leg by its channel (`channel_of`
+/// maps its SIP Call-ID) and its SIP Call-ID.
 pub(super) fn bridge_refusal(
     refusal: crate::b2bua::bridge::BridgeRefusal,
     channel_of: impl Fn(&str) -> String,
@@ -288,6 +295,20 @@ pub(super) fn bridge_refusal(
             serde_json::json!({
                 "verb": "bridge",
                 "reason": crate::b2bua::bridge::WEBRTC_PEER_REANCHOR_UNSUPPORTED,
+                "channel": channel_of(&id),
+                "sip_call_id": id,
+            }),
+        ),
+        // The engine would not join the browser leg into the other leg's call
+        // and changed nothing: the legs are in a state it cannot join from
+        // now (`join-leg-busy` is worth a retry). Its token is kept.
+        BridgeRefusal::JoinLegRefused { id, token, .. } => ControlResult::error_with_details(
+            ControlErrorCode::InvalidState,
+            message,
+            serde_json::json!({
+                "verb": "bridge",
+                "reason": crate::b2bua::bridge::JOIN_LEG_REFUSED,
+                "token": token,
                 "channel": channel_of(&id),
                 "sip_call_id": id,
             }),

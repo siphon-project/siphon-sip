@@ -73,6 +73,15 @@ pub fn answer_unanchored_reoffer(
     {
         return false;
     }
+    // A joined leg is answered by its own engine call even when that call
+    // relayed two parties before the join (see `bridge_join`).
+    if state
+        .call_actors
+        .bridge(call_id)
+        .is_some_and(|context| context.joined.is_some())
+    {
+        return false;
+    }
 
     // `@b2bua.on_reoffer` decides first: a script that seated the leg in a
     // conference (RFC 4579), or answered it some other way of its own, is the

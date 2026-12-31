@@ -126,6 +126,10 @@ pub enum RtpEngineEvent {
     /// The dominant speaker of a conference room changed, or the floor went
     /// silent.  `siphon-rtp` native backend only.
     ActiveSpeaker(ActiveSpeakerEvent),
+    /// A join made by `join_leg` ended, reported once to each call's owner:
+    /// the host call and the lender call each name the other. `siphon-rtp`
+    /// native backend only.
+    JoinEnded(JoinEndedEvent),
     /// An event we didn't recognise — passed through for logging.
     Unknown {
         event: String,
@@ -166,6 +170,7 @@ impl RtpEngineEvent {
             Self::X3Ended(event) => Some(&mut event.call_id),
             Self::MediaStarted(event) => Some(&mut event.call_id),
             Self::ActiveSpeaker(_) => None,
+            Self::JoinEnded(event) => Some(&mut event.call_id),
             Self::Unknown { call_id, .. } => call_id.as_mut(),
             Self::DataChannel(event) => Some(&mut event.call_id),
         }
@@ -1007,6 +1012,31 @@ pub struct X3LossEvent {
     /// Milliseconds since the interception started, at the first drop of the
     /// current gap.
     pub dropped_since_ms: u64,
+}
+
+/// Payload of [`RtpEngineEvent::JoinEnded`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinEndedEvent {
+    /// The engine call this end is reported for.
+    pub call_id: String,
+    /// That call's leg tag.
+    pub from_tag: String,
+    /// The engine call it was joined with.
+    pub peer_call_id: String,
+    /// Why the join ended: `unjoined` (an `unjoin_leg`), `peer_deleted`
+    /// (the other call was deleted), `peer_media_timeout` (the other call's
+    /// media was reaped), `error` (this call could not be put back on a
+    /// pipeline of its own and carries no media until deleted), or `unknown`
+    /// for a reason this build does not know (the join ended all the same).
+    pub reason: &'static str,
+}
+
+impl JoinEndedEvent {
+    /// Whether this call was left with no media path of its own (`error`):
+    /// it carries nothing until it is deleted.
+    pub fn left_without_media(&self) -> bool {
+        self.reason == "error"
+    }
 }
 
 /// Payload of [`RtpEngineEvent::X3Ended`].

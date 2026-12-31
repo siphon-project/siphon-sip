@@ -270,6 +270,54 @@ pub struct BridgeContext {
     /// peer-hangup policy) to the `ChannelUnbridged` the hold's answer emits.
     /// `None` until the half enters [`BridgeStage::Releasing`].
     pub release_reason: Option<String>,
+    /// The two engine calls of a bridge formed by **joining** a browser's leg
+    /// into the other leg's call in place ([`JoinedMedia`]): no re-INVITE was
+    /// sent and none is sent to part them. `None` for a bridge formed by
+    /// re-INVITEs.
+    pub joined: Option<JoinedMedia>,
+}
+
+/// A bridge formed by joining a browser's DTLS-SRTP leg into the other leg's
+/// engine call in place (siphon-rtp `join_leg`).
+///
+/// A bridge that re-INVITEs a browser from another engine call leaves it on
+/// its old DTLS association and silent (RFC 8842: the engine presents the same
+/// certificate on every call, and the browser has no `tls-id` to tell a new
+/// association by). On an engine that lists `join_leg` the browser's leg (the
+/// **lender**) is joined into the other leg's call (the **host**) instead:
+/// each leg keeps its own dialog, its own engine call and its own SDP, nothing
+/// is signalled to either, and the engine relays between the two, transcoding
+/// where the codecs differ. A re-INVITE on either leg while joined is answered
+/// by that leg's own engine call (`reoffer`), never relayed to the other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinedMedia {
+    /// The host leg's SIP Call-ID.
+    pub host_sip_call_id: String,
+    /// The host's engine call.
+    pub host_media_call_id: String,
+    /// The host leg's tag on that call: the leg that stays when the host
+    /// relayed two parties (the other is released by the join).
+    pub host_from_tag: String,
+    /// The lender (browser) leg's SIP Call-ID.
+    pub lender_sip_call_id: String,
+    /// The lender's engine call, which the engine answered or offered itself.
+    pub lender_media_call_id: String,
+    /// The lender leg's tag on that call.
+    pub lender_from_tag: String,
+}
+
+impl JoinedMedia {
+    /// The engine call and tag of the leg whose SIP Call-ID is
+    /// `sip_call_id`, when it is one of the two.
+    pub fn engine_leg_of(&self, sip_call_id: &str) -> Option<(&str, &str)> {
+        if sip_call_id == self.host_sip_call_id {
+            Some((&self.host_media_call_id, &self.host_from_tag))
+        } else if sip_call_id == self.lender_sip_call_id {
+            Some((&self.lender_media_call_id, &self.lender_from_tag))
+        } else {
+            None
+        }
+    }
 }
 
 /// Why a bridge (or unbridge) was refused. Each variant maps to its own
@@ -401,6 +449,11 @@ impl fmt::Display for BridgeError {
 /// association ends on the media engine onto another engine call.
 pub(crate) const WEBRTC_PEER_REANCHOR_UNSUPPORTED: &str = "webrtc_peer_reanchor_unsupported";
 
+/// The reason a bridge is refused when the media engine refused to join the
+/// browser's leg into the other leg's call (`join_leg`); the engine's own
+/// `join-leg-<reason>` token says why.
+pub(crate) const JOIN_LEG_REFUSED: &str = "join_leg_refused";
+
 /// Why a bridge was refused, as the crate sees it: every published
 /// [`BridgeError`], plus refusals that have no variant of their own there.
 ///
@@ -422,6 +475,19 @@ pub(crate) enum BridgeRefusal {
         /// The SIP Call-ID of the leg that would move.
         id: String,
     },
+    /// The engine refused to join leg `id` (a browser's) into the other leg's
+    /// call. It answers a refusal before anything changes, so both legs are
+    /// left as they were.
+    JoinLegRefused {
+        /// The SIP Call-ID of the browser leg that was to be joined.
+        id: String,
+        /// The engine's `join-leg-<reason>` token, when its refusal carried
+        /// one: `join-leg-busy` is worth a retry, `join-leg-dtls-both` (both
+        /// legs browsers) is not on this engine.
+        token: Option<String>,
+        /// The engine's refusal, whole.
+        detail: String,
+    },
 }
 
 impl From<BridgeError> for BridgeRefusal {
@@ -437,7 +503,8 @@ impl BridgeRefusal {
     pub(crate) fn into_bridge_error(self) -> BridgeError {
         match self {
             BridgeRefusal::Bridge(error) => error,
-            refusal @ BridgeRefusal::WebrtcPeerReanchor { .. } => {
+            refusal @ (BridgeRefusal::WebrtcPeerReanchor { .. }
+            | BridgeRefusal::JoinLegRefused { .. }) => {
                 BridgeError::Unsupported(refusal.to_string())
             }
         }
@@ -453,6 +520,11 @@ impl fmt::Display for BridgeRefusal {
                 "{WEBRTC_PEER_REANCHOR_UNSUPPORTED}: leg '{id}' terminates DTLS on the media \
                  engine and the bridge would move it onto another engine call, which leaves it \
                  without a DTLS association and the bridge silent"
+            ),
+            BridgeRefusal::JoinLegRefused { id, detail, .. } => write!(
+                formatter,
+                "{JOIN_LEG_REFUSED}: the media engine refused to join leg '{id}' into the other \
+                 leg's call, and both legs are left as they were: {detail}"
             ),
         }
     }

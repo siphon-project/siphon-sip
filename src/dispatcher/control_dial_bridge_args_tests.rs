@@ -306,6 +306,7 @@ async fn a_second_bridge_dial_or_a_bridged_caller_is_refused() {
             media_pending_adoption: false,
             last_local_offer: Vec::new(),
             release_reason: None,
+            joined: None,
         },
     );
     let (reply, _) = dial(

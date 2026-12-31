@@ -22,6 +22,8 @@ mod barred_offer;
 mod barred_transfer;
 mod binding_selector;
 mod bridge;
+mod bridge_join;
+pub(crate) use bridge_join::on_join_ended;
 mod bridge_offered;
 mod bridge_reanchor;
 mod bridge_relay;
@@ -104,6 +106,7 @@ mod transfer_dial;
 mod transfer_fork;
 mod transfer_media;
 mod unanchored_reoffer;
+mod unbridge;
 mod update;
 mod update_media;
 
@@ -182,6 +185,7 @@ pub use transfer_dial::*;
 pub use transfer_fork::*;
 pub use transfer_media::*;
 pub use unanchored_reoffer::*;
+pub use unbridge::*;
 pub use update::*;
 pub use update_media::*;
 

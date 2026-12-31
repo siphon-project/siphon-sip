@@ -57,6 +57,7 @@ mod data_channel;
 mod events;
 mod far_leg;
 mod identity;
+mod join;
 mod live_source;
 mod node_features;
 mod offer_local;
@@ -2773,11 +2774,13 @@ mod tests {
         }
     }
 
-    /// Only a controller-driven detach is an orderly end. Every other reason
-    /// means delivery stopped for something the agency should hear about, so
-    /// the conversion must not flatten them into "finished".
+    /// A controller-driven detach is an orderly end, and so is the end of a
+    /// warrant whose target left the call in a join (`target_left`): the call
+    /// goes on with a leg that is not the target. Every other reason means
+    /// delivery stopped for something the agency should hear about, so the
+    /// conversion must not flatten them into "finished".
     #[test]
-    fn only_a_detach_counts_as_an_orderly_x3_end() {
+    fn only_a_detach_or_a_target_leaving_counts_as_an_orderly_x3_end() {
         let ended = |reason| match convert_event(Event::X3Ended {
             call_id: "call-x3".into(),
             from_tag: "leg-a".into(),
@@ -2793,6 +2796,9 @@ mod tests {
         };
 
         assert!(ended(X3EndReason::Detached).orderly);
+        let left = ended(X3EndReason::TargetLeft);
+        assert!(left.orderly);
+        assert_eq!(left.reason, "TargetLeft");
         assert!(!ended(X3EndReason::CallEnded).orderly);
         assert!(!ended(X3EndReason::MediationClosed).orderly);
         assert!(!ended(X3EndReason::TransportError).orderly);

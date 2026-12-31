@@ -1355,6 +1355,7 @@ async fn a_bridged_dialogs_peer_is_the_bridged_channel() {
             media_pending_adoption: false,
             last_local_offer: Vec::new(),
             release_reason: None,
+            joined: None,
         };
     state.call_actors.set_bridge(
         &internal_call_id,

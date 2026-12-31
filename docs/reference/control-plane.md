@@ -1959,6 +1959,47 @@ changes its media again when it is bridged: the `bridge` re-offers it.
     (RFC 3261 §14.1) and is free to send the offer again later, and one sent
     after `ChannelBridged` is taken.
 
+**A browser leg is joined, not moved.** A browser (WebRTC) leg whose DTLS
+ends on the media engine cannot be moved onto another engine call: the engine
+presents the same certificate on every call, so the browser would keep its old
+DTLS association and the new call would never be keyed. That is the peer when
+it has an engine session of its own, or the anchor when its session does not
+relay (a call the engine answered or offered itself). On an engine that lists
+`join_leg` in its node info, siphon instead joins that leg into the other leg's
+engine call in place (`join_leg`): the call that relays keeps its own leg and
+hosts the join, and the browser's call is lent into it. No re-INVITE reaches
+either leg, nothing is offered and no session is deleted, so the bridge has
+formed when the verb replies:
+
+```json
+{ "id":"c-9", "type":"reply", "status":"ok",
+  "result": { "channel":"ch_caller", "with":"cb-7f3a", "call_id":"<uuid>",
+              "peer_call_id":"<uuid>", "anchored":true, "joined":true,
+              "on_peer_hangup":"hangup", "profile":null, "state":"bridged" } }
+```
+
+`ChannelBridged` (with `joined: true`) has gone out on both channels before
+that reply. `profile` shapes nothing on a joined bridge, since no description
+is produced. While joined:
+
+- A re-INVITE or UPDATE with SDP on either leg is answered by that leg's own
+  engine call (`reoffer`) and is not relayed to the other leg; the join stays.
+- `unbridge` ends the engine's join (`unjoin_leg`) and holds neither leg: each
+  is back on its own engine call, unbridged, and `ChannelUnbridged` follows on
+  both. A second `bridge` joins them again.
+- A hangup deletes that leg's own engine call, which ends the join; the
+  survivor follows `on_peer_hangup`.
+- A join the engine ends with an error parts the pair with
+  `ChannelUnbridged{reason: "join_error"}`: the legs are silent, and the
+  controller decides whether to bridge again or hang up.
+
+An engine that refuses the join answers before anything changes, and the
+refusal is the verb's error, `invalid_state` with `reason:
+"join_leg_refused"` and the engine's `join-leg-` token (see below). An engine
+without `join_leg` keeps the `webrtc_peer_reanchor_unsupported` refusal. The
+join is sent to the engine instance holding the hosting call; a lent call held
+on another instance of a multi-instance engine set is refused there.
+
 **When one leg hangs up.** `on_peer_hangup` decides, and it is fixed when the
 bridge is formed:
 
@@ -1980,7 +2021,8 @@ tell them apart without parsing prose:
 | `not_found` | no such channel, or the call is already gone |
 | `forbidden` | the `with` channel belongs to another application |
 | `invalid_state` | a leg has not answered, is already bridged, has a re-INVITE outstanding (RFC 3261 §14.1 glare), or carries no media description; and for `unbridge`, a leg that is not bridged |
-| `invalid_state`, `details: {verb: "bridge", reason: "webrtc_peer_reanchor_unsupported", channel, sip_call_id}` | the bridge would move a browser (WebRTC) leg whose DTLS ends on the media engine onto another engine call: the peer when it has an engine session of its own, or the anchor when its session does not relay (a call the engine answered or offered itself). The engine presents the same certificate on every call, so the browser keeps its old DTLS association and the bridge would carry no audio. Refused before anything moves: both legs stay answered and unbridged on their own engine sessions, and nothing is sent to either. `channel` and `sip_call_id` name the leg. A leg with no engine session, and a peer bridged again to the anchor it was parted from, are not refused. Lifted once the engine can join the existing calls in place |
+| `invalid_state`, `details: {verb: "bridge", reason: "webrtc_peer_reanchor_unsupported", channel, sip_call_id}` | the bridge would move a browser (WebRTC) leg whose DTLS ends on the media engine onto another engine call: the peer when it has an engine session of its own, or the anchor when its session does not relay (a call the engine answered or offered itself). The engine presents the same certificate on every call, so the browser keeps its old DTLS association and the bridge would carry no audio. Refused before anything moves: both legs stay answered and unbridged on their own engine sessions, and nothing is sent to either. `channel` and `sip_call_id` name the leg. A leg with no engine session, and a peer bridged again to the anchor it was parted from, are not refused. Only on an engine without `join_leg`: one that lists it joins the leg in place instead |
+| `invalid_state`, `details: {verb: "bridge", reason: "join_leg_refused", token, channel, sip_call_id}` | the engine refused to join a browser leg into the other leg's call. `token` is the engine's refusal token, starting `join-leg-` (for example `join-leg-dtls-both` when both legs end DTLS on the engine, or `join-leg-busy`). The engine answers before anything changes, so both legs stay answered and unbridged on their own engine calls, and nothing is sent to either. `channel` and `sip_call_id` name the leg that would have been lent |
 | `unsupported_verb` | the configured media backend refused one of the bridge's media steps |
 | `unavailable` | the B2BUA is not running, or the media backend failed |
 
@@ -2391,7 +2433,7 @@ being bridged is seen through. `DialFailed` comes only once nothing is left.
 | `DialBranch` | `{leg_id, leg_sip_call_id, target, aor?}` | a phone's INVITE goes out |
 | `PlayStarted` | `{source: "tone", origin: "ringback", play_id?, duration_ms?}` | a phone is alerting and the ringback started |
 | `DialBranchFailed` | `{leg_id, leg_sip_call_id, target, aor?, code, reason, cause}` | a phone ended without being kept: it never answered, it was CANCELled or released once another was bridged (`cancelled`), or it answered and its bridge failed (`bridge_failed`) |
-| `BridgeFailed` | as for `bridge` | a bridge to a phone that answered failed. On the caller's channel only, since the phone was never given one; `stage: "setup"` with a `reason` when the bridge never started. A browser (WebRTC) phone that was not offered early, or a browser caller, fails here with a `reason` starting `webrtc_peer_reanchor_unsupported` (see the `bridge` refusals) and the phone is released |
+| `BridgeFailed` | as for `bridge` | a bridge to a phone that answered failed. On the caller's channel only, since the phone was never given one; `stage: "setup"` with a `reason` when the bridge never started. A browser (WebRTC) phone that was not offered early, or a browser caller, is joined on an engine with `join_leg` (see `bridge`); on one without it the bridge fails here with a `reason` starting `webrtc_peer_reanchor_unsupported`, and an engine refusal with one starting `join_leg_refused`, and the phone is released |
 | `DialAnswered` | `{leg_id, leg_sip_call_id, target, code, aor?, channel}` | the phone that was **bridged**, sent once, when the bridge forms and just before `ChannelBridged`: an answer is not reported until it is kept. `channel` is a channel siphon minted for it, registered to this app and connection with the caller's `on_lost` policy (`null` when that channel has no live owner); the phone's own events follow on it |
 | `ChannelBridged` | as for `bridge`, on both channels | the bridge formed |
 | `DialFailed` | `{code, reason, cause, timed_out, branches}` | nobody answered; the ringback is already stopped, and nothing was sent to the caller. `branches` entries are `{leg_id, leg_sip_call_id, target, aor?, code, reason, cause}` |

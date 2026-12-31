@@ -49,6 +49,7 @@ use super::MediaBackend;
 mod answer_local;
 mod capture;
 mod data_channel;
+mod join;
 mod live_source;
 mod offer_local;
 mod recorded;

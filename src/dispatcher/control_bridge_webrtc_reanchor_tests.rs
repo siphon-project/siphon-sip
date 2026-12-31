@@ -22,7 +22,7 @@ use super::*;
 use crate::rtpengine::test_native_engine::NativeTestEngine;
 
 /// A browser's description: `UDP/TLS/RTP/SAVPF` with ICE and a fingerprint.
-fn browser_sdp(host: &str) -> String {
+pub(super) fn browser_sdp(host: &str) -> String {
     format!(
         concat!(
             "v=0\r\n",
@@ -46,7 +46,7 @@ fn browser_sdp(host: &str) -> String {
 
 /// Record `sdp` as the endpoint description of `leg`, as the INVITE or 2xx
 /// path does for the endpoint's own body.
-fn describe(state: &DispatcherState, leg: &Caller, sdp: &str) {
+pub(super) fn describe(state: &DispatcherState, leg: &Caller, sdp: &str) {
     let mut call = state
         .call_actors
         .get_call_mut(&leg.internal_call_id)

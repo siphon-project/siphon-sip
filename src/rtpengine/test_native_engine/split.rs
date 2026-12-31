@@ -43,6 +43,8 @@ pub(super) struct SplitModel {
     /// the prompts its takeover refuses. Kept here so the engine loop asks
     /// one stream model what it refuses and keeps.
     takeover: super::takeover::TakeoverModel,
+    /// The joins, kept beside the bridges a join must not cross.
+    pub(super) join: super::join::JoinModel,
 }
 
 impl SplitModel {
@@ -68,7 +70,10 @@ impl SplitModel {
     /// The engine's refusal of a split command.
     pub(super) fn refusal(&self, command: &Command, scope: &Option<String>) -> Option<String> {
         let Command::AttachWsSplit(attach) = command else {
-            return self.takeover.refusal(command, scope);
+            return self
+                .join
+                .refusal(command, scope)
+                .or_else(|| self.takeover.refusal(command, scope));
         };
         if let Ok(mut tokens) = self.refuse_next.lock() {
             if !tokens.is_empty() {
@@ -91,6 +96,7 @@ impl SplitModel {
     /// Keep what an accepted command changed, and the events it caused.
     pub(super) fn accepted(&self, command: &Command, scope: &Option<String>) {
         self.takeover.accepted(command, scope);
+        self.join.accepted(command, scope);
         let (Ok(mut held), Ok(mut events)) = (self.held.lock(), self.events.lock()) else {
             return;
         };

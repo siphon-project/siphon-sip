@@ -110,3 +110,40 @@ fn an_unscoped_data_call_keeps_its_id_through_the_scope_split() {
     );
     assert_eq!(data_channel(event).call_id, "data-1");
 }
+
+fn join_ended(event: RtpEngineEvent) -> crate::rtpengine::events::JoinEndedEvent {
+    match event {
+        RtpEngineEvent::JoinEnded(event) => event,
+        other => panic!("expected a join end, got {other:?}"),
+    }
+}
+
+/// Each reason the engine names arrives as its own string, with both calls.
+#[test]
+fn every_join_end_reason_arrives_with_both_calls() {
+    for (wire, reason) in [
+        ("unjoined", "unjoined"),
+        ("peer_deleted", "peer_deleted"),
+        ("peer_media_timeout", "peer_media_timeout"),
+        ("error", "error"),
+    ] {
+        let ended = join_ended(from_wire(&format!(
+            r#"{{"event":"join_ended","call_id":"desk-call","from_tag":"desk-tag","peer_call_id":"browser-call","reason":"{wire}"}}"#
+        )));
+        assert_eq!(ended.call_id, "desk-call");
+        assert_eq!(ended.from_tag, "desk-tag");
+        assert_eq!(ended.peer_call_id, "browser-call");
+        assert_eq!(ended.reason, reason);
+        assert_eq!(ended.left_without_media(), reason == "error");
+    }
+}
+
+/// A reason a newer engine adds still ends the join, read `unknown`.
+#[test]
+fn a_join_end_reason_this_build_does_not_know_reads_unknown() {
+    let ended = join_ended(from_wire(
+        r#"{"event":"join_ended","call_id":"c","from_tag":"t","peer_call_id":"p","reason":"something_new"}"#,
+    ));
+    assert_eq!(ended.reason, "unknown");
+    assert!(!ended.left_without_media());
+}

@@ -2009,7 +2009,11 @@ class MockB2bua:
         performed" contract :meth:`originate` has. A bridge is two RFC 3261 §14
         re-INVITEs across two dialogs; whether the far ends accept them is a
         far-end outcome, delivered on the control rail as ``ChannelBridged`` /
-        ``BridgeFailed``.
+        ``BridgeFailed``. A browser (WebRTC) leg whose DTLS ends on the media
+        engine is joined into the other leg's engine call instead, on an
+        engine that lists ``join_leg``: no re-INVITE is sent, and the bridge
+        has formed when it resolves. An engine refusal raises
+        ``unsupported_verb: join_leg_refused``.
 
         Args:
             call_id: SIP Call-ID of the leg that keeps its media anchor — its

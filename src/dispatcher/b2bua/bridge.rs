@@ -38,6 +38,11 @@ pub struct BridgeAccepted {
     /// Whether the pair is anchored on the media backend (as opposed to a raw
     /// SDP crossing, where the two endpoints exchange RTP directly).
     pub anchored: bool,
+    /// Whether the bridge was formed by joining a browser's leg into the
+    /// other leg's engine call ([`crate::b2bua::bridge::JoinedMedia`]): no
+    /// re-INVITE is sent, and the bridge has formed (`ChannelBridged` sent)
+    /// by the time this is returned.
+    pub joined: bool,
 }
 
 /// Everything the bridge reads off one leg, snapshotted before anything is
@@ -485,9 +490,11 @@ pub(crate) async fn bridge_calls_with_state(
     bridge_leg_validate(&anchor)?;
     bridge_leg_validate(&peer)?;
     // A browser leg the engine ends DTLS for cannot be moved onto another
-    // engine call (see `bridge_reanchor`): refused before anything moves.
+    // engine call (see `bridge_reanchor`): it is joined into the other leg's
+    // call in place where the engine can, and refused before anything moves
+    // where it cannot.
     if let Some(id) = super::bridge_reanchor::reanchor_refusal(&anchor, &peer, peer_rejoining) {
-        return Err(BridgeRefusal::WebrtcPeerReanchor { id });
+        return super::bridge_join::bridge_by_joining(state, &anchor, &peer, &id, &params).await;
     }
     // A pair profile this deployment does not carry is refused before either
     // leg is touched, rather than half-way through the media work.
@@ -633,6 +640,7 @@ pub(crate) async fn bridge_calls_with_state(
         media_pending_adoption,
         last_local_offer,
         release_reason: None,
+        joined: None,
     };
     state.call_actors.set_bridge(
         &anchor.internal_call_id,
@@ -681,6 +689,7 @@ pub(crate) async fn bridge_calls_with_state(
         anchor_sip_call_id: anchor.sip_call_id,
         peer_call_id: peer.internal_call_id,
         anchored,
+        joined: false,
     })
 }
 
@@ -746,55 +755,6 @@ pub const BRIDGE_TRACKING_OFFER: &str = "bridge:offer";
 pub const BRIDGE_TRACKING_ANSWER: &str = "bridge:answer";
 /// Tracking-leg target for the hold re-INVITE an `unbridge` sends each leg.
 pub const BRIDGE_TRACKING_RELEASE: &str = "bridge:release";
-
-/// Break a bridge, leaving both legs answered and held.
-///
-/// Each leg falls back to exactly the state a freshly answered, unbridged leg
-/// is in: up, owned by its controller, addressable, and held — siphon re-offers
-/// it `a=sendonly` (RFC 3264 §8.4; RFC 6337 §3.1 prefers that over the
-/// `c=0.0.0.0` of RFC 2543, and §5.1 warns against it), so the endpoint stops
-/// sending and hears nothing. Neither leg is hung up: that would make
-/// `unbridge` indistinguishable from two hangups and throw away the very state
-/// the controller wanted to keep. A later `bridge` re-offers `sendrecv`.
-pub async fn b2bua_unbridge_call(
-    sip_call_id: &str,
-    reason: &str,
-) -> Result<(String, String), crate::b2bua::bridge::BridgeError> {
-    use crate::b2bua::bridge::BridgeError;
-
-    let Some(control) = B2BUA_CONTROL.get() else {
-        return Err(BridgeError::Unavailable(
-            "b2bua is not running — nothing to unbridge".to_string(),
-        ));
-    };
-    let state = &control.state;
-
-    let internal_call_id = state
-        .call_actors
-        .find_by_sip_call_id(sip_call_id)
-        .ok_or_else(|| BridgeError::UnknownLeg {
-            which: "target",
-            id: sip_call_id.to_string(),
-        })?;
-    let context =
-        state
-            .call_actors
-            .bridge(&internal_call_id)
-            .ok_or_else(|| BridgeError::NotBridged {
-                id: sip_call_id.to_string(),
-            })?;
-    if context.stage.is_pending() {
-        // The bridge is still forming — a re-INVITE is outstanding on both legs
-        // and a hold offer now would collide with it (RFC 3261 §14.1).
-        return Err(BridgeError::Glare {
-            id: sip_call_id.to_string(),
-        });
-    }
-    let peer_call_id = context.peer_call_id.clone();
-    let peer_sip_call_id = context.peer_sip_call_id.clone();
-    b2bua_bridge_release(&internal_call_id, &peer_call_id, reason, state);
-    Ok((peer_call_id, peer_sip_call_id))
-}
 
 /// Hold both legs of a formed bridge and drop both halves of it.
 ///
