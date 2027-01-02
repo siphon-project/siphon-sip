@@ -6992,7 +6992,7 @@ services:
   # Requires the "fax-t38-real" profile. The engine image is pinned here, for
   # this profile alone: the other real-engine profiles keep their own pin.
   #
-  # Four cases on a call the engine answers itself, each its own caller:
+  # Five cases on a call the engine answers itself, each its own caller:
   #   accepted   an engine-answered call with a fax receiver armed (t38
   #              "prefer"): siphon's re-INVITE carries `fax_t38_offer`, the
   #              caller's 2xx goes back as `fax_t38_answer`, the engine reports
@@ -7005,6 +7005,8 @@ services:
   #   port 0     as imageless, but the caller keeps the audio at port 0 in its
   #              answer: the engine refuses it `fax-audio-refused` and siphon
   #              ends the call with a BYE
+  #   audio 488  as imageless, but the caller refuses the audio re-offer 488:
+  #              no media left, siphon ends the call with a BYE
   #
   # No relayed case: siphon-rtp 1.17.0 relays T.38 only when m=image is in the
   # call's first offer/answer. A mid-call re-offer to it is refused ("no audio
@@ -7018,6 +7020,7 @@ services:
   #   172.20.1.35 — caller of the refused switch
   #   172.20.1.36 — caller answering without an image stream
   #   172.20.1.37 — caller keeping the audio at port 0
+  #   172.20.1.38 — caller refusing the audio re-offer
 
   fax-t38-engine:
     image: ghcr.io/siphon-project/siphon-rtp:1.17.0@sha256:2b191e2758ab9896c66995447fbb93b7c04a076285de2b1a502f6b0c6af49772
@@ -7168,6 +7171,32 @@ services:
       - "172.20.1.31:5060"
       - -sf
       - /sipp/scenarios/fax_t38_prefer_audio_refused_uac.xml
+      - -m
+      - "1"
+      - -l
+      - "1"
+      - -timeout
+      - "30"
+      - -timeout_error
+      - -trace_err
+    profiles:
+      - fax-t38-real
+
+  sipp-fax-t38-audio-488-uac:
+    image: ctaloi/sipp:latest
+    depends_on:
+      siphon-fax-t38-real:
+        condition: service_healthy
+    volumes:
+      - .:/sipp/scenarios:ro
+    networks:
+      sipnet:
+        ipv4_address: 172.20.1.38
+    entrypoint:
+      - sipp
+      - "172.20.1.31:5060"
+      - -sf
+      - /sipp/scenarios/fax_t38_prefer_audio_488_uac.xml
       - -m
       - "1"
       - -l
