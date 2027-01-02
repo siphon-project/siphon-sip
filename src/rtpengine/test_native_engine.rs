@@ -880,6 +880,24 @@ async fn held_answer(command: &Command, gates: &mut [tokio::sync::watch::Receive
 
 /// The next request on `stream` and the `scope` its frame carries, or `None`
 /// once the client has gone or sent what is not a request.
+/// Keep the set of calls the engine is the far side of in step with
+/// `command`: `answer_local` and `offer_local` create one, `offer` and
+/// `delete` end it.
+fn track_local_call(command: &Command, scope: &Option<String>, local: &LiveCalls) {
+    let Ok(mut local) = local.lock() else {
+        return;
+    };
+    match command {
+        Command::AnswerLocal { call_id, .. } | Command::OfferLocal { call_id, .. } => {
+            local.insert((scope.clone(), call_id.clone()));
+        }
+        Command::Offer { call_id, .. } | Command::Delete { call_id, .. } => {
+            local.remove(&(scope.clone(), call_id.clone()));
+        }
+        _ => {}
+    }
+}
+
 async fn next_request(
     stream: &mut tokio::net::TcpStream,
     buffer: &mut Vec<u8>,
@@ -1013,9 +1031,6 @@ impl NativeTestEngine {
 
     /// [`NativeTestEngine::start`] for an engine whose `node_info` lists
     /// `features`: one from before a verb leaves the verb's feature out.
-    // One request loop: each verb family's model is its own module, and the
-    // loop only routes a command through them in the engine's order.
-    #[allow(clippy::too_many_lines)]
     pub(crate) async fn start_with_features(features: &[&str]) -> NativeTestEngine {
         let features: Vec<String> = features.iter().map(|feature| feature.to_string()).collect();
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -1093,19 +1108,7 @@ impl NativeTestEngine {
                             .or_else(|| offer_local.refusal(&request.command, &scope))
                             .or_else(|| fax.refusal(&request.command, &scope, &local));
                         let on_seat = x3.names_seat(&request.command);
-                        if let Ok(mut local) = local.lock() {
-                            match &request.command {
-                                Command::AnswerLocal { call_id, .. }
-                                | Command::OfferLocal { call_id, .. } => {
-                                    local.insert((scope.clone(), call_id.clone()));
-                                }
-                                Command::Offer { call_id, .. }
-                                | Command::Delete { call_id, .. } => {
-                                    local.remove(&(scope.clone(), call_id.clone()));
-                                }
-                                _ => {}
-                            }
-                        }
+                        track_local_call(&request.command, &scope, &local);
                         let (record, sdp, creates, needs_call) = match &request.command {
                             _ if grown_call.is_some() => grown_call
                                 .map(|grown| (Some(grown.record), grown.sdp, false, true))
@@ -1263,13 +1266,7 @@ impl NativeTestEngine {
                                 .or_else(|| FaxModel::record(&request.command))
                                 .unwrap_or_else(|| recording_command(&request.command)),
                         };
-                        // The party's answer to a fax's audio is taken with
-                        // no SDP of the engine's own.
-                        let sdp = if fax.answers_audio(&request.command, &scope) {
-                            None
-                        } else {
-                            fax.switch_answer(&request.command).or(sdp)
-                        };
+                        let sdp = fax.answer_sdp(&request.command, &scope, sdp);
                         let mut refused = false;
                         if let (Some(record), Ok(mut live)) = (record.as_ref(), held.lock()) {
                             let key = (scope.clone(), record.call_id.clone());

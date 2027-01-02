@@ -253,9 +253,24 @@ impl FaxModel {
         }
     }
 
+    /// The SDP the engine answers an accepted `command` with, given the
+    /// `sdp` it would answer outside a fax: none for the party's answer to
+    /// a fax's audio, its own T.38 parameters for a peer's switch.
+    pub(super) fn answer_sdp(
+        &self,
+        command: &Command,
+        scope: &Option<String>,
+        sdp: Option<String>,
+    ) -> Option<String> {
+        if self.answers_audio(command, scope) {
+            return None;
+        }
+        self.switch_answer(command).or(sdp)
+    }
+
     /// Whether `command` is the party's answer to the audio of an armed
     /// fax, which the engine takes with no SDP of its own.
-    pub(super) fn answers_audio(&self, command: &Command, scope: &Option<String>) -> bool {
+    fn answers_audio(&self, command: &Command, scope: &Option<String>) -> bool {
         let Command::Answer { call_id, .. } = command else {
             return false;
         };
@@ -401,7 +416,7 @@ impl FaxModel {
 
     /// The engine's answer to the peer's switch on an armed call: its own
     /// T.38 parameters, in place of the audio answer.
-    pub(super) fn switch_answer(&self, command: &Command) -> Option<String> {
+    fn switch_answer(&self, command: &Command) -> Option<String> {
         match command {
             Command::AnswerLocal { sdp, .. } if is_switch(sdp) => {
                 Some(NATIVE_ENGINE_T38_ANSWER.to_string())
