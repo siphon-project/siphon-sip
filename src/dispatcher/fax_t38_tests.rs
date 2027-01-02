@@ -7,8 +7,9 @@
 //! keeps the audio, a `491` is tried again after the §14.1 wait, and a 2xx
 //! that accepts no image stream gets the audio offered back, the caller's
 //! answer to it handed to the engine (`answer`). An answer refused
-//! `fax-audio-refused` (the audio still at port 0) ends the call with a BYE;
-//! any other refusal of either ends the fax with the call kept up. The caller's
+//! `fax-audio-refused` (the audio still at port 0), or the re-offer refused,
+//! failed or unanswered, ends the call with a BYE; any other refusal of the
+//! answer ends the fax with the call kept up. The caller's
 //! switch: an image-only re-INVITE is answered with the engine's T.38 answer
 //! on an armed call, `488` on an unarmed one, and `491` while the engine's
 //! own switch is in progress. And the fax bookkeeping drains to nothing
@@ -326,6 +327,10 @@ async fn an_imageless_2xx_gets_the_audio_offered_back() {
         body(&audio)
     );
     assert!(!body(&audio).contains("m=image"));
+    assert!(
+        call.engine.commands("fax_t38_answer").is_empty(),
+        "an answer with no image stream is never offered as a T.38 answer"
+    );
     assert_eq!(call.engine.commands("fax_t38_cancel").len(), 1);
     call.caller_answers(&audio, 200, "OK", Some(CALLER_AUDIO_ANSWER));
     assert!(
@@ -401,6 +406,12 @@ async fn an_audio_answer_refused_for_port_0_ends_the_call() {
     let audio = bridge_offer_to(&call.dispatcher.udp, CALLER).await;
     call.caller_answers(&audio, 200, "OK", Some(CALLER_AUDIO_DECLINED));
 
+    assert_call_ended(&call).await;
+}
+
+/// The call is ended with one BYE to the caller, its engine call deleted and
+/// its fax record gone: with no media left there is nothing to keep it for.
+async fn assert_call_ended(call: &FaxCall) {
     let bye = sent_until(&call.dispatcher.udp, |sent| {
         !requests_to(sent, socket(CALLER), Method::Bye).is_empty()
     })
@@ -472,20 +483,35 @@ async fn a_refused_audio_answer_ends_the_fax_and_keeps_the_call() {
     }
 }
 
-/// A caller that refuses the audio offered back ends the fax the same way.
+/// A caller that refuses the audio offered back (any final non-2xx), or a
+/// re-offer that fails or is never answered, leaves the audio at port 0
+/// after the image-less 2xx: the call has no media and is ended with a BYE.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_refused_audio_reoffer_ends_the_fax_and_keeps_the_call() {
-    let call = fax_call("fax-audio-488@192.0.2.10").await;
-    call.arm(T38Policy::Prefer).await;
-    let offer = bridge_offer_to(&call.dispatcher.udp, CALLER).await;
-    call.caller_answers(&offer, 200, "OK", Some(CALLER_NO_IMAGE));
-    let audio = bridge_offer_to(&call.dispatcher.udp, CALLER).await;
-    call.caller_answers(&audio, 488, "Not Acceptable Here", None);
+async fn a_refused_or_unanswered_audio_reoffer_ends_the_call() {
+    for (round, status) in [Some(488), Some(500), Some(408), None]
+        .into_iter()
+        .enumerate()
+    {
+        let call_id = format!("fax-audio-reoffer-{round}@192.0.2.10");
+        if status.is_none() {
+            test_reinvite_waits().insert(call_id.clone(), std::time::Duration::from_millis(300));
+        }
+        let call = fax_call(&call_id).await;
+        call.arm(T38Policy::Prefer).await;
+        let offer = bridge_offer_to(&call.dispatcher.udp, CALLER).await;
+        call.caller_answers(&offer, 200, "OK", Some(CALLER_NO_IMAGE));
+        let audio = bridge_offer_to(&call.dispatcher.udp, CALLER).await;
+        if let Some(status) = status {
+            call.caller_answers(&audio, status, "Refused", None);
+        }
 
-    assert!(eventually(|| !call.engine.commands("fax_stop").is_empty()).await);
-    assert!(call.engine.commands("answer").is_empty());
-    assert!(stored(call.state(), &call.caller.call_id).is_some());
-    assert!(eventually(|| fax_reinvites_in_flight() == 0).await);
+        assert_call_ended(&call).await;
+        assert!(
+            call.engine.commands("answer").is_empty(),
+            "round {round}: nothing to hand the engine"
+        );
+        test_reinvite_waits().remove(&call_id);
+    }
 }
 
 /// A 491 withdraws the offer, and the switch is made again after the wait.

@@ -434,10 +434,10 @@ With `t38="prefer"` siphon switches the armed call to T.38 itself. A refusal
 nothing else: the fax stays on audio and nothing is offered back. A 491 is
 tried again after the backoff. A 2xx without an image stream gets the engine's
 audio re-offered and the peer's answer handed back to it (siphon-rtp 1.17.0).
-An answer that keeps the audio at port 0 is refused `fax-audio-refused`: the
-call has no media, so siphon ends it with a BYE. Any other refusal of that
-answer, or the peer refusing the audio, ends the fax (`failed`, reason
-`stopped`) and the call stays up. A peer that re-INVITEs to T.38 first is answered by
+An answer that keeps the audio at port 0 (refused `fax-audio-refused`), or a
+peer that refuses the audio re-offer or never answers it, leaves the call with
+no media, so siphon ends it with a BYE. Any other refusal of that answer ends
+the fax (`failed`, reason `stopped`) and the call stays up. A peer that re-INVITEs to T.38 first is answered by
 the engine when a fax is armed and `488` when none is. `t38="never"` keeps the
 fax on audio and needs `fax_audio` in `node_info`.
 

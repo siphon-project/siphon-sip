@@ -13,11 +13,12 @@
 //!   tried again after the RFC 3261 §14.1 wait. A 2xx that accepts no image
 //!   stream leaves the party with no media at all (every audio stream was
 //!   offered at port 0), so the audio is offered back with the engine's
-//!   cancel SDP and the party's answer handed to the engine (`answer`). An
-//!   answer that still keeps the audio at port 0 is refused
-//!   `fax-audio-refused`: the call has no media, so it is ended with a BYE.
-//!   Any other refusal, or the party refusing the audio, ends the fax and
-//!   keeps the call.
+//!   cancel SDP (never offered to the engine as a T.38 answer) and the
+//!   party's answer handed to the engine (`answer`). An answer that still
+//!   keeps the audio at port 0 (`fax-audio-refused`), or a re-offer the party
+//!   refuses or never answers, leaves the call with no media, so it is ended
+//!   with a BYE. Any other refusal of the answer ends the fax and keeps the
+//!   call.
 //! * **The peer switches**: its image-only re-INVITE is answered by the
 //!   engine like any one-legged re-offer (`answer_local`, or `reoffer` on a
 //!   joined leg); on a call with no fax armed the engine refuses it
@@ -370,6 +371,8 @@ impl T38Switch {
     /// the audio back, as the engine restated it.
     async fn restore_audio(&self) {
         let Some(audio) = self.cancel().await else {
+            error!(call_id = %self.sip_call_id, fax_id = %self.fax_id, "fax: the party took no image stream and the media engine has no audio to offer back; the call has no media");
+            self.end_call();
             return;
         };
         match self.reinvite(audio).await {
@@ -401,17 +404,23 @@ impl T38Switch {
                     }
                 }
             }
+            // The audio is still at port 0 in every case below: the call has
+            // no media left to keep it up for.
             Settled::Accepted(None) => {
-                error!(call_id = %self.sip_call_id, fax_id = %self.fax_id, "fax: the 2xx to the audio offered back carried no answer");
-                self.end_fax().await;
+                error!(call_id = %self.sip_call_id, fax_id = %self.fax_id, "fax: the 2xx to the audio offered back carried no answer; the call has no media");
+                self.end_call();
             }
-            Settled::Glare | Settled::Refused(_) => {
-                error!(
-                    call_id = %self.sip_call_id,
-                    fax_id = %self.fax_id,
-                    "fax: the party refused T.38 in a 2xx and did not take its audio back"
-                );
-                self.end_fax().await;
+            Settled::Glare => {
+                error!(call_id = %self.sip_call_id, fax_id = %self.fax_id, status = 491, "fax: the party refused the audio offered back; the call has no media");
+                self.end_call();
+            }
+            Settled::Refused(Some(status)) => {
+                error!(call_id = %self.sip_call_id, fax_id = %self.fax_id, status, "fax: the party refused the audio offered back; the call has no media");
+                self.end_call();
+            }
+            Settled::Refused(None) => {
+                error!(call_id = %self.sip_call_id, fax_id = %self.fax_id, "fax: the audio offered back failed or went unanswered; the call has no media");
+                self.end_call();
             }
         }
     }
@@ -445,6 +454,18 @@ impl T38Switch {
     }
 }
 
+/// Whether the answer `sdp` accepts an image stream (RFC 3264 §6: a port
+/// other than 0).
+fn accepts_image(sdp: &[u8]) -> bool {
+    let Ok(sdp) = std::str::from_utf8(sdp) else {
+        return false;
+    };
+    crate::media::sdp::SdpBody::parse(sdp)
+        .media_sections
+        .iter()
+        .any(|section| section.media_type.eq_ignore_ascii_case("image") && section.port != 0)
+}
+
 /// The engine's switch to T.38 on an armed call, through glare.
 async fn switch_to_t38(switch: T38Switch) {
     let owns_call_id = switch.dispatcher.state().is_some_and(|state| {
@@ -469,6 +490,13 @@ async fn switch_to_t38(switch: T38Switch) {
             }
         };
         match switch.reinvite(offer).await {
+            // No image stream accepted: the engine would refuse it as a T.38
+            // answer (`fax-t38-no-image`), so the audio is offered back.
+            Settled::Accepted(Some((answer, _))) if !accepts_image(&answer) => {
+                warn!(call_id = %switch.sip_call_id, fax_id = %switch.fax_id, "fax: the party took no image stream in its 2xx");
+                switch.restore_audio().await;
+                return;
+            }
             Settled::Accepted(Some((answer, answered_from))) => {
                 let flags = switch.answer_flags(answered_from);
                 match switch
@@ -508,5 +536,25 @@ async fn switch_to_t38(switch: T38Switch) {
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::accepts_image;
+
+    #[test]
+    fn an_answer_accepts_an_image_stream_only_on_a_port_other_than_0() {
+        let answer = |media: &str| format!("v=0\r\nc=IN IP4 192.0.2.10\r\nt=0 0\r\n{media}");
+        assert!(accepts_image(
+            answer("m=audio 0 RTP/AVP 0\r\nm=image 40000 udptl t38\r\n").as_bytes()
+        ));
+        assert!(!accepts_image(
+            answer("m=audio 0 RTP/AVP 0\r\nm=image 0 udptl t38\r\n").as_bytes()
+        ));
+        assert!(!accepts_image(
+            answer("m=audio 20000 RTP/AVP 0\r\n").as_bytes()
+        ));
+        assert!(!accepts_image(b"\xff\xfe not sdp"));
     }
 }

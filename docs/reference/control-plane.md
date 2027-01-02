@@ -856,13 +856,15 @@ offer, sends the re-INVITE, and hands the peer's answer back to the engine.
 - A `2xx` with no image stream in it cannot be refused (RFC 3261 §13.2.2.4),
   so the offer is withdrawn, the engine's audio is re-offered to the peer, and
   the peer's answer to it is handed to the engine (`answer`, siphon-rtp
-  1.17.0). An answer that keeps the audio at port 0 is refused
-  `fax-audio-refused`: the call has no media, so siphon ends it with a BYE.
-  If the engine refuses the answer otherwise (`fax-audio-codec`,
-  `fax-audio-transport`, `fax-audio-ice`, `fax-audio-undelivered`,
-  `fax-audio-no-offer` or `fax-t38-busy`), or the peer refuses the audio, the
-  fax is ended: `FaxFailed` with reason `stopped` follows, and the call stays
-  up. Every refusal is logged at `error` with its token.
+  1.17.0). Such a 2xx is not offered to the engine as a T.38 answer. An
+  answer that keeps the audio at port 0 (refused `fax-audio-refused`), or a
+  peer that refuses the audio re-offer, or a re-offer that fails or goes
+  unanswered, leaves the call with no media: siphon ends it with a BYE
+  (Q.850 cause 47). If the engine refuses the answer otherwise
+  (`fax-audio-codec`, `fax-audio-transport`, `fax-audio-ice`,
+  `fax-audio-undelivered`, `fax-audio-no-offer` or `fax-t38-busy`), the fax
+  is ended: `FaxFailed` with reason `stopped` follows, and the call stays up.
+  Each is logged at `error` with its token or status.
 - A `491` cancels it too, and siphon offers again after the RFC 3261 §14.1
   backoff.
 - A peer that switches first, with an image-only re-INVITE, is answered by the
