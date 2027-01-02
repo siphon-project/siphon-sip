@@ -1534,6 +1534,7 @@ mod tests {
             sip_call_id: "sip@host".to_string(),
             state: "answered".to_string(),
             vars: HashMap::new(),
+            fax: None,
         };
         Call::from_snapshot(transport, snapshot, event_rx)
     }
@@ -2748,6 +2749,55 @@ mod tests {
             .await
             .expect("record_start");
         assert_eq!(lock(&recorder.calls)[0].args, json!({}));
+    }
+
+    #[tokio::test]
+    async fn fax_receive_sends_what_the_server_parses() {
+        let recorder = recorder(json!({ "channel": "ch1", "state": "armed", "fax_id": "fax-1" }));
+        let transport: Arc<dyn CommandTransport> = recorder.clone();
+        let call = make_call(transport);
+        let fax = call
+            .fax_receive(
+                crate::FaxOptions::new("/var/spool/fax/in.tif")
+                    .t38(siphon_control_proto::fax::T38Policy::Never)
+                    .station_id("+1 555 0100")
+                    .ecm(false)
+                    .max_rate(9_600),
+            )
+            .await
+            .expect("fax_receive");
+        assert_eq!(fax.fax_id, "fax-1");
+        let recorded = lock(&recorder.calls)[0].clone();
+        assert_eq!(recorded.verb, "fax_receive");
+        assert_eq!(recorded.target, json!({ "channel": "ch1" }));
+        assert_eq!(
+            recorded.args,
+            json!({
+                "path": "/var/spool/fax/in.tif",
+                "t38": "never",
+                "station_id": "+1 555 0100",
+                "ecm": false,
+                "max_rate": 9600,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn fax_send_leaves_the_defaults_to_the_server_and_fax_stop_names_the_fax() {
+        let recorder = recorder(json!({ "channel": "ch1", "fax_id": "fax-2" }));
+        let transport: Arc<dyn CommandTransport> = recorder.clone();
+        let call = make_call(transport);
+        call.fax_send(crate::FaxOptions::new("/var/spool/fax/out.tif"))
+            .await
+            .expect("fax_send");
+        call.fax_stop(Some("fax-2")).await.expect("fax_stop");
+        call.fax_stop(None).await.expect("fax_stop");
+        let calls = lock(&recorder.calls).clone();
+        assert_eq!(calls[0].verb, "fax_send");
+        assert_eq!(calls[0].args, json!({ "path": "/var/spool/fax/out.tif" }));
+        assert_eq!(calls[1].verb, "fax_stop");
+        assert_eq!(calls[1].args, json!({ "fax_id": "fax-2" }));
+        assert_eq!(calls[2].args, json!({}));
     }
 
     #[tokio::test]

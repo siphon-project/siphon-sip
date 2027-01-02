@@ -16,6 +16,8 @@ use tokio::sync::mpsc;
 fn answered() -> CmdResult {
     CmdResult::Ok {
         stream_id: None,
+        fax_id: None,
+        fax: None,
         sdp: Some("v=0\r\n".to_string()),
         duration_ms: None,
         to_tag: None,

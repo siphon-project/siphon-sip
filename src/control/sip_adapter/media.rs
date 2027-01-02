@@ -49,6 +49,23 @@ pub(super) async fn apply_media_verb(command: AdapterCommand) -> ControlResult {
             super::record_source::record_remove_source(&channel, &command).await
         }
         "dtmf" => dtmf(&channel, &command.args).await,
+        "fax_receive" => {
+            super::fax::fax_arm(
+                &channel,
+                crate::rtpengine::fax::FaxDirection::Receive,
+                &command.args,
+            )
+            .await
+        }
+        "fax_send" => {
+            super::fax::fax_arm(
+                &channel,
+                crate::rtpengine::fax::FaxDirection::Send,
+                &command.args,
+            )
+            .await
+        }
+        "fax_stop" => super::fax::fax_stop(&channel, &command.args).await,
         "hold" => hold(&channel, true).await,
         "unhold" => hold(&channel, false).await,
         "stream_start" => stream_start(&channel, &command.args).await,

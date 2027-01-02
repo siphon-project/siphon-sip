@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE scenario SYSTEM "sipp.dtd">
+
+<!--
+  A call the engine answers itself, with a fax receiver armed (t38 "prefer").
+  siphon re-INVITEs with the engine's T.38 offer; this caller accepts it with
+  an image stream of its own. The engine then switches the call to T.38 and
+  reports it (transport_changed), on which the script hangs up: the BYE below
+  only arrives if the engine took the answer.
+-->
+<scenario name="Fax: siphon's switch to T.38 accepted (real engine)">
+
+  <send retrans="500">
+    <![CDATA[
+INVITE sip:fax@[remote_ip]:[remote_port] SIP/2.0
+Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+From: <sip:caller@[local_ip]>;tag=[pid]SIPpTag00[call_number]
+To: <sip:fax@[remote_ip]>
+Call-ID: [call_id]
+CSeq: 1 INVITE
+Contact: <sip:caller@[local_ip]:[local_port];transport=[transport]>
+Max-Forwards: 70
+Content-Type: application/sdp
+Content-Length: [len]
+
+v=0
+o=caller 53655765 2353687637 IN IP[local_ip_type] [local_ip]
+s=-
+c=IN IP[media_ip_type] [media_ip]
+t=0 0
+m=audio [media_port] RTP/AVP 0 101
+a=rtpmap:0 PCMU/8000
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-15
+a=sendrecv
+]]>
+  </send>
+
+  <recv response="100" optional="true" />
+
+  <label id="1" />
+  <recv response="180" optional="true" next="1" />
+
+  <!-- The engine answers the call itself. -->
+  <recv response="200" rtd="true" crlf="true">
+    <action>
+      <ereg regexp="m=audio [1-9][0-9]* RTP/AVP" search_in="body" check_it="true" assign_to="answer_audio" />
+      <ereg regexp="c=IN IP4 172\.20\.1\.30" search_in="body" check_it="true" assign_to="answer_engine" />
+    </action>
+  </recv>
+
+  <send>
+    <![CDATA[
+ACK sip:fax@[remote_ip]:[remote_port] SIP/2.0
+Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+From: <sip:caller@[local_ip]>;tag=[pid]SIPpTag00[call_number]
+To: <sip:fax@[remote_ip]>[peer_tag_param]
+Call-ID: [call_id]
+CSeq: 1 ACK
+Max-Forwards: 70
+Content-Length: 0
+
+]]>
+  </send>
+
+  <!-- siphon's re-INVITE with the engine's T.38 offer: the audio kept in
+       place at port 0 (RFC 3264 §8.2), an image stream on the engine. -->
+  <recv request="INVITE" crlf="true">
+    <action>
+      <ereg regexp="m=image [1-9][0-9]* udptl t38" search_in="body" check_it="true" assign_to="offer_image" />
+      <ereg regexp="m=audio 0 " search_in="body" check_it="true" assign_to="offer_audio_off" />
+      <ereg regexp="c=IN IP4 172\.20\.1\.30" search_in="body" check_it="true" assign_to="offer_engine" />
+      <ereg regexp="a=T38FaxVersion:" search_in="body" check_it="true" assign_to="offer_t38" />
+    </action>
+  </recv>
+
+  <send retrans="500">
+    <![CDATA[
+SIP/2.0 200 OK
+[last_Via:]
+[last_From:]
+[last_To:]
+[last_Call-ID:]
+[last_CSeq:]
+Contact: <sip:caller@[local_ip]:[local_port];transport=[transport]>
+Content-Type: application/sdp
+Content-Length: [len]
+
+v=0
+o=caller 53655765 2353687638 IN IP[local_ip_type] [local_ip]
+s=-
+c=IN IP[media_ip_type] [media_ip]
+t=0 0
+m=audio 0 RTP/AVP 0
+m=image [media_port] udptl t38
+a=T38FaxVersion:0
+a=T38MaxBitRate:14400
+a=T38FaxRateManagement:transferredTCF
+a=T38FaxMaxDatagram:316
+a=T38FaxUdpEC:t38UDPRedundancy
+]]>
+  </send>
+
+  <recv request="ACK" timeout="5000" />
+
+  <!-- Sent by the script on transport_changed t38, and only then. -->
+  <recv request="BYE" timeout="10000" />
+
+  <send>
+    <![CDATA[
+SIP/2.0 200 OK
+[last_Via:]
+[last_From:]
+[last_To:]
+[last_Call-ID:]
+[last_CSeq:]
+Content-Length: 0
+
+]]>
+  </send>
+
+  <Reference variables="answer_audio,answer_engine,offer_image,offer_audio_off,offer_engine,offer_t38" />
+
+</scenario>

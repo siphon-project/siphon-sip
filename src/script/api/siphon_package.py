@@ -1620,6 +1620,31 @@ class _RtpEngineNamespace:
         return decorator
 
 
+    def on_fax(self, func_or_none=None, *, call_id=None):
+        """Register a handler for fax events.
+
+        Called with ``(call_id, event, details)``: ``event`` is one of
+        ``"detected"``, ``"transport_changed"``, ``"page"``, ``"completed"``
+        and ``"failed"``, ``details`` the engine's fields for it.
+
+        Usage:
+            @rtpengine.on_fax
+            def fax(call_id, event, details):
+                ...
+
+            @rtpengine.on_fax(call_id="abc")
+            async def one_fax(call_id, event, details):
+                ...
+        """
+        def decorator(fn):
+            is_async = _asyncio.iscoroutinefunction(fn)
+            metadata = {"call_id": call_id, "from_tag": None}
+            _registry.register("rtpengine.on_fax", None, fn, is_async, metadata)
+            return fn
+        if func_or_none is not None:
+            return decorator(func_or_none)
+        return decorator
+
 # ---------------------------------------------------------------------------
 # Gateway namespace (stub — replaced by Rust when gateway is configured)
 # ---------------------------------------------------------------------------

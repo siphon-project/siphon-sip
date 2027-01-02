@@ -834,6 +834,14 @@ pub struct NgFlags {
     /// it to trade cadence robustness for latency.  Inert without
     /// [`NgFlags::beep_detection`].
     pub beep_cadence_guard_ms: Option<u32>,
+    /// Listen for a fax machine's tone (CNG or CED) on a call the engine
+    /// terminates and report it as a `fax_detected` event (siphon-rtp 1.17.0).
+    /// A native `siphon-rtp` extension.
+    pub fax_detection: bool,
+    /// Pin the call to opaque relay for a fax: the engine refuses anything
+    /// that would decode or transcode its audio. A native `siphon-rtp`
+    /// extension.
+    pub fax_passthrough: bool,
     /// Attach a **WebSocket tee** to this call at offer/answer time — the
     /// declarative twin of `rtpengine.attach_ws_tee(...)`, so a profile can turn
     /// the tee on without a second round-trip.
@@ -1092,6 +1100,8 @@ impl NgFlags {
             ws_vad_min_speech_ms: config.ws_vad_min_speech_ms,
             beep_detection: config.beep_detection,
             beep_cadence_guard_ms: config.beep_cadence_guard_ms,
+            fax_detection: config.fax_detection,
+            fax_passthrough: config.fax_passthrough,
             ws_tee: config.ws_tee.clone(),
             ws_tee_direction: config.ws_tee_direction,
             ws_tee_channels: config.ws_tee_channels,

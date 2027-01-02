@@ -579,6 +579,9 @@ pub fn rewrite_reinvite_answer_sdp(
         .flatten();
     let mut previous_answerer_sdp = None;
     if let Some(answer) = &answer {
+        // The answer to siphon's own re-INVITE to T.38, for the fax switch
+        // waiting on it.
+        note_fax_answer(&snapshot.branch, answer, response_source.ip());
         // A script's re-offer of the session in force to the caller of a call
         // the engine answered itself: the caller's answer is its description
         // from now on, and the engine's to know where it changed.

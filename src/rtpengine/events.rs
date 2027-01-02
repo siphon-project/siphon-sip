@@ -130,6 +130,10 @@ pub enum RtpEngineEvent {
     /// the host call and the lender call each name the other. `siphon-rtp`
     /// native backend only.
     JoinEnded(JoinEndedEvent),
+    /// A fax tone was heard, or an armed fax switched transport, had a page
+    /// answered, completed or failed (siphon-rtp 1.17.0 `fax_*`).
+    /// `siphon-rtp` native backend only.
+    Fax(super::fax::FaxEvent),
     /// An event we didn't recognise — passed through for logging.
     Unknown {
         event: String,
@@ -171,6 +175,7 @@ impl RtpEngineEvent {
             Self::MediaStarted(event) => Some(&mut event.call_id),
             Self::ActiveSpeaker(_) => None,
             Self::JoinEnded(event) => Some(&mut event.call_id),
+            Self::Fax(event) => Some(&mut event.call_id),
             Self::Unknown { call_id, .. } => call_id.as_mut(),
             Self::DataChannel(event) => Some(&mut event.call_id),
         }

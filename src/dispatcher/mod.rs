@@ -60,6 +60,9 @@ mod conference_events;
 mod egress_refusal_tests;
 mod engine_channel_events;
 mod failure;
+mod fax_events;
+#[cfg(test)]
+mod fax_t38_tests;
 #[cfg(test)]
 mod flow_over_mtu_tests;
 mod gateway_egress;
@@ -632,6 +635,7 @@ pub(crate) use b2bua::{
     OriginateLegProgress, PeerAdoptionRefusal, ReplacementDial, RunningDispatcher,
     DIAL_BRIDGE_CALLER_GONE, DIAL_CANCELLED, DIAL_RINGBACK_ORIGIN,
 };
+pub(crate) use b2bua::{b2bua_arm_fax, b2bua_stop_fax, FaxFailure};
 pub(crate) use b2bua::{
     b2bua_capture_media_start, b2bua_capture_media_stop, b2bua_media_party_tags,
 };

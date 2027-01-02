@@ -31,6 +31,7 @@ from siphon_sdk.cdr import CallDetailRecord
 from siphon_sdk.lcr import Route
 from siphon_sdk.smpp import MockSmpp
 from siphon_sdk.http import MockHttp
+from siphon_sdk.fax import _FaxMixin
 from siphon_sdk.ws_split import _WsSplitMixin
 
 
@@ -6127,7 +6128,7 @@ def _check_typed_profile(profile: Optional[str]) -> None:
         )
 
 
-class MockRtpEngine(_WsSplitMixin):
+class MockRtpEngine(_WsSplitMixin, _FaxMixin):
     """Mock RTPEngine namespace — records media operations for assertions.
 
     Example::
@@ -6219,6 +6220,7 @@ class MockRtpEngine(_WsSplitMixin):
         self._conference_seat_refusal: Optional[str] = None
         self._active_speaker_handlers: list[dict[str, Any]] = []
         self._ws_split_init()
+        self._fax_init()
         self.media_scopes: list[tuple[str, Optional[str]]] = []
         """``(operation, scope)`` per media verb (offer, answer, delete, delete_call,
         and every verb that addresses a call's media): the per-call scope the verb
@@ -9332,6 +9334,7 @@ class MockRtpEngine(_WsSplitMixin):
         self._ws_tee_started_handlers.clear()
         self._ws_tee_ended_handlers.clear()
         self._recording_finished_handlers.clear()
+        self._fax_init()
         self._play_finished_handlers.clear()
         self._ws_bridge_started_handlers.clear()
         self._ws_bridge_ended_handlers.clear()

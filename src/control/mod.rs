@@ -637,12 +637,16 @@ fn channel_snapshot(bus: &Arc<ControlBus>, channel: &ChannelRef) -> serde_json::
                 .map(|call| call_state_str(&call.state))
         })
         .unwrap_or("gone");
+    // A fax in progress is reported, so a controller that reconnects mid-fax
+    // knows the fax_id its events will name. `null` with none.
+    let fax = crate::rtpengine::fax::armed_on(&channel.sip_call_id).map(|fax| fax.snapshot());
     serde_json::json!({
         "channel": channel.channel_id,
         "call_id": channel.call_actor_id,
         "sip_call_id": channel.sip_call_id,
         "state": state,
         "vars": bus.vars(&channel.channel_id),
+        "fax": fax,
     })
 }
 
@@ -845,6 +849,68 @@ mod tests {
                 assert_eq!(channels.len(), 1);
                 assert_eq!(channels[0]["channel"], "ch1");
                 assert_eq!(channels[0]["sip_call_id"], "sipcid@h");
+                assert!(channels[0]["fax"].is_null(), "no fax armed");
+            }
+            other => panic!("expected ok, got {other:?}"),
+        }
+    }
+
+    /// A reconnecting controller learns of the fax in progress on its channel.
+    #[tokio::test]
+    async fn resync_carries_a_fax_in_progress() {
+        let (command_tx, _rx) = flume::unbounded();
+        let bus = ControlBus::new(
+            command_tx,
+            vec![app_cfg("fax-app")],
+            64,
+            SlowConsumerPolicy::DropOldest,
+            10,
+            3000,
+        );
+        let conn = bus.register_connection("fax-app");
+        bus.register_channel(
+            "fax-ch",
+            &conn,
+            "fax-call-uuid",
+            "resync-fax@192.0.2.10",
+            "hangup",
+            Default::default(),
+        );
+        crate::rtpengine::fax::record_armed(crate::rtpengine::fax::FaxRecord {
+            fax_id: "fax-resync-1".to_string(),
+            engine_call_id: "resync-fax@192.0.2.10".to_string(),
+            from_tag: "caller-tag".to_string(),
+            sip_call_id: "resync-fax@192.0.2.10".to_string(),
+            direction: crate::rtpengine::fax::FaxDirection::Receive,
+            t38: crate::rtpengine::fax::T38Policy::Prefer,
+            transport: Some("t38".to_string()),
+            pages: 2,
+            owner: 0,
+        });
+        let result = dispatch(
+            &bus,
+            &sip_only(),
+            "fax-app",
+            conn.id,
+            None,
+            "resync",
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+        )
+        .await;
+        crate::rtpengine::fax::fax_registry().remove("fax-resync-1");
+        match result {
+            ControlResult::Ok(value) => {
+                assert_eq!(
+                    value["channels"][0]["fax"],
+                    serde_json::json!({
+                        "fax_id": "fax-resync-1",
+                        "direction": "receive",
+                        "t38": "prefer",
+                        "transport": "t38",
+                        "pages": 2,
+                    })
+                );
             }
             other => panic!("expected ok, got {other:?}"),
         }

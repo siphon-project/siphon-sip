@@ -73,6 +73,7 @@ rather than crashing on them, but closing means there is nothing to drop.
 `record_start(…)` / `record_stop(recording_id=None)`,
 `record_add_source(recording_id, source_channel, …)` /
 `record_remove_source(recording_id, source_channel)`,
+`fax_receive(path, …)` / `fax_send(path, …)` / `fax_stop(fax_id=None)`,
 `set_header(name, value)` / `get_header(name)` / `remove_header(name)`,
 `set_var(key, value)` / `get_var(key)`, plus the generic
 `command(verb, args=None)` escape hatch and
@@ -315,6 +316,8 @@ what lets a refused verb be lined up against a capture, a CDR and HEP.
 | `hold` / `unhold` | sip | — | silence the call's media on the engine, in both directions, and restore it; a media gate, not a SIP hold |
 | `stream_start` | sip | `{ws_uri, mode?, direction?, channels?, sample_rate?, profile?, media_flags?, offerer_profile?, answerer_profile?, metadata?, stream_id?, party?, whisper_to?}` | attach a WebSocket audio tee (`mode: tee`, the default), takeover bridge (`mode: bridge`, of the `party` it names), split (`mode: split`) or a bot that joins the call (`mode: join`, a whisper with `whisper_to`) (siphon-rtp backend only; see [which party a bridge takes](#which-party-a-bridge-takes)). A tee's `stream_id` names it, so a call can carry several (see [several tees on one call](#several-tees-on-one-call)). `media_flags` go with a bridge and its `profile` (see [per-call media flags](#per-call-media-flags)); a split takes `sample_rate`, `offerer_profile` and `answerer_profile` (see [the split bridge](#the-split-bridge)); a bridge takes `metadata` (see [bridge metadata](#bridge-metadata)) |
 | `stream_stop` | sip | `{mode?, stream_id?}` | detach the WebSocket audio tee (`mode: tee`, the default), bridge, split or joined bot (`mode: join`). With `stream_id`, only the tee of that name; without, the call's default tee |
+| `fax_receive` / `fax_send` | sip | `{path, t38?, station_id?, ecm?, max_rate?}` | arm the media engine as the fax receiver or sender of an engine-answered call; the reply names the `fax_id`. siphon-rtp with `fax_t38` only — see [Fax](#fax) |
+| `fax_stop` | sip | `{fax_id?}` | stop the fax armed on the call; `FaxFailed` reason `stopped` follows |
 | `set_var` / `get_var` | — | `{key, value?}` | per-call variables (drain with the call) |
 | `resync` | — | — | re-attach + enumerate this app's owned calls |
 | `registrations` | — | `{after?, limit?}` | the registered AoRs with their contacts, a page at a time in AoR order, and the `seq` the set is current to; for an app subscribed to `registration` (otherwise `forbidden`). See [registration state](#registration-state-registrationchanged-and-registrations) |
@@ -808,6 +811,89 @@ gets its own leg. `siphon-rtp` only — rtpengine's `start recording` writes a
 pcap of the wire with no id to stop or correlate by, and rtpproxy has no
 recording at all, so both answer `unsupported_verb` rather than produce an
 artefact nobody asked for.
+
+### Fax
+
+```json
+{ "verb": "fax_receive", "target": {"channel": "ch1"},
+  "args": { "path": "/var/spool/siphon/fax/in.tif", "station_id": "+00 1 555 0100" } }
+```
+
+Arms the media engine as the fax receiver of a call it answered itself
+(`answer {anchor: true}`) and replies `{channel, state: "armed", fax_id,
+direction, t38}`. `fax_send` takes the same arguments and sends the
+TIFF Class F file at `path`. Both need a siphon-rtp that lists `fax_t38`
+(1.17.0); siphon asks first and answers `unsupported_verb` otherwise, with
+nothing sent. rtpengine and rtpproxy answer `unsupported_verb` too.
+
+- `path` is absolute. For a receive its directory must exist (the engine writes
+  `<path>.partial` at once and renames it when the document is complete); for a
+  send it must be a TIFF Class F file the engine can read.
+- `t38` is `prefer` (the default) or `never`. `prefer` switches the call to
+  T.38 when the peer takes it; `never` keeps the fax on audio and needs an
+  engine that also lists `fax_audio`.
+- `station_id` is the CSI / TSI: digits, `+` and space, at most 20.
+- `ecm` (default `true`) offers error correction mode (T.30 Annex A).
+- `max_rate` caps the rate in bit/s; the fastest T.30 rate at or below it is
+  used, and below 2400 is refused.
+
+Arming a fax ends any prompt or recording on the call (`PlayFinished` /
+`RecordingFinished` with reason `fax`), and while it runs `play`, `dtmf`,
+`record_start` and `stream_start` are refused by the engine with
+`fax-active`. `fax_stop {fax_id?}` stops it (the armed one when `fax_id` is
+left out) and replies `{channel, state: "stopping", fax_id}`; `FaxFailed`
+reason `stopped` follows with the pages kept. With no fax armed it is
+`invalid_state` with `fax-not-armed`.
+
+**siphon runs the T.38 re-INVITE, both ways.** With `t38: "prefer"` siphon
+switches the call itself once the fax is armed: it takes the engine's T.38
+offer, sends the re-INVITE, and hands the peer's answer back to the engine.
+
+- A `488` or `606`, a re-INVITE that fails, or one with no final response in
+  40 s withdraws the engine's offer (`fax_t38_cancel`) and does nothing else.
+  The dialog never left its session, so nothing is offered back, and the fax
+  stays on audio.
+- A `2xx` with no image stream in it cannot be refused (RFC 3261 §13.2.2.4),
+  so the offer is withdrawn, the engine's audio is re-offered to the peer, and
+  the peer's answer to it is handed to the engine (`answer`, siphon-rtp
+  1.17.0). Such a 2xx is not offered to the engine as a T.38 answer. An
+  answer that keeps the audio at port 0 (refused `fax-audio-refused`), or a
+  peer that refuses the audio re-offer, or a re-offer that fails or goes
+  unanswered, leaves the call with no media: siphon ends it with a BYE
+  (Q.850 cause 47). If the engine refuses the answer otherwise
+  (`fax-audio-codec`, `fax-audio-transport`, `fax-audio-ice`,
+  `fax-audio-undelivered`, `fax-audio-no-offer` or `fax-t38-busy`), the fax
+  is ended: `FaxFailed` with reason `stopped` follows, and the call stays up.
+  Each is logged at `error` with its token or status.
+- A `491` cancels it too, and siphon offers again after the RFC 3261 §14.1
+  backoff.
+- A peer that switches first, with an image-only re-INVITE, is answered by the
+  engine. On a call with no fax armed that re-INVITE is answered `488`, and
+  `491` while the engine's own switch is still in flight.
+
+siphon never sends a second re-INVITE while one is outstanding on the call.
+
+**Events**, on the call's channel:
+
+| event | payload | when |
+|---|---|---|
+| `FaxDetected` | `{signal, frequency_hz, offset_ms, to_tag?}` | a CNG (`cng`, 1100 Hz) or CED (`ced`, 2100 Hz) tone on an engine-answered call whose profile sets `fax_detection`; each tone once. The usual reaction is `fax_receive` |
+| `FaxTransportChanged` | `{fax_id, transport}` | the fax moved to `audio` or `t38` |
+| `FaxPage` | `{fax_id, direction, page, width_px, x_resolution, y_resolution, compression, lines, bad_lines, result}` | a page was transferred |
+| `FaxCompleted` | `{fax_id, direction, path, pages, remote_station_id?, transport, rate_bps, ecm}` | the document is complete and **the file is closed**; `pages` holds every page report |
+| `FaxFailed` | `{fax_id, direction, reason, detail?, pages_transferred, partial_path?}` | the fax ended without a complete document. `reason` is `stopped`, `call_ended`, `t1_expired`, `timeout`, `remote_disconnect`, `incompatible`, `unexpected`, `training_failed`, `page_rejected` or `file_error`; treat an unknown one as a failure. `partial_path` names the file with the pages kept |
+
+Exactly one of `FaxCompleted` and `FaxFailed` ends every armed fax, a call that
+hangs up included. A channel snapshot, and so `resync`, carries the fax in
+progress as `fax: {fax_id, direction, t38, transport, pages}`; the engine keeps
+no fax state across its own restart, so this is siphon's view.
+
+**Refusals** come back typed, with the engine's token in `details.token` and
+the verb in `details.verb`: `bad_request` for an argument the engine rejects
+(`fax-bad-path`, `fax-bad-tiff`, `fax-bad-rate`, `fax-bad-station-id`),
+`not_found` for `fax-unknown-id`, and `invalid_state` for the rest
+(`fax-not-single-leg`, `fax-not-answered`, `fax-already-armed`,
+`fax-call-joined`, `fax-active`, `fax-not-armed`, `fax-t38-*`).
 
 Inbound in-band DTMF on a controlled call is pushed to the owning connection as
 a `ChannelDtmfReceived` event, payload `{digit, duration_ms, volume, from_tag}`

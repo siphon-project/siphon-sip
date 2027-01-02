@@ -19,5 +19,7 @@ pub(super) fn accepted_result(
         streams: Vec::new(),
         video_declined: None,
         stream_id: None,
+        fax_id: None,
+        fax: None,
     }
 }

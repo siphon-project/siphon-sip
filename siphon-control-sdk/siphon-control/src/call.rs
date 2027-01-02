@@ -585,8 +585,11 @@ impl Call {
     /// event stream instead: exactly one `ChannelBridged` / `BridgeFailed`, on
     /// **both** channels.
     ///
-    /// The return value is the reply `result` (`{"channel", "with", "call_id",
-    /// "peer_call_id", "anchored", "on_peer_hangup", "state": "bridging"}`).
+    /// The return value is the reply `result` (`{"channel", "with", "anchor",
+    /// "call_id", "peer_call_id", "anchored", "on_peer_hangup", "profile",
+    /// "joined", "state"}`). `state` is `"bridging"` while the re-INVITEs are
+    /// out, or `"bridged"` with `joined: true` when the media engine joined
+    /// the two legs with no re-INVITE: `ChannelBridged` is then already sent.
     /// Raises `ControlError` with a `code` a caller can act on: `"not_found"`
     /// (no such leg), `"invalid_state"` (a leg has not answered, is already
     /// bridged, has a re-INVITE outstanding, or carries no media description),
@@ -1518,6 +1521,62 @@ impl Call {
             });
             attach_if_running(|py| json_to_py(py, &value))
                 .unwrap_or_else(|| Err(interpreter_gone()))
+        })
+    }
+
+    /// Arm the media engine as the **fax receiver** of this call, a call it
+    /// answered itself. Returns ``{"channel", "fax_id"}``; every fax event
+    /// (``FaxTransportChanged``, ``FaxPage``, then ``FaxCompleted``, sent only
+    /// once the file is closed, or ``FaxFailed``) carries the ``fax_id``.
+    ///
+    /// ``path`` is the absolute path of the TIFF Class F file to write.
+    /// ``t38`` is ``"prefer"`` (the server's default: it re-INVITEs the caller
+    /// to T.38 right after arming and keeps the audio when the caller
+    /// refuses) or ``"never"`` (audio fax, on an engine that lists
+    /// ``fax_audio``). ``station_id`` is the CSI, ``ecm`` error correction
+    /// and ``max_rate`` the rate cap in bit/s. An engine refusal raises
+    /// ``ControlError`` with its ``fax-`` token in ``details``.
+    #[pyo3(signature = (path, t38=None, station_id=None, ecm=None, max_rate=None))]
+    fn fax_receive<'py>(
+        &self,
+        py: Python<'py>,
+        path: String,
+        t38: Option<String>,
+        station_id: Option<String>,
+        ecm: Option<bool>,
+        max_rate: Option<u32>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let options = crate::args::fax_options(path, t38, station_id, ecm, max_rate)?;
+        crate::replies::fax_arm(py, self.inner.clone(), false, options)
+    }
+
+    /// Arm the media engine as the **fax sender** of this call; ``path`` is
+    /// the TIFF Class F file to send, the rest as for ``fax_receive()``.
+    #[pyo3(signature = (path, t38=None, station_id=None, ecm=None, max_rate=None))]
+    fn fax_send<'py>(
+        &self,
+        py: Python<'py>,
+        path: String,
+        t38: Option<String>,
+        station_id: Option<String>,
+        ecm: Option<bool>,
+        max_rate: Option<u32>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let options = crate::args::fax_options(path, t38, station_id, ecm, max_rate)?;
+        crate::replies::fax_arm(py, self.inner.clone(), true, options)
+    }
+
+    /// Stop the fax ``fax_id``, or the one armed on this call when left out.
+    /// Resolves on the accept; ``FaxFailed`` reason ``stopped`` follows.
+    #[pyo3(signature = (fax_id=None))]
+    fn fax_stop<'py>(
+        &self,
+        py: Python<'py>,
+        fax_id: Option<String>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let call = self.inner.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            call.fax_stop(fax_id.as_deref()).await.map_err(to_pyerr)
         })
     }
 

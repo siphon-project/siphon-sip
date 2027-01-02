@@ -1,0 +1,30 @@
+# siphon config for fax against a real siphon-rtp 1.17.0.
+#
+# Used with: sipp/docker-compose.yaml (fax-t38-real profile)
+# Script:    sipp/siphon-rtp/b2bua_fax_real.py
+
+listen:
+  udp:
+    - "0.0.0.0:5060"
+
+advertised_address: "172.20.1.31"
+
+domain:
+  local:
+    - "siphon.test"
+    - "172.20.1.31"
+    - "127.0.0.1"
+
+script:
+  path: "/etc/siphon/scripts/b2bua_fax_real.py"
+  reload: auto
+
+media:
+  backend: siphon-rtp
+  siphon_rtp:
+    address: "172.20.1.30:8080"
+    timeout_ms: 2000
+
+log:
+  level: debug
+  format: pretty

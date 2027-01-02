@@ -126,6 +126,8 @@ export interface ChannelSnapshot {
   sip_call_id: string;
   state: string;
   vars: Record<string, string>;
+  /** The fax in progress on the channel, when one is armed or running. */
+  fax?: FaxStatus | null;
 }
 
 /** The `result` of a successful `resync` reply. */
@@ -259,6 +261,16 @@ export const SipVerb = {
   /** Take a source `record_add_source` added off its recording, which goes on. */
   RecordRemoveSource: "record_remove_source",
   /**
+   * Arm the media engine as the fax receiver of the call (siphon-rtp
+   * 1.16.0+, node feature `fax_t38`). `FaxCompleted` fires once the file is
+   * closed; `FaxFailed` otherwise.
+   */
+  FaxReceive: "fax_receive",
+  /** Arm the media engine as the fax sender of the call. */
+  FaxSend: "fax_send",
+  /** Stop the fax armed on the call; `FaxFailed` reason `stopped` follows. */
+  FaxStop: "fax_stop",
+  /**
    * Accept a recording session (a channel whose `StasisStart` has
    * `kind: "siprec"`): siphon answers the recording client 200 and records each
    * stream. {@link SipVerb.Reject} refuses one; neither within the handoff
@@ -290,6 +302,11 @@ export type SipEventKind =
   | "ReplaceFailed"
   | "PlayFinished"
   | "RecordingSourceRemoved"
+  | "FaxDetected"
+  | "FaxTransportChanged"
+  | "FaxPage"
+  | "FaxCompleted"
+  | "FaxFailed"
   | "WsTeeStarted"
   | "WsTeeEnded"
   | "WsBridgeStarted"
@@ -1266,4 +1283,81 @@ export interface OutboundRegistrationsReply {
  */
 export function isDialFinal(name: string): boolean {
   return name === "DialAnswered" || name === "DialFailed";
+}
+
+/**
+ * A fax in progress as a channel snapshot (and so `resync`) carries it: the
+ * engine keeps no fax state across a restart, so this is siphon's view.
+ */
+export interface FaxStatus {
+  fax_id: string;
+  /** `"receive"` or `"send"`. */
+  direction: string;
+  /** The T.38 policy the fax was armed with. */
+  t38: "prefer" | "never";
+  /** `"audio"` or `"t38"` once the engine reported one. */
+  transport?: string | null;
+  /** Pages transferred so far. */
+  pages: number;
+}
+
+/** The `payload` of `FaxDetected`: a fax tone on a call no fax is armed on. */
+export interface FaxDetectedPayload {
+  /** `"ced"` or `"cng"`. */
+  signal: string;
+  frequency_hz: number;
+  offset_ms: number;
+  to_tag?: string | null;
+  [extra: string]: unknown;
+}
+
+/** The `payload` of `FaxTransportChanged`: the fax moved to `audio` or `t38`. */
+export interface FaxTransportChangedPayload {
+  fax_id: string;
+  transport: string;
+  [extra: string]: unknown;
+}
+
+/** The `payload` of `FaxPage`, and each entry of `FaxCompleted.pages`. */
+export interface FaxPageReport {
+  fax_id?: string | null;
+  direction?: string | null;
+  page: number;
+  width_px: number;
+  x_resolution: number;
+  y_resolution: number;
+  compression: string;
+  lines: number;
+  bad_lines: number;
+  result: string;
+  [extra: string]: unknown;
+}
+
+/** The `payload` of `FaxCompleted`, sent only after the file is closed. */
+export interface FaxCompletedPayload {
+  fax_id: string;
+  direction: string;
+  path: string;
+  pages: FaxPageReport[];
+  remote_station_id?: string | null;
+  transport: string;
+  rate_bps: number;
+  ecm: boolean;
+  [extra: string]: unknown;
+}
+
+/** The `payload` of `FaxFailed`. */
+export interface FaxFailedPayload {
+  fax_id: string;
+  direction: string;
+  /**
+   * `stopped`, `call_ended`, `t1_expired`, `timeout`, `remote_disconnect`,
+   * `incompatible`, `unexpected`, `training_failed`, `page_rejected` or
+   * `file_error`; treat an unknown one as a failure.
+   */
+  reason: string;
+  detail?: string | null;
+  pages_transferred: number;
+  partial_path?: string | null;
+  [extra: string]: unknown;
 }

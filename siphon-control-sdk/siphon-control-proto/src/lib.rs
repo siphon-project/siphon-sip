@@ -36,6 +36,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod app_event;
+pub mod fax;
 pub mod media_flags;
 pub mod sip;
 pub mod split;
@@ -357,6 +358,10 @@ pub struct ChannelSnapshot {
     /// Per-call variables set via `set_var`.
     #[serde(default)]
     pub vars: std::collections::HashMap<String, String>,
+    /// The fax armed or running on the channel, so a controller that
+    /// reconnects mid-fax knows the `fax_id` its events name.
+    #[serde(default)]
+    pub fax: Option<fax::FaxStatus>,
 }
 
 /// The `result` of a successful `resync` reply.

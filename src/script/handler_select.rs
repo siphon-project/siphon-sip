@@ -329,6 +329,20 @@ impl ScriptState {
             .collect()
     }
 
+    /// Return all `RtpEngineOnFax` handlers whose optional call-id filter
+    /// matches the event.  A `None` filter matches everything.
+    pub fn fax_handlers(&self, call_id: &str) -> Vec<&HandlerEntry> {
+        self.handlers
+            .iter()
+            .filter(|h| match &h.kind {
+                HandlerKind::RtpEngineOnFax {
+                    call_id: filter_cid,
+                } => filter_cid.as_deref().is_none_or(|v| v == call_id),
+                _ => false,
+            })
+            .collect()
+    }
+
     /// Return all [`HandlerKind::Custom`] handlers whose registry key
     /// equals `kind`. The lookup is exact — no globbing or prefix match.
     pub fn handlers_for_custom(&self, kind: &str) -> Vec<&HandlerEntry> {

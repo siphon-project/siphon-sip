@@ -1676,6 +1676,29 @@ auth:
 #                       4 s silent interval of the slowest widely deployed
 #                       ringback cadence). Lower it to trade cadence robustness
 #                       for latency. Inert without beep_detection.
+#   fax_detection       Listen for a fax machine on a call the engine terminates
+#                       itself (answer_local, offer_local) and report its tone,
+#                       CNG (1100 Hz, T.30 calling tone) or CED (2100 Hz, answer
+#                       tone), as FaxDetected on the control plane and
+#                       @rtpengine.on_fax(event="detected") in a script, each
+#                       tone once, so the application can arm fax_receive.
+#                       Inert unless the codec's native rate is 8 or 16 kHz.
+#                       The engine REFUSES it on a relayed offer/answer and on a
+#                       ws_uri takeover, whose audio it does not decode.
+#   fax_passthrough     Pin the call to opaque relay for a fax carried as G.711
+#                       or beside a relayed T.38 stream: the engine forwards the
+#                       payload byte for byte and refuses anything that would
+#                       decode it. A modem signal does not survive noise
+#                       suppression, echo cancellation, loss concealment or a
+#                       codec cycle, and a mu-law <-> A-law transcode is enough
+#                       to break it; a transcode is derived from the two legs'
+#                       codecs, never asked for, which is the trap this closes.
+#                       Combined with noise_suppression, echo_cancellation,
+#                       beep_detection, record_call or ws_uri, or a codec-*
+#                       flag, the offer/answer is REJECTED; so is an answer
+#                       whose codec differs from the offer's. Mid-call prompts,
+#                       echo, wav recordings and WebSocket tees are refused for
+#                       the life of the call. Adds no processing of its own.
 #   ws_tee              Stream a COPY of this call's decoded audio to a WebSocket
 #                       media server. Not the same thing as ws_uri, and the
 #                       difference matters: ws_uri is a TAKEOVER (the WS server
@@ -1789,6 +1812,24 @@ auth:
 #         replace: ["origin"]
 #         beep_detection: true
 #         beep_cadence_guard_ms: 4500   # default; lower trades robustness for latency
+#
+# Fax — an engine-answered fax line that hears the tone and receives the
+# document (the script arms it in @rtpengine.on_fax on event "detected", or at
+# once on a dedicated number), and a relayed call pinned so a G.711 fax is never
+# transcoded. siphon runs the T.38 re-INVITE itself, both ways:
+# media:
+#   backend: siphon-rtp
+#   siphon_rtp:
+#     address: "127.0.0.1:9000"
+#   profiles:
+#     fax_line:                       # used with rtpengine.answer_local(...)
+#       answer:
+#         fax_detection: true
+#     fax_relay:                      # a relayed call carrying a fax
+#       offer:
+#         fax_passthrough: true
+#       answer:
+#         fax_passthrough: true
 #
 # WebSocket tee — an ordinary relayed call, plus a copy of its audio streamed to
 # a transcription/analytics backend (the call keeps relaying; SIPREC unaffected):

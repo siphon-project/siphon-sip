@@ -49,6 +49,7 @@ use super::MediaBackend;
 mod answer_local;
 mod capture;
 mod data_channel;
+mod fax;
 mod join;
 mod live_source;
 mod offer_local;
@@ -59,6 +60,7 @@ mod siprec;
 mod split;
 pub(crate) use answer_local::NATIVE_ENGINE_ANSWER;
 pub(crate) use data_channel::OPENED_STREAM_ID;
+use fax::FaxModel;
 pub(crate) use live_source::NATIVE_ENGINE_RECORD_LIVE_SOURCES;
 use offer_local::OfferLocalModel;
 pub(crate) use offer_local::{
@@ -878,6 +880,33 @@ async fn held_answer(command: &Command, gates: &mut [tokio::sync::watch::Receive
 
 /// The next request on `stream` and the `scope` its frame carries, or `None`
 /// once the client has gone or sent what is not a request.
+/// Answer `node_info` request `id` on `stream`; `false` when the stream is
+/// gone.
+async fn send_node_info(stream: &mut tokio::net::TcpStream, id: u64, features: &[String]) -> bool {
+    let Ok(bytes) = frame::encode(&node_info_answer(id, features)) else {
+        return false;
+    };
+    stream.write_all(&bytes).await.is_ok()
+}
+
+/// Keep the set of calls the engine is the far side of in step with
+/// `command`: `answer_local` and `offer_local` create one, `offer` and
+/// `delete` end it.
+fn track_local_call(command: &Command, scope: &Option<String>, local: &LiveCalls) {
+    let Ok(mut local) = local.lock() else {
+        return;
+    };
+    match command {
+        Command::AnswerLocal { call_id, .. } | Command::OfferLocal { call_id, .. } => {
+            local.insert((scope.clone(), call_id.clone()));
+        }
+        Command::Offer { call_id, .. } | Command::Delete { call_id, .. } => {
+            local.remove(&(scope.clone(), call_id.clone()));
+        }
+        _ => {}
+    }
+}
+
 async fn next_request(
     stream: &mut tokio::net::TcpStream,
     buffer: &mut Vec<u8>,
@@ -917,6 +946,7 @@ pub(crate) struct NativeTestEngine {
     x3: Arc<X3Model>,
     split: Arc<SplitModel>,
     offer_local: Arc<OfferLocalModel>,
+    fax: Arc<FaxModel>,
     /// Gates on the answers of `answer_local`, `delete` and `attach_x3`, in
     /// that order. Open (the default) answers; closed holds every answer until
     /// it opens, so a test can act while a command is provably out: report an
@@ -1031,6 +1061,8 @@ impl NativeTestEngine {
         let split_model = Arc::clone(&split);
         let offer_local = Arc::new(OfferLocalModel::default());
         let offer_local_model = Arc::clone(&offer_local);
+        let fax = Arc::new(FaxModel::default());
+        let fax_model = Arc::clone(&fax);
         let (answers, answers_open) = tokio::sync::watch::channel(true);
         let (deletes, deletes_open) = tokio::sync::watch::channel(true);
         let (attaches, attaches_open) = tokio::sync::watch::channel(true);
@@ -1047,6 +1079,7 @@ impl NativeTestEngine {
                 let x3 = Arc::clone(&x3_model);
                 let split = Arc::clone(&split_model);
                 let offer_local = Arc::clone(&offer_local_model);
+                let fax = Arc::clone(&fax_model);
                 let next_play_id = Arc::clone(&next_play_id);
                 let mut gates = [
                     answers_open.clone(),
@@ -1062,11 +1095,7 @@ impl NativeTestEngine {
                         };
                         // An engine that keys calls by scope says so.
                         if matches!(request.command, Command::NodeInfo) {
-                            let node_info = node_info_answer(request.id, &features);
-                            let Ok(bytes) = frame::encode(&node_info) else {
-                                return;
-                            };
-                            if stream.write_all(&bytes).await.is_err() {
+                            if !send_node_info(&mut stream, request.id, &features).await {
                                 return;
                             }
                             continue;
@@ -1075,27 +1104,22 @@ impl NativeTestEngine {
                         // What the command is, what SDP an accepted one answers
                         // with, and what it does to the calls the engine holds.
                         let grown_call = grown_call_command(&request.command, &grown);
-                        let refusal = grown_call
-                            .as_ref()
-                            .and_then(|grown| grown.refusal.clone())
-                            .or_else(|| call_refusal(&request.command, &scope, &held))
-                            .or_else(|| x3.refusal(&request.command, &scope, &local, &grown))
-                            .or_else(|| split.refusal(&request.command, &scope))
-                            .or_else(|| offer_local.refusal(&request.command, &scope));
+                        // The engine routes the answer to a fax's audio
+                        // offer to the fax ahead of every other model.
+                        let refusal = if fax.answers_audio(&request.command, &scope) {
+                            fax.refusal(&request.command, &scope, &local)
+                        } else {
+                            grown_call
+                                .as_ref()
+                                .and_then(|grown| grown.refusal.clone())
+                                .or_else(|| call_refusal(&request.command, &scope, &held))
+                                .or_else(|| x3.refusal(&request.command, &scope, &local, &grown))
+                                .or_else(|| split.refusal(&request.command, &scope))
+                                .or_else(|| offer_local.refusal(&request.command, &scope))
+                                .or_else(|| fax.refusal(&request.command, &scope, &local))
+                        };
                         let on_seat = x3.names_seat(&request.command);
-                        if let Ok(mut local) = local.lock() {
-                            match &request.command {
-                                Command::AnswerLocal { call_id, .. }
-                                | Command::OfferLocal { call_id, .. } => {
-                                    local.insert((scope.clone(), call_id.clone()));
-                                }
-                                Command::Offer { call_id, .. }
-                                | Command::Delete { call_id, .. } => {
-                                    local.remove(&(scope.clone(), call_id.clone()));
-                                }
-                                _ => {}
-                            }
-                        }
+                        track_local_call(&request.command, &scope, &local);
                         let (record, sdp, creates, needs_call) = match &request.command {
                             _ if grown_call.is_some() => grown_call
                                 .map(|grown| (Some(grown.record), grown.sdp, false, true))
@@ -1250,8 +1274,10 @@ impl NativeTestEngine {
                             // the engine records.
                             _ => takeover::stream_record(&request.command)
                                 .or_else(|| data_channel::record(&request.command))
+                                .or_else(|| FaxModel::record(&request.command))
                                 .unwrap_or_else(|| recording_command(&request.command)),
                         };
+                        let sdp = fax.answer_sdp(&request.command, &scope, sdp);
                         let mut refused = false;
                         if let (Some(record), Ok(mut live)) = (record.as_ref(), held.lock()) {
                             let key = (scope.clone(), record.call_id.clone());
@@ -1270,7 +1296,9 @@ impl NativeTestEngine {
                         }
                         let recording_id =
                             recording_id_for(&request.command, refused, &next_play_id);
+                        let mut fax_id = None;
                         if !refused && refusal.is_none() {
+                            fax_id = fax.accepted(&request.command, &scope);
                             x3.accepted(&request.command, &scope);
                             split.accepted(&request.command, &scope);
                             offer_local.accepted(&request.command, &scope);
@@ -1294,6 +1322,10 @@ impl NativeTestEngine {
                             Command::OpenDataChannel { .. } => data_channel::opened(),
                             _ => accepted_result(sdp, play_id, recording_id),
                         };
+                        let mut result = result;
+                        if let CmdResult::Ok { fax_id: slot, .. } = &mut result {
+                            *slot = fax_id;
+                        }
                         held_answer(&request.command, &mut gates).await;
                         let Ok(bytes) = frame::encode(&Response {
                             id: request.id,
@@ -1315,6 +1347,7 @@ impl NativeTestEngine {
             x3,
             split,
             offer_local,
+            fax,
             gates: [answers, deletes, attaches],
         }
     }

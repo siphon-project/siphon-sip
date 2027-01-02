@@ -559,6 +559,26 @@ pub fn reject_unanchorable_offer(
     call_id: &str,
     clear_pending_on_a_leg: Option<bool>,
 ) {
+    refuse_offer_with(
+        message,
+        inbound,
+        state,
+        call_id,
+        clear_pending_on_a_leg,
+        (488, "Not Acceptable Here"),
+    );
+}
+
+/// [`reject_unanchorable_offer`] with another status: `491 Request Pending`
+/// for an offer that crossed one of siphon's own (RFC 3261 §14.2).
+pub fn refuse_offer_with(
+    message: &SipMessage,
+    inbound: &InboundMessage,
+    state: &DispatcherState,
+    call_id: &str,
+    clear_pending_on_a_leg: Option<bool>,
+    (status_code, reason): (u16, &str),
+) {
     if let Some(on_a_leg) = clear_pending_on_a_leg {
         state
             .call_actors
@@ -566,8 +586,8 @@ pub fn reject_unanchorable_offer(
     }
     let response = build_response(
         message,
-        488,
-        "Not Acceptable Here",
+        status_code,
+        reason,
         state.identity.load().server.as_deref(),
         &[],
     );
