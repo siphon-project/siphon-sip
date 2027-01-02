@@ -60,10 +60,27 @@ HEADER = struct.Struct("!I")
 
 
 def rewrite_sdp(sdp: str, port: int) -> str:
-    """Point the SDP at the mock's media address and this call's allocated port."""
+    """Point the SDP at the mock's media address and this call's allocated port.
+
+    A UDPTL `m=image` stream is anchored too, on the port after the audio one:
+    the real engine relays T.38 on an endpoint of its own per leg and never
+    passes the peer's address through.
+    """
     sdp = re.sub(r"c=IN IP4 [\d.]+", f"c=IN IP4 {MOCK_MEDIA_IP}", sdp)
     sdp = re.sub(r"m=audio \d+", f"m=audio {port}", sdp)
+    sdp = re.sub(r"m=image [1-9]\d* udptl", f"m=image {port + 2} udptl", sdp)
     return sdp
+
+
+def is_t38_switchover(sdp: str) -> bool:
+    """The T.30 switchover shape: an `m=image udptl t38` stream and no live audio.
+
+    The real engine takes it on a live relayed call with no control surface (it
+    is not a codec change), so the mock must not refuse it as one.
+    """
+    if not re.search(r"m=image [1-9]\d* udptl t38", sdp):
+        return False
+    return not re.search(r"m=audio [1-9]\d*", sdp)
 
 
 def answer_sdp_for(offer: str, port: int) -> str:
@@ -239,7 +256,7 @@ def handle_command(command: dict, connection) -> dict:
                 # re-offer addressed to the wrong call-id causes.
                 return {"result": "error", "reason": f"unknown call-id {call_id!r}"}
             offered = primary_codec(sdp)
-            if offered != call["codec"]:
+            if offered != call["codec"] and not is_t38_switchover(sdp):
                 # The real engine refuses this: changing the negotiated codec
                 # needs a pipeline rebuild it will not do on a live call.
                 return {

@@ -6871,6 +6871,121 @@ services:
       - reoffer
 
 
+  # ── T.38 re-INVITE on a bridged (relayed) call ───────────────────────────
+  # Requires the "fax-t38" profile.
+  #
+  # The callee switches an anchored, bridged call to T.38 with an image-only
+  # re-INVITE (the T.30 switchover shape). siphon must carry it to the caller
+  # as a `reoffer` of the same media session, the engine anchoring the image
+  # stream per leg, and never as a second `offer` that would replace the call's
+  # media. Both scenarios assert the SDP they are sent; the CI job asserts the
+  # verbs the mock logs.
+  #
+  # IP assignments:
+  #   172.20.1.20 — mock siphon-rtp control server
+  #   172.20.1.21 — siphon (B2BUA, media.backend: siphon-rtp)
+  #   172.20.1.22 — callee UAS (answers, then re-INVITEs to T.38)
+  #   172.20.1.23 — caller UAC (INVITE, answers the T.38 re-INVITE, BYE)
+
+  mock-siphon-rtp-fax-t38:
+    image: python:3.12-slim
+    container_name: mock-siphon-rtp-fax-t38
+    volumes:
+      - ./siphon-rtp:/app:ro
+    working_dir: /app
+    command: ["python3", "mock_siphon_rtp.py"]
+    environment:
+      SIPHON_RTP_PORT: "8080"
+      MOCK_MEDIA_IP: "203.0.113.1"
+      MOCK_MEDIA_PORT: "30000"
+    networks:
+      sipnet:
+        ipv4_address: 172.20.1.20
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import socket,struct,json; s=socket.create_connection(('127.0.0.1',8080),2); b=json.dumps({'id':1,'command':'ping'}).encode(); s.sendall(struct.pack('!I',len(b))+b); h=s.recv(4); n=struct.unpack('!I',h)[0]; d=s.recv(n); s.close(); exit(0 if b'pong' in d else 1)\""]
+      interval: 2s
+      timeout: 3s
+      retries: 10
+      start_period: 3s
+    profiles:
+      - fax-t38
+
+  siphon-fax-t38:
+    image: sipp-siphon   # reuse the siphon image (built by the `siphon` service)
+    build:
+      context: ..
+    container_name: siphon-fax-t38-test
+    depends_on:
+      mock-siphon-rtp-fax-t38:
+        condition: service_healthy
+    volumes:
+      - ./siphon-rtp/siphon-fax-t38.yaml:/etc/siphon/siphon.yaml:ro
+      - ./siphon-rtp/b2bua_fax_relay.py:/etc/siphon/scripts/b2bua_fax_relay.py:ro
+    networks:
+      sipnet:
+        ipv4_address: 172.20.1.21
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(2); s.sendto(b'OPTIONS sip:siphon.test SIP/2.0\\r\\nVia: SIP/2.0/UDP 127.0.0.1:15060;branch=z9hG4bK-hc\\r\\nFrom: <sip:hc@siphon.test>;tag=hc\\r\\nTo: <sip:siphon.test>\\r\\nCall-ID: hc@check\\r\\nCSeq: 1 OPTIONS\\r\\nMax-Forwards: 1\\r\\nContent-Length: 0\\r\\n\\r\\n', ('127.0.0.1',5060)); s.recv(1024); s.close()\""]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+      start_period: 10s
+    profiles:
+      - fax-t38
+
+  sipp-fax-t38-uas:
+    image: ctaloi/sipp:latest
+    depends_on:
+      siphon-fax-t38:
+        condition: service_healthy
+    volumes:
+      - .:/sipp/scenarios:ro
+    networks:
+      sipnet:
+        ipv4_address: 172.20.1.22
+    entrypoint:
+      - sipp
+      - -sf
+      - /sipp/scenarios/b2bua_fax_t38_reoffer_uas.xml
+      - -p
+      - "5060"
+      - -m
+      - "1"
+      - -timeout
+      - "30"
+      - -timeout_error
+      - -trace_err
+    profiles:
+      - fax-t38
+
+  sipp-fax-t38-uac:
+    image: ctaloi/sipp:latest
+    depends_on:
+      siphon-fax-t38:
+        condition: service_healthy
+      sipp-fax-t38-uas:
+        condition: service_started
+    volumes:
+      - .:/sipp/scenarios:ro
+    networks:
+      sipnet:
+        ipv4_address: 172.20.1.23
+    entrypoint:
+      - sipp
+      - "172.20.1.21:5060"
+      - -sf
+      - /sipp/scenarios/b2bua_fax_t38_reoffer_uac.xml
+      - -m
+      - "1"
+      - -l
+      - "1"
+      - -timeout
+      - "30"
+      - -timeout_error
+      - -trace_err
+    profiles:
+      - fax-t38
+
   # ── WebSocket takeover-bridge lifecycle ───────────────────────────────────
   # Attach, re-point, detach on a live call. The re-point is the reason the
   # mode exists: moving a party between media servers must be one attach, not a

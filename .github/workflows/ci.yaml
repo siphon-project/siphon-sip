@@ -2735,6 +2735,58 @@ jobs:
             siphon-reoffer.log
             mock-siphon-rtp-reoffer.log
 
+  # ── T.38 re-INVITE on a bridged (relayed) call ─────────────────────────
+  sipp-fax-t38:
+    runs-on: ubuntu-latest
+    needs: build-image
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Load the siphon image
+        uses: ./.github/actions/load-siphon-image
+
+      - name: Start mock siphon-rtp + siphon
+        run: docker compose -f sipp/docker-compose.yaml --profile fax-t38 up -d --wait mock-siphon-rtp-fax-t38 siphon-fax-t38
+
+      - name: Call, callee switches to T.38, hang up
+        run: docker compose -f sipp/docker-compose.yaml --profile fax-t38 up --abort-on-container-exit --exit-code-from sipp-fax-t38-uac sipp-fax-t38-uac sipp-fax-t38-uas
+
+      - name: Assert the T.38 switch re-offered the same media session
+        # Both parties check the SDP they are sent. What SIPp cannot see is the
+        # verb: a second `offer` would have replaced the call's media, where a
+        # `reoffer` carrying the image stream keeps it.
+        run: |
+          log="$(docker compose -f sipp/docker-compose.yaml --profile fax-t38 logs --no-log-prefix mock-siphon-rtp-fax-t38)"
+          verbs="$(printf '%s\n' "$log" | grep -oE '"command": ?"[a-z_]+"' | sed -E 's/"command": ?"//; s/"//' | grep -E '^(offer|reoffer|answer)$' || true)"
+          offers="$(printf '%s\n' "$verbs" | grep -c '^offer$' || true)"
+          reoffers="$(printf '%s\n' "$verbs" | grep -c '^reoffer$' || true)"
+          answers="$(printf '%s\n' "$verbs" | grep -c '^answer$' || true)"
+          echo "control verbs: offer=$offers reoffer=$reoffers answer=$answers"
+          test "$offers" -eq 1 || { echo "::error::expected 1 offer, got $offers: the T.38 re-INVITE replaced the media session"; exit 1; }
+          test "$reoffers" -eq 1 || { echo "::error::expected 1 reoffer for the T.38 switch, got $reoffers"; exit 1; }
+          test "$answers" -eq 2 || { echo "::error::expected 2 answers (call + T.38 switch), got $answers"; exit 1; }
+          printf '%s\n' "$log" | grep '"command": *"reoffer"' | grep -q 'm=image [0-9]* udptl t38' \
+            || { echo "::error::the reoffer did not carry the image stream"; exit 1; }
+
+      - name: Collect logs
+        if: always()
+        run: |
+          docker compose -f sipp/docker-compose.yaml logs siphon-fax-t38 > siphon-fax-t38.log 2>&1 || true
+          docker compose -f sipp/docker-compose.yaml logs mock-siphon-rtp-fax-t38 > mock-siphon-rtp-fax-t38.log 2>&1 || true
+
+      - name: Teardown
+        if: always()
+        run: docker compose -f sipp/docker-compose.yaml --profile fax-t38 down --remove-orphans
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sipp-fax-t38-logs
+          path: |
+            siphon-fax-t38.log
+            mock-siphon-rtp-fax-t38.log
+
   # ── Cold transfer off a single-leg answered call ───────────────────────
   sipp-refer-single-leg:
     runs-on: ubuntu-latest
