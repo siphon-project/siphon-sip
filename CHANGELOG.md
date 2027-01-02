@@ -13,6 +13,8 @@ entry, but a working config keeps working.
 
 ## [Unreleased]
 
+## [1.33.0] — 2027-01-02
+
 ### Added
 
 - Fax on the siphon-rtp backend (siphon-rtp 1.17.0, node feature `fax_t38`). Control plane: `fax_receive {path, t38?, station_id?, ecm?, max_rate?}` arms the engine as the fax receiver of an engine-answered call, `fax_send` with the same arguments as the sender (`path` is the TIFF Class F file), and `fax_stop {fax_id?}` stops it. The arm's reply names the `fax_id`. Events: `FaxDetected` (a CNG or CED tone on a call with `fax_detection`), `FaxTransportChanged` (`audio` or `t38`), `FaxPage`, `FaxCompleted` (sent only after the file is closed, with the page reports, remote station id, rate and ECM) and `FaxFailed` (reason and the pages kept). A channel snapshot, and so `resync`, carries the fax in progress as `fax`. An engine refusal comes back typed with its `fax-` token in `details.token`: `bad_request` for a bad argument (`fax-bad-path`, `fax-bad-tiff`, `fax-bad-rate`, `fax-bad-station-id`), `not_found` for `fax-unknown-id`, `invalid_state` for the rest; an engine without `fax_t38` is `unsupported_verb` and nothing is sent.
@@ -28,6 +30,10 @@ entry, but a working config keeps working.
 ### Fixed
 
 - Rust control SDK: the `Call::bridge` documentation describes the reply a join gives (`state: "bridged"`, `joined: true`) rather than the re-INVITE bridge only.
+
+### Known issues
+
+- siphon-rtp 1.16.0 and 1.17.0 refuse a WebRTC peer's later ICE nomination on a single-leg call bridged to a WebSocket and answered with full ICE, and drop the peer's uplink. This is an engine fix, not a siphon one: an operator bridging WebRTC endpoints to WebSockets stays on siphon-rtp 1.15.x until the engine release that fixes it. Fax needs 1.17.0.
 
 ## [1.32.0] — 2026-12-31
 
