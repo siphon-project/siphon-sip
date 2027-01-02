@@ -1547,13 +1547,7 @@ impl Call {
         max_rate: Option<u32>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let options = crate::args::fax_options(path, t38, station_id, ecm, max_rate)?;
-        let call = self.inner.clone();
-        pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let fax = call.fax_receive(options).await.map_err(to_pyerr)?;
-            let value = serde_json::json!({ "channel": fax.channel, "fax_id": fax.fax_id });
-            attach_if_running(|py| json_to_py(py, &value))
-                .unwrap_or_else(|| Err(interpreter_gone()))
-        })
+        crate::replies::fax_arm(py, self.inner.clone(), false, options)
     }
 
     /// Arm the media engine as the **fax sender** of this call; ``path`` is
@@ -1569,13 +1563,7 @@ impl Call {
         max_rate: Option<u32>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let options = crate::args::fax_options(path, t38, station_id, ecm, max_rate)?;
-        let call = self.inner.clone();
-        pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let fax = call.fax_send(options).await.map_err(to_pyerr)?;
-            let value = serde_json::json!({ "channel": fax.channel, "fax_id": fax.fax_id });
-            attach_if_running(|py| json_to_py(py, &value))
-                .unwrap_or_else(|| Err(interpreter_gone()))
-        })
+        crate::replies::fax_arm(py, self.inner.clone(), true, options)
     }
 
     /// Stop the fax ``fax_id``, or the one armed on this call when left out.

@@ -53,10 +53,16 @@ pub(super) async fn on_fax(
     run_event_handler("rtpengine.on_fax", move || {
         let engine_state = engine.state();
         let handlers = engine_state.fax_handlers(&sip_call_id);
-        let payload = event.payload();
+        // Python's own parser hands a handler the engine's JSON as sent (keys
+        // untouched, numbers as numbers); a fax event is too rare for the
+        // round trip through text to matter.
+        let payload = event.payload().to_string();
         pyo3::Python::attach(|python| {
-            let details = match crate::script::api::diameter::json_to_py(python, &payload) {
-                Ok(details) => details,
+            let details = match python
+                .import("json")
+                .and_then(|json| json.call_method1("loads", (payload.as_str(),)))
+            {
+                Ok(details) => details.unbind(),
                 Err(error) => {
                     tracing::error!(
                         error = %crate::script::error_report::describe(python, &error),

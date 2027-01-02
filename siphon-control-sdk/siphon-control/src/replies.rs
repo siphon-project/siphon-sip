@@ -1,5 +1,6 @@
 //! Client replies turned into the Python values a verb resolves to.
 
+use pyo3::prelude::*;
 use siphon_control_client::sip::{Dialing, Ringback};
 
 /// The dict `dial` resolves to. The bridge fields are added only for a bridge
@@ -33,4 +34,26 @@ pub(crate) fn dialing_to_json(dialing: &Dialing) -> serde_json::Value {
         fields.insert("branches".into(), serde_json::json!(dialing.branches));
     }
     value
+}
+
+/// `fax_receive` / `fax_send` (`send`): arm the fax and resolve to
+/// `{"channel", "fax_id"}`. One body for both, outside the one `#[pymethods]`
+/// block of `Call`.
+pub(crate) fn fax_arm(
+    py: Python<'_>,
+    call: siphon_control_client::sip::Call,
+    send: bool,
+    options: siphon_control_client::FaxOptions,
+) -> PyResult<Bound<'_, PyAny>> {
+    pyo3_async_runtimes::tokio::future_into_py(py, async move {
+        let armed = if send {
+            call.fax_send(options).await
+        } else {
+            call.fax_receive(options).await
+        };
+        let fax = armed.map_err(crate::to_pyerr)?;
+        let value = serde_json::json!({ "channel": fax.channel, "fax_id": fax.fax_id });
+        crate::attach_if_running(|py| crate::json_to_py(py, &value))
+            .unwrap_or_else(|| Err(crate::interpreter_gone()))
+    })
 }

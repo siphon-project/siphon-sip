@@ -4311,10 +4311,7 @@ fn avp_name_to_snake(name: &str) -> String {
         .collect()
 }
 
-pub(crate) fn json_to_py<'py>(
-    python: Python<'py>,
-    value: &serde_json::Value,
-) -> PyResult<Py<PyAny>> {
+fn json_to_py<'py>(python: Python<'py>, value: &serde_json::Value) -> PyResult<Py<PyAny>> {
     Ok(match value {
         serde_json::Value::Null => python.None(),
         serde_json::Value::Bool(b) => b
