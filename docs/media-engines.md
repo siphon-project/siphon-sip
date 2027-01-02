@@ -386,6 +386,66 @@ of their own.
 
 ---
 
+## Fax
+
+siphon-rtp 1.16.0 (`fax_t38` in `node_info`) terminates fax on a call it
+answered itself: it receives a document to a TIFF Class F file or sends one,
+over G.711 or T.38. siphon owns the SIP half, including the T.38 re-INVITE in
+both directions, so a script arms the fax and waits for the result:
+
+```yaml
+media:
+  backend: siphon-rtp
+  profiles:
+    fax_line:
+      answer:
+        fax_detection: true   # report CNG / CED as on_fax(event="detected")
+```
+
+```python
+from siphon import b2bua, rtpengine, log
+
+@b2bua.on_invite
+async def fax_line(call):
+    answer = await rtpengine.answer_local(call, profile="fax_line")
+    call.answer(200, "OK", body=answer, content_type="application/sdp")
+
+@rtpengine.on_fax
+async def fax(call_id, event, details):
+    if event == "detected":
+        await rtpengine.fax_receive(call_id, f"/var/spool/siphon/fax/{call_id}.tif")
+    elif event == "completed":
+        log.info(f"{call_id}: {len(details['pages'])} pages in {details['path']}")
+    elif event == "failed":
+        log.warn(f"{call_id}: fax failed ({details['reason']})")
+```
+
+`fax_receive(target, path, t38="prefer", station_id=None, ecm=None,
+max_rate=None)` and `fax_send(...)` return the `fax_id`;
+`fax_stop(target, fax_id=None)` stops it. `event` is `detected`,
+`transport_changed`, `page`, `completed` (the file is closed) or `failed`, and
+`details` is the engine's event as a dict. Exactly one of `completed` and
+`failed` ends every armed fax, a hangup included. A bad argument raises
+`ValueError`; an engine refusal raises `RuntimeError` whose `token` is the
+engine's `fax-` token.
+
+With `t38="prefer"` siphon switches the armed call to T.38 itself and falls back
+to audio when the peer refuses (488, 606, or a 2xx without an image stream),
+offering again after a 491. A peer that re-INVITEs to T.38 first is answered by
+the engine when a fax is armed and `488` when none is. `t38="never"` keeps the
+fax on audio and needs `fax_audio` in `node_info`.
+
+On a **relayed** call the engine carries T.38 with no control surface: an
+image-only re-INVITE goes through as a re-offer, and the engine anchors the
+UDPTL stream on each leg. For a fax that stays on G.711 end to end, set
+`fax_passthrough: true` on both halves of the profile; the engine then refuses
+anything that would decode or transcode the audio (a µ-law to A-law transcode
+included), rather than damage the modem signal quietly.
+
+The control plane has the same surface: `fax_receive` / `fax_send` /
+`fax_stop` and the `Fax*` events (see the
+[control plane reference](reference/control-plane.md#fax)).
+
 ## Prompts, tones and overlays
 
 `rtpengine.play_media(...)` plays a prompt to the party whose tag it is given:
