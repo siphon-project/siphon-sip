@@ -963,22 +963,25 @@ pub fn answer_one_legged_reoffer(
         }
     };
     match one_legged_engine_answer(inbound, message, call_id, a_leg, what, state) {
-        Some(sdp) => {
+        Ok(sdp) => {
             let response = send_one_legged_ok_with(inbound, message, call_id, sdp, &extras, state);
             notify_reoffer_response(call_id, hook.facts, &response, true, state);
         }
-        None => {
-            // The offer was refused 488 and never became the party's media
+        Err(status_code) => {
+            // The offer was refused and never became the party's media
             // (RFC 3261 §14.1): the description it had is the one in force.
             restore_offerer_sdp(call_id, offerer, in_force, state);
-            notify_reoffer_refused_here(call_id, hook.facts, 488, state);
+            notify_reoffer_refused_here(call_id, hook.facts, status_code, state);
         }
     }
 }
 
 /// The media engine's answer to a one-legged re-offer: the SDP of the `200`,
 /// empty where the call has no media backend and the refresh is accepted
-/// without a body. `None` when the offer was refused `488` here.
+/// without a body. The status the offer was refused with here otherwise:
+/// `491` while the engine is making its own switch to T.38
+/// (`fax-t38-busy`, the engine's glare), `488` for anything else, a switch
+/// to T.38 on a call with no fax armed (`fax-not-armed`) among them.
 fn one_legged_engine_answer(
     inbound: &InboundMessage,
     message: &SipMessage,
@@ -986,7 +989,7 @@ fn one_legged_engine_answer(
     a_leg: &Leg,
     what: &str,
     state: &DispatcherState,
-) -> Option<Vec<u8>> {
+) -> Result<Vec<u8>, u16> {
     let (Some(rtpengine_set), Some(media_sessions), Some(profiles)) = (
         state.rtpengine_set.as_ref(),
         state.rtpengine_sessions.as_ref(),
@@ -996,7 +999,7 @@ fn one_legged_engine_answer(
         // siphon agreed at answer, and there is nothing to re-negotiate. A
         // refresh is still a refresh, so accept it without a body.
         debug!(call_id = %call_id, what, "B2BUA: one-legged re-offer with no media backend — 200 without a body");
-        return Some(Vec::new());
+        return Ok(Vec::new());
     };
 
     let session = media_sessions.get(&a_leg.dialog.call_id);
@@ -1011,7 +1014,7 @@ fn one_legged_engine_answer(
              answer describing a media path that does not exist"
         );
         reject_unanchorable_offer(message, inbound, state, call_id, Some(true));
-        return None;
+        return Err(488);
     };
 
     // The A-leg is the offering party on a one-legged call, so its own tag is
@@ -1019,7 +1022,7 @@ fn one_legged_engine_answer(
     let Some(offer_tag) = session.offer_tag(true) else {
         warn!(call_id = %call_id, what, "B2BUA: one-legged re-offer with no recorded offerer tag — 488");
         reject_unanchorable_offer(message, inbound, state, call_id, Some(true));
-        return None;
+        return Err(488);
     };
 
     // An offerless refresh asks us for the offer; answer from the media the leg
@@ -1038,7 +1041,7 @@ fn one_legged_engine_answer(
                     "B2BUA: offerless one-legged re-offer with no stored media to offer back — 488"
                 );
                 reject_unanchorable_offer(message, inbound, state, call_id, Some(true));
-                return None;
+                return Err(488);
             }
         },
     };
@@ -1092,7 +1095,26 @@ fn one_legged_engine_answer(
             let mut answer = sdp;
             continue_sdp_origin_toward_leg(state, call_id, true, "application/sdp", &mut answer);
             debug!(call_id = %call_id, what, "B2BUA: answered a one-legged re-offer from the media engine");
-            Some(answer)
+            Ok(answer)
+        }
+        // The engine is switching the call to T.38 itself: the two offers
+        // crossed, which is glare (RFC 3261 §14.2), and the party tries again
+        // after its own backoff once siphon's re-INVITE is settled.
+        Err(error) if error.refusal_token() == Some("fax-t38-busy") => {
+            debug!(
+                call_id = %call_id,
+                what,
+                "B2BUA: a one-legged re-offer crossed the media engine's own switch to T.38 — 491"
+            );
+            refuse_offer_with(
+                message,
+                inbound,
+                state,
+                call_id,
+                Some(true),
+                (491, "Request Pending"),
+            );
+            Err(491)
         }
         Err(error) => {
             error!(
@@ -1102,7 +1124,7 @@ fn one_legged_engine_answer(
                  an answer it will not honour"
             );
             reject_unanchorable_offer(message, inbound, state, call_id, Some(true));
-            None
+            Err(488)
         }
     }
 }

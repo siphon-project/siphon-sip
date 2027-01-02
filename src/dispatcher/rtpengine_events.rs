@@ -99,6 +99,9 @@ pub fn spawn_rtpengine_events(
                             );
                         }
                     }
+                    crate::rtpengine::events::RtpEngineEvent::Fax(event) => {
+                        fax_events::on_fax(&state_for_events, event, scope).await;
+                    }
                     crate::rtpengine::events::RtpEngineEvent::Unknown {
                         event, call_id, ..
                     } => {

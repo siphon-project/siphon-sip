@@ -18,6 +18,7 @@ pub mod conference_roster;
 pub mod data_channel;
 pub mod error;
 pub mod events;
+pub mod fax;
 pub mod media_flags;
 pub mod profile;
 pub mod rtpproxy;

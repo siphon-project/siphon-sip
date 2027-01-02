@@ -261,6 +261,12 @@ pub enum HandlerKind {
         call_id: Option<String>,
         from_tag: Option<String>,
     },
+    /// `@rtpengine.on_fax` — a fax event: a tone was detected, an armed fax
+    /// changed transport, a page was received or sent, or the fax completed
+    /// or failed. Called with `(call_id, event, details)`.
+    ///
+    /// ``call_id`` (the SIP Call-ID) is an optional filter.
+    RtpEngineOnFax { call_id: Option<String> },
     /// `@rtpengine.on_active_speaker` — the dominant speaker of a conference
     /// room changed, or the floor went silent.
     ///
@@ -1223,6 +1229,10 @@ fn extract_handlers(python: Python<'_>, registry: &Bound<'_, PyAny>) -> Result<V
             "rtpengine.on_beep" => {
                 let (call_id, from_tag) = event_id_filters(metadata.as_ref());
                 HandlerKind::RtpEngineOnBeep { call_id, from_tag }
+            }
+            "rtpengine.on_fax" => {
+                let (call_id, _) = event_id_filters(metadata.as_ref());
+                HandlerKind::RtpEngineOnFax { call_id }
             }
             "rtpengine.on_active_speaker" => {
                 // The shared media-event decorator stores its id filter under
@@ -2458,6 +2468,37 @@ async def specific_end(call_id, from_tag, stream_id, reason, frames_sent, frames
             })
             .expect("filtered ws-tee-ended handler registered");
         assert!(specific.is_async);
+    }
+
+    #[test]
+    fn rtpengine_on_fax_registers_and_filters() {
+        let source = r#"
+from siphon import rtpengine
+
+@rtpengine.on_fax
+def any_fax(call_id, event, details):
+    pass
+
+@rtpengine.on_fax(call_id="abc")
+async def one_call(call_id, event, details):
+    pass
+"#;
+        let state = compile_temp_script(source).unwrap();
+        assert_eq!(state.handlers.len(), 2);
+        assert_eq!(state.fax_handlers("xyz").len(), 1);
+        assert_eq!(state.fax_handlers("abc").len(), 2);
+        assert!(state.recording_finished_handlers("abc", "tag").is_empty());
+        let filtered = state
+            .handlers
+            .iter()
+            .find(|h| {
+                matches!(
+                    &h.kind,
+                    HandlerKind::RtpEngineOnFax { call_id: Some(c) } if c == "abc"
+                )
+            })
+            .expect("filtered fax handler registered");
+        assert!(filtered.is_async);
     }
 
     #[test]

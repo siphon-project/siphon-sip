@@ -354,6 +354,11 @@ pub(super) fn convert_event(event: Event) -> RtpEngineEvent {
             source,
             signalled,
         }),
+        event @ (Event::FaxDetected { .. }
+        | Event::FaxTransportChanged { .. }
+        | Event::FaxPage { .. }
+        | Event::FaxCompleted { .. }
+        | Event::FaxFailed { .. }) => super::fax::convert_fax_event(event),
         Event::Unknown => RtpEngineEvent::Unknown {
             event: "unknown".to_string(),
             call_id: None,

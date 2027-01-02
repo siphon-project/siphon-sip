@@ -2812,6 +2812,21 @@
         "kind": "method_descriptor",
         "sig": "($self, target, enabled=True, scope=None)"
       },
+      "fax_receive": {
+        "doc": "Arm the media engine as the **fax receiver** of a call it answered",
+        "kind": "method_descriptor",
+        "sig": "($self, target, path, t38=\"prefer\", station_id=None, ecm=None, max_rate=None)"
+      },
+      "fax_send": {
+        "doc": "Arm the media engine as the **fax sender** of a call it answered or",
+        "kind": "method_descriptor",
+        "sig": "($self, target, path, t38=\"prefer\", station_id=None, ecm=None, max_rate=None)"
+      },
+      "fax_stop": {
+        "doc": "Stop the armed or running fax ``fax_id`` (absent: the one armed on the",
+        "kind": "method_descriptor",
+        "sig": "($self, target, fax_id=None)"
+      },
       "instance_count": {
         "doc": "Number of configured RTPEngine instances.",
         "kind": "getset_descriptor"
@@ -2835,6 +2850,11 @@
         "doc": "Register a handler for inbound DTMF events from rtpengine.",
         "kind": "method_descriptor",
         "sig": "($self, func_or_none=None, *, call_id=None, from_tag=None)"
+      },
+      "on_fax": {
+        "doc": "Register a handler for **fax** events, called with",
+        "kind": "method_descriptor",
+        "sig": "($self, func_or_none=None, *, call_id=None)"
       },
       "on_media_started": {
         "doc": "Register a handler for **media started** events.",

@@ -56,6 +56,7 @@ mod connection;
 mod data_channel;
 mod events;
 mod far_leg;
+mod fax;
 mod identity;
 mod join;
 mod live_source;
@@ -139,6 +140,7 @@ pub(crate) fn profile_flags_from_ng(flags: &NgFlags) -> ProfileFlags {
         ws_vad_min_speech_ms: flags.ws_vad_min_speech_ms,
         beep_detection: flags.beep_detection,
         beep_cadence_guard_ms: flags.beep_cadence_guard_ms,
+        fax_detection: flags.fax_detection,
         ws_tee: flags.ws_tee.clone(),
         ws_tee_direction: flags.ws_tee_direction.map(proto_ws_tee_direction),
         ws_tee_channels: flags.ws_tee_channels,
@@ -152,9 +154,7 @@ pub(crate) fn profile_flags_from_ng(flags: &NgFlags) -> ProfileFlags {
         // Per-call, stamped by whichever path built the command from the SIP
         // message whose SDP it carries.
         sip_call_id: flags.sip_call_id.clone(),
-        // No profile carries a fax pin yet: `false` is what every call already
-        // got, and a profile field for it is its own change.
-        fax_passthrough: false,
+        fax_passthrough: flags.fax_passthrough,
         // MCPTT floor control is the controller's to declare per call, and no
         // siphon profile carries it: absent, the engine adds nothing.
         floor_fmtp: None,
@@ -1792,6 +1792,8 @@ mod tests {
                             | Command::Reoffer { .. }
                             | Command::Answer { .. } => CmdResult::Ok {
                                 stream_id: None,
+                                fax_id: None,
+                                fax: None,
                                 sdp: Some("v=0\r\nc=IN IP4 203.0.113.1\r\n".to_string()),
                                 duration_ms: None,
                                 to_tag: None,
@@ -1803,6 +1805,8 @@ mod tests {
                             },
                             _ => CmdResult::Ok {
                                 stream_id: None,
+                                fax_id: None,
+                                fax: None,
                                 sdp: None,
                                 duration_ms: None,
                                 to_tag: None,
@@ -1883,6 +1887,8 @@ mod tests {
                             | Command::Answer { .. }
                             | Command::AnswerLocal { .. } => CmdResult::Ok {
                                 stream_id: None,
+                                fax_id: None,
+                                fax: None,
                                 sdp: Some("v=0\r\nc=IN IP4 203.0.113.1\r\n".to_string()),
                                 duration_ms: None,
                                 to_tag: None,
@@ -1894,6 +1900,8 @@ mod tests {
                             },
                             _ => CmdResult::Ok {
                                 stream_id: None,
+                                fax_id: None,
+                                fax: None,
                                 sdp: None,
                                 duration_ms: None,
                                 to_tag: None,
@@ -1965,6 +1973,8 @@ mod tests {
                                 let _ = seen_tx.send("offer".to_string());
                                 CmdResult::Ok {
                                     stream_id: None,
+                                    fax_id: None,
+                                    fax: None,
                                     sdp: Some("v=0\r\nc=IN IP4 203.0.113.9\r\n".to_string()),
                                     duration_ms: None,
                                     to_tag: None,
@@ -1977,6 +1987,8 @@ mod tests {
                             }
                             _ => CmdResult::Ok {
                                 stream_id: None,
+                                fax_id: None,
+                                fax: None,
                                 sdp: None,
                                 duration_ms: None,
                                 to_tag: None,
@@ -2263,6 +2275,8 @@ mod tests {
             ws_vad_min_speech_ms: Some(80),
             beep_detection: true,
             beep_cadence_guard_ms: Some(3_000),
+            fax_detection: true,
+            fax_passthrough: true,
             ws_tee: Some("wss://asr.invalid/tee".into()),
             ws_tee_direction: Some(WsTeeDirection::Callee),
             ws_tee_channels: Some(1),
@@ -2313,6 +2327,7 @@ mod tests {
             ws_vad_min_speech_ms: Some(80),
             beep_detection: true,
             beep_cadence_guard_ms: Some(3_000),
+            fax_detection: true,
             ws_tee: Some("wss://asr.invalid/tee".into()),
             ws_tee_direction: Some(ProtoWsTeeDirection::Callee),
             ws_tee_channels: Some(1),
@@ -2321,7 +2336,7 @@ mod tests {
             rtcp_mux: vec!["require".into()],
             text_events: true,
             sip_call_id: Some("a84b4c76e66710@pc33.example.test".into()),
-            fax_passthrough: false,
+            fax_passthrough: true,
             floor_fmtp: None,
             floor_keys: Vec::new(),
             media_srtcp_keys: Vec::new(),
@@ -2406,6 +2421,7 @@ mod tests {
             ws_vad_min_speech_ms: Some(80),
             beep_detection: true,
             beep_cadence_guard_ms: Some(3_000),
+            fax_detection: false,
             ws_tee: Some("wss://asr.invalid/tee".into()),
             ws_tee_sample_rate: Some(48_000),
             ..NgFlags::default()
@@ -3540,6 +3556,8 @@ mod tests {
                     id: 1,
                     result: CmdResult::Ok {
                         stream_id: None,
+                        fax_id: None,
+                        fax: None,
                         sdp: Some("v=0\r\nc=IN IP4 203.0.113.1\r\n".into()),
                         duration_ms: None,
                         to_tag: None,
@@ -3595,6 +3613,8 @@ mod tests {
                     id: 1,
                     result: CmdResult::Ok {
                         stream_id: None,
+                        fax_id: None,
+                        fax: None,
                         sdp: Some("v=0\r\nc=IN IP4 203.0.113.1\r\n".into()),
                         duration_ms: None,
                         to_tag: None,
@@ -3644,6 +3664,8 @@ mod tests {
                     id: 1,
                     result: CmdResult::Ok {
                         stream_id: None,
+                        fax_id: None,
+                        fax: None,
                         sdp: Some("v=0\r\n".into()),
                         duration_ms: None,
                         to_tag: None,
@@ -3690,6 +3712,8 @@ mod tests {
                     id: request.id,
                     result: CmdResult::Ok {
                         stream_id: None,
+                        fax_id: None,
+                        fax: None,
                         sdp: None,
                         duration_ms: None,
                         to_tag: None,
@@ -3906,6 +3930,8 @@ mod tests {
                     id: HANDSHAKE_REQUEST_ID,
                     result: CmdResult::Ok {
                         stream_id: None,
+                        fax_id: None,
+                        fax: None,
                         sdp: None,
                         duration_ms: None,
                         to_tag: None,
@@ -3954,6 +3980,8 @@ mod tests {
                     id: second.id,
                     result: CmdResult::Ok {
                         stream_id: None,
+                        fax_id: None,
+                        fax: None,
                         sdp: Some(format!("id={}", second.id)),
                         duration_ms: None,
                         to_tag: None,
@@ -3972,6 +4000,8 @@ mod tests {
                     id: first.id,
                     result: CmdResult::Ok {
                         stream_id: None,
+                        fax_id: None,
+                        fax: None,
                         sdp: Some(format!("id={}", first.id)),
                         duration_ms: None,
                         to_tag: None,
@@ -4107,6 +4137,8 @@ mod tests {
                     id: request.id,
                     result: CmdResult::Ok {
                         stream_id: None,
+                        fax_id: None,
+                        fax: None,
                         sdp: None,
                         duration_ms: None,
                         to_tag: None,
@@ -4134,6 +4166,8 @@ mod tests {
                     id: request.id,
                     result: CmdResult::Ok {
                         stream_id: None,
+                        fax_id: None,
+                        fax: None,
                         sdp: None,
                         duration_ms: None,
                         to_tag: None,
@@ -4183,6 +4217,8 @@ mod tests {
                     id: request.id,
                     result: CmdResult::Ok {
                         stream_id: None,
+                        fax_id: None,
+                        fax: None,
                         sdp: Some("v=0\r\nm=audio 40000 RTP/AVP 8 101\r\n".into()),
                         duration_ms: None,
                         to_tag: None,
@@ -4268,6 +4304,8 @@ mod tests {
                     id: request.id,
                     result: CmdResult::Ok {
                         stream_id: None,
+                        fax_id: None,
+                        fax: None,
                         sdp: None,
                         duration_ms: None,
                         to_tag: None,

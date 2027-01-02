@@ -90,6 +90,12 @@ impl MediaBackendKind {
             if flags.beep_cadence_guard_ms.is_some() {
                 unsupported.push("beep_cadence_guard_ms");
             }
+            if flags.fax_detection {
+                unsupported.push("fax_detection");
+            }
+            if flags.fax_passthrough {
+                unsupported.push("fax_passthrough");
+            }
             if flags.noise_suppression {
                 unsupported.push("noise_suppression");
             }
@@ -961,6 +967,19 @@ pub struct NgFlagsConfig {
     /// (4500 ms).  Inert without `beep_detection`.  `siphon-rtp` backend only.
     #[serde(default)]
     pub beep_cadence_guard_ms: Option<u32>,
+    /// Listen for a fax machine on a call the engine terminates itself
+    /// (`answer_local`, `offer_local`) and report its tone (CNG 1100 Hz, CED
+    /// 2100 Hz) as a `FaxDetected` event, so an application can arm a fax
+    /// receive. Refused by the engine on a relayed call. `siphon-rtp` only.
+    #[serde(default)]
+    pub fax_detection: bool,
+    /// Pin the call to opaque relay for a fax carried as G.711 or beside a
+    /// relayed T.38 stream: the engine refuses anything that would decode or
+    /// transcode the audio (a µ-law to A-law transcode included). Combined
+    /// with noise suppression, echo cancellation, beep detection, recording
+    /// or a `ws_uri` the offer is refused. `siphon-rtp` only.
+    #[serde(default)]
+    pub fax_passthrough: bool,
     /// Attach a **WebSocket tee** to this call: the engine dials this URI and
     /// streams a copy of the call's decoded audio to it as L16.  `siphon-rtp`
     /// backend only.

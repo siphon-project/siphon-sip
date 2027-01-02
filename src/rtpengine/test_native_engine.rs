@@ -49,6 +49,7 @@ use super::MediaBackend;
 mod answer_local;
 mod capture;
 mod data_channel;
+mod fax;
 mod join;
 mod live_source;
 mod offer_local;
@@ -59,6 +60,7 @@ mod siprec;
 mod split;
 pub(crate) use answer_local::NATIVE_ENGINE_ANSWER;
 pub(crate) use data_channel::OPENED_STREAM_ID;
+use fax::FaxModel;
 pub(crate) use live_source::NATIVE_ENGINE_RECORD_LIVE_SOURCES;
 use offer_local::OfferLocalModel;
 pub(crate) use offer_local::{
@@ -917,6 +919,7 @@ pub(crate) struct NativeTestEngine {
     x3: Arc<X3Model>,
     split: Arc<SplitModel>,
     offer_local: Arc<OfferLocalModel>,
+    fax: Arc<FaxModel>,
     /// Gates on the answers of `answer_local`, `delete` and `attach_x3`, in
     /// that order. Open (the default) answers; closed holds every answer until
     /// it opens, so a test can act while a command is provably out: report an
@@ -1010,6 +1013,9 @@ impl NativeTestEngine {
 
     /// [`NativeTestEngine::start`] for an engine whose `node_info` lists
     /// `features`: one from before a verb leaves the verb's feature out.
+    // One request loop: each verb family's model is its own module, and the
+    // loop only routes a command through them in the engine's order.
+    #[allow(clippy::too_many_lines)]
     pub(crate) async fn start_with_features(features: &[&str]) -> NativeTestEngine {
         let features: Vec<String> = features.iter().map(|feature| feature.to_string()).collect();
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -1031,6 +1037,8 @@ impl NativeTestEngine {
         let split_model = Arc::clone(&split);
         let offer_local = Arc::new(OfferLocalModel::default());
         let offer_local_model = Arc::clone(&offer_local);
+        let fax = Arc::new(FaxModel::default());
+        let fax_model = Arc::clone(&fax);
         let (answers, answers_open) = tokio::sync::watch::channel(true);
         let (deletes, deletes_open) = tokio::sync::watch::channel(true);
         let (attaches, attaches_open) = tokio::sync::watch::channel(true);
@@ -1047,6 +1055,7 @@ impl NativeTestEngine {
                 let x3 = Arc::clone(&x3_model);
                 let split = Arc::clone(&split_model);
                 let offer_local = Arc::clone(&offer_local_model);
+                let fax = Arc::clone(&fax_model);
                 let next_play_id = Arc::clone(&next_play_id);
                 let mut gates = [
                     answers_open.clone(),
@@ -1081,7 +1090,8 @@ impl NativeTestEngine {
                             .or_else(|| call_refusal(&request.command, &scope, &held))
                             .or_else(|| x3.refusal(&request.command, &scope, &local, &grown))
                             .or_else(|| split.refusal(&request.command, &scope))
-                            .or_else(|| offer_local.refusal(&request.command, &scope));
+                            .or_else(|| offer_local.refusal(&request.command, &scope))
+                            .or_else(|| fax.refusal(&request.command, &scope, &local));
                         let on_seat = x3.names_seat(&request.command);
                         if let Ok(mut local) = local.lock() {
                             match &request.command {
@@ -1250,8 +1260,10 @@ impl NativeTestEngine {
                             // the engine records.
                             _ => takeover::stream_record(&request.command)
                                 .or_else(|| data_channel::record(&request.command))
+                                .or_else(|| FaxModel::record(&request.command))
                                 .unwrap_or_else(|| recording_command(&request.command)),
                         };
+                        let sdp = fax.switch_answer(&request.command).or(sdp);
                         let mut refused = false;
                         if let (Some(record), Ok(mut live)) = (record.as_ref(), held.lock()) {
                             let key = (scope.clone(), record.call_id.clone());
@@ -1270,7 +1282,9 @@ impl NativeTestEngine {
                         }
                         let recording_id =
                             recording_id_for(&request.command, refused, &next_play_id);
+                        let mut fax_id = None;
                         if !refused && refusal.is_none() {
+                            fax_id = fax.accepted(&request.command, &scope);
                             x3.accepted(&request.command, &scope);
                             split.accepted(&request.command, &scope);
                             offer_local.accepted(&request.command, &scope);
@@ -1294,6 +1308,10 @@ impl NativeTestEngine {
                             Command::OpenDataChannel { .. } => data_channel::opened(),
                             _ => accepted_result(sdp, play_id, recording_id),
                         };
+                        let mut result = result;
+                        if let CmdResult::Ok { fax_id: slot, .. } = &mut result {
+                            *slot = fax_id;
+                        }
                         held_answer(&request.command, &mut gates).await;
                         let Ok(bytes) = frame::encode(&Response {
                             id: request.id,
@@ -1315,6 +1333,7 @@ impl NativeTestEngine {
             x3,
             split,
             offer_local,
+            fax,
             gates: [answers, deletes, attaches],
         }
     }
@@ -1365,6 +1384,23 @@ impl NativeTestEngine {
     /// Answer the held `attach_x3`s, and every one after.
     pub(crate) fn release_attaches(&self) {
         self.gates[2].send_replace(true);
+    }
+
+    /// Hold a switch to T.38 in progress on engine call `call_id` (the
+    /// engine then refuses a peer switch, an offer, an answer and a cancel
+    /// `fax-t38-busy`), or let it go.
+    pub(crate) fn hold_fax_switch(&self, call_id: &str, held: bool) {
+        self.fax.hold_switch(call_id, held);
+    }
+
+    /// The `fax_id` armed on engine call `call_id`, if a fax is.
+    pub(crate) fn armed_fax(&self, call_id: &str) -> Option<String> {
+        self.fax.armed_on(call_id)
+    }
+
+    /// Whether the fax on engine call `call_id` is on T.38.
+    pub(crate) fn fax_switched(&self, call_id: &str) -> bool {
+        self.fax.switched(call_id)
     }
 
     /// Refuse the next `delete`, `conference_leave`, `detach_x3` or `reoffer`

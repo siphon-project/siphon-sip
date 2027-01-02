@@ -23,6 +23,7 @@ mod call;
 mod caller_contact;
 mod credentials;
 mod dial_bridge;
+mod fax;
 mod media;
 #[cfg(test)]
 pub(crate) use media::{recording_stream_start_on, recording_stream_stop_on};
@@ -176,6 +177,9 @@ impl ControlAdapter for SipControlAdapter {
                 verb("stream_start", "Stream the call's audio to a WebSocket server — siphon-rtp backend only (args: ws_uri, mode=tee|bridge|split|join, and for tee: direction, channels, sample_rate, stream_id). mode=tee streams a copy while the call keeps relaying; a call carries up to 4 tees, the default one and others each named by stream_id (1-64 of [A-Za-z0-9._:-]; a name needs an engine that lists ws_tee_streams, unsupported_verb otherwise; ws-tee-limit and ws-tee-stream-id refusals come back in details.token); mode=bridge is a takeover that makes the server the far side of the party it names, and re-points in place if one is already attached (args: party=offerer|answerer, default offerer, the answerer needing an engine that lists ws_takeover_party; profile, media_flags, metadata, a JSON object of at most 4096 bytes handed unchanged to the bot in its start frame, needing an engine that lists ws_bridge_metadata); mode=split streams both legs of an answered two-party call to one duplex stereo socket and isolates the parties from each other (args: sample_rate 8000, 16000, 24000 or 48000, offerer_profile, answerer_profile, each the name of a media profile whose noise_suppression runs on that party's uplink). Channel 0 is the offerer, channel 1 the answerer, and WsSplitStarted names the SIP party on each. mode=split needs an engine that lists ws_split (unsupported_verb otherwise) and an engine refusal comes back with its token (ws-split-not-answered, ws-split-answer-local, ws-split-seated, ws-split-already-bridged, ...) in details.token. After a WsSplitEnded that is not detached or call_deleted the call stays isolated and silent until stream_stop mode=split. mode=join adds a bot both parties hear, or only whisper_to=offerer|answerer (a whisper), needing an engine that lists ws_bridge_join; an unknown party or whisper_to is bad_request, never read as the default"),
                 verb("record_start", "Record the call's decoded audio to a file, replying with the recording_id a later record_stop and the RecordingFinished event carry (args: format=wav|ogg_opus, bitrate_bps (ogg_opus only), direction=ingress|egress|both, channels=mono|stereo, max_duration_ms, silence_ms, path). max_duration_ms and silence_ms are the two stop conditions a voicemail greeting announces, and RecordingFinished fires only once the file is closed — so an app can attach it to an email without racing a half-written one. siphon-rtp only"),
                 verb("record_stop", "Stop a recording (args: recording_id; absent stops every recording on the call)"),
+                verb("fax_receive", "Arm the media engine as the fax receiver of a call it answered itself, replying with the fax_id every fax event carries (args: path, the absolute path of the TIFF Class F file to write; t38=prefer|never; station_id, the CSI: digits, + and space, at most 20; ecm, default true; max_rate, bit/s, at least 2400). With t38 prefer (the default) siphon re-INVITEs the caller to T.38 right after arming and falls back to audio when the caller refuses; the caller's own switch is taken either way. never keeps the fax on audio and needs an engine that lists fax_audio. FaxCompleted is sent only once the file is closed. siphon-rtp only, on an engine that lists fax_t38; an engine refusal carries its fax- token in details"),
+                verb("fax_send", "Arm the media engine as the fax sender of a call it answered or placed itself, replying with the fax_id (args: path, the absolute path of the TIFF Class F file to send; t38=prefer|never; station_id, the TSI; ecm; max_rate). The engine calls with CNG until the call is on T.38; the switch is as for fax_receive. siphon-rtp only, on an engine that lists fax_t38"),
+                verb("fax_stop", "Stop the armed or running fax; FaxFailed reason stopped follows with the pages kept (args: fax_id; absent stops the fax armed on the call)"),
                 verb("record_add_source", "Sum another channel of this app into a recording running on this channel, from now on, until record_remove_source, the source's call ending, or its media moving where the recording cannot follow; each of those sends RecordingSourceRemoved here and the recording goes on (args: recording_id, source_channel, ingress=left|right|none, egress=left|right|none, owner_egress=record|mute). ingress is what the source's party says, egress what it is sent; at least one goes to a channel. owner_egress mute records silence in place of what this channel is sent while the source is on (a hold prompt under a consult); it needs a direction both, channels stereo recording. Both calls must be on one siphon-rtp instance. siphon-rtp 1.4.0+ only"),
                 verb("record_remove_source", "Take a source added with record_add_source off the recording; the recording goes on and RecordingSourceRemoved (reason requested) follows (args: recording_id, source_channel)"),
                 verb("stream_stop", "Stop streaming the call's audio (args: mode=tee|bridge|split|join, stream_id for a named tee). A tee stop is idempotent and stops only the tee it names, the default tee without a stream_id; a bridge stop is refused where there is no relay to return the call to; a split stop puts the direct path back between the parties without a re-INVITE and is idempotent"),
@@ -211,6 +215,16 @@ impl ControlAdapter for SipControlAdapter {
                 // where the recording cannot follow. Not sent when the
                 // recording itself ends; RecordingFinished covers it.
                 "RecordingSourceRemoved".to_string(),
+                // The fax lifecycle (fax_receive / fax_send): a fax tone heard
+                // on a call with fax_detection (CNG or CED, before anything is
+                // armed), the call moving to T.38, one event per page, then
+                // exactly one FaxCompleted (sent once a received file is
+                // closed) or FaxFailed.
+                "FaxDetected".to_string(),
+                "FaxTransportChanged".to_string(),
+                "FaxPage".to_string(),
+                "FaxCompleted".to_string(),
+                "FaxFailed".to_string(),
                 // The accept of a `play`, on the event stream rather than only
                 // in the command reply, carrying the `play_id` a later `stop` /
                 // gain change addresses. "Started" is the media contract's
@@ -311,7 +325,7 @@ fn verb(name: &str, summary: &str) -> VerbSchema {
 /// The media-control verbs the SIP adapter dispatches asynchronously against the
 /// configured [`crate::rtpengine::MediaBackend`] (rather than the synchronous
 /// B2BUA rail). Kept in one place so `apply` and the tests agree on the split.
-const MEDIA_VERBS: [&str; 11] = [
+const MEDIA_VERBS: [&str; 14] = [
     "play",
     "stop",
     "dtmf",
@@ -323,6 +337,9 @@ const MEDIA_VERBS: [&str; 11] = [
     "record_stop",
     "record_add_source",
     "record_remove_source",
+    "fax_receive",
+    "fax_send",
+    "fax_stop",
 ];
 
 fn is_media_verb(verb: &str) -> bool {

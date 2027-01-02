@@ -66,5 +66,7 @@ pub(super) fn opened() -> CmdResult {
         streams: Vec::new(),
         video_declined: None,
         stream_id: Some(OPENED_STREAM_ID),
+        fax_id: None,
+        fax: None,
     }
 }

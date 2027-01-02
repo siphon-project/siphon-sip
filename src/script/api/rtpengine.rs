@@ -32,6 +32,7 @@ mod capture;
 mod conference;
 pub(crate) use conference::parse_dtmf as parse_conference_dtmf;
 mod decorators;
+mod fax;
 mod message;
 mod offer;
 mod repeat;
@@ -3462,6 +3463,114 @@ impl PyRtpEngine {
         )
     }
 
+    /// Arm the media engine as the **fax receiver** of a call it answered
+    /// itself (``answer_local``), returning the ``fax_id`` every fax event
+    /// names. ``path`` is the absolute path of the TIFF Class F file to write
+    /// (its directory must exist). With ``t38="prefer"`` (the default) siphon
+    /// re-INVITEs the caller to T.38 right after arming and keeps the audio
+    /// when the caller refuses; the caller's own switch is taken either way.
+    /// ``t38="never"`` keeps the fax on audio and needs an engine that lists
+    /// ``fax_audio``. ``station_id`` is the CSI (digits, ``+`` and space, at
+    /// most 20), ``ecm`` offers error correction (default on) and ``max_rate``
+    /// caps the rate in bit/s (at least 2400). The fax reports through
+    /// ``@rtpengine.on_fax``; ``completed`` comes only once the file is
+    /// closed. A refusal raises ``RuntimeError`` with the engine's token as
+    /// ``token`` (``fax-not-single-leg``, ``fax-bad-path``, ...). Native
+    /// **siphon-rtp** backend only, on an engine that lists ``fax_t38``.
+    ///
+    /// ```python,ignore
+    /// fax_id = await rtpengine.fax_receive(call, "/var/spool/fax/in.tif", station_id="+1 555 0100")
+    /// ```
+    #[pyo3(signature = (target, path, t38="prefer", station_id=None, ecm=None, max_rate=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn fax_receive<'py>(
+        &self,
+        python: Python<'py>,
+        target: &Bound<'py, PyAny>,
+        path: &str,
+        t38: &str,
+        station_id: Option<String>,
+        ecm: Option<bool>,
+        max_rate: Option<u32>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let direction = crate::rtpengine::fax::FaxDirection::Receive;
+        fax::arm(
+            python, target, direction, path, t38, station_id, ecm, max_rate,
+        )
+    }
+
+    /// Arm the media engine as the **fax sender** of a call it answered or
+    /// placed itself, returning the ``fax_id``. ``path`` is the absolute path
+    /// of the TIFF Class F file to send. The engine calls with CNG until the
+    /// call is on T.38; ``t38``, ``station_id`` (the TSI), ``ecm`` and
+    /// ``max_rate`` are as for :meth:`fax_receive`.
+    ///
+    /// ```python,ignore
+    /// fax_id = await rtpengine.fax_send(call, "/var/spool/fax/out.tif")
+    /// ```
+    #[pyo3(signature = (target, path, t38="prefer", station_id=None, ecm=None, max_rate=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn fax_send<'py>(
+        &self,
+        python: Python<'py>,
+        target: &Bound<'py, PyAny>,
+        path: &str,
+        t38: &str,
+        station_id: Option<String>,
+        ecm: Option<bool>,
+        max_rate: Option<u32>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let direction = crate::rtpengine::fax::FaxDirection::Send;
+        fax::arm(
+            python, target, direction, path, t38, station_id, ecm, max_rate,
+        )
+    }
+
+    /// Stop the armed or running fax ``fax_id`` (absent: the one armed on the
+    /// call), returning the ``fax_id`` stopped. ``failed`` with reason
+    /// ``stopped`` follows through ``@rtpengine.on_fax``, with the pages kept.
+    #[pyo3(signature = (target, fax_id=None))]
+    fn fax_stop<'py>(
+        &self,
+        python: Python<'py>,
+        target: &Bound<'py, PyAny>,
+        fax_id: Option<String>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        fax::stop(python, target, fax_id)
+    }
+
+    /// Register a handler for **fax** events, called with
+    /// ``(call_id, event, details)``. ``event`` is ``"detected"`` (a CNG or
+    /// CED tone on a call with ``fax_detection``, before anything is armed),
+    /// ``"transport_changed"`` (the call is on T.38), ``"page"``,
+    /// ``"completed"`` (a received file is closed) or ``"failed"``;
+    /// ``details`` is the engine's fields for it with the ``fax_id``.
+    /// ``call_id`` is the SIP Call-ID of the call.
+    ///
+    /// Delivered by the native **siphon-rtp** backend only.
+    ///
+    /// ```python,ignore
+    /// @rtpengine.on_fax
+    /// async def fax(call_id, event, details):
+    ///     if event == "detected" and details["signal"] == "cng":
+    ///         await rtpengine.fax_receive(call_id, f"/var/spool/fax/{call_id}.tif")
+    /// ```
+    ///
+    /// Args:
+    ///     func_or_none: When applied directly (``@rtpengine.on_fax``) this is
+    ///         the function. When called with a filter the return value is a
+    ///         decorator.
+    ///     call_id: Optional SIP Call-ID filter.
+    #[pyo3(signature = (func_or_none=None, *, call_id=None))]
+    fn on_fax<'py>(
+        &self,
+        python: Python<'py>,
+        func_or_none: Option<Py<PyAny>>,
+        call_id: Option<String>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        event_decorator(python, "rtpengine.on_fax", func_or_none, call_id, None)
+    }
+
     /// Number of active media sessions being tracked.
     #[getter]
     fn active_sessions(&self) -> usize {
@@ -4218,6 +4327,8 @@ mod tests {
                                     | Command::Reoffer { .. }
                                     | Command::Answer { .. } => CmdResult::Ok {
                                         stream_id: None,
+                                        fax_id: None,
+                                        fax: None,
                                         sdp: Some(ENGINE_SDP.to_string()),
                                         duration_ms: None,
                                         to_tag: None,
@@ -4229,6 +4340,8 @@ mod tests {
                                     },
                                     _ => CmdResult::Ok {
                                         stream_id: None,
+                                        fax_id: None,
+                                        fax: None,
                                         sdp: None,
                                         duration_ms: None,
                                         to_tag: None,

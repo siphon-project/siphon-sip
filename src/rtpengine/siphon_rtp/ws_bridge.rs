@@ -184,6 +184,8 @@ mod tests {
     fn ok() -> CmdResult {
         CmdResult::Ok {
             stream_id: None,
+            fax_id: None,
+            fax: None,
             sdp: None,
             duration_ms: None,
             to_tag: None,
