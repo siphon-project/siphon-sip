@@ -1263,7 +1263,13 @@ impl NativeTestEngine {
                                 .or_else(|| FaxModel::record(&request.command))
                                 .unwrap_or_else(|| recording_command(&request.command)),
                         };
-                        let sdp = fax.switch_answer(&request.command).or(sdp);
+                        // The party's answer to a fax's audio is taken with
+                        // no SDP of the engine's own.
+                        let sdp = if fax.answers_audio(&request.command, &scope) {
+                            None
+                        } else {
+                            fax.switch_answer(&request.command).or(sdp)
+                        };
                         let mut refused = false;
                         if let (Some(record), Ok(mut live)) = (record.as_ref(), held.lock()) {
                             let key = (scope.clone(), record.call_id.clone());
@@ -1384,23 +1390,6 @@ impl NativeTestEngine {
     /// Answer the held `attach_x3`s, and every one after.
     pub(crate) fn release_attaches(&self) {
         self.gates[2].send_replace(true);
-    }
-
-    /// Hold a switch to T.38 in progress on engine call `call_id` (the
-    /// engine then refuses a peer switch, an offer, an answer and a cancel
-    /// `fax-t38-busy`), or let it go.
-    pub(crate) fn hold_fax_switch(&self, call_id: &str, held: bool) {
-        self.fax.hold_switch(call_id, held);
-    }
-
-    /// The `fax_id` armed on engine call `call_id`, if a fax is.
-    pub(crate) fn armed_fax(&self, call_id: &str) -> Option<String> {
-        self.fax.armed_on(call_id)
-    }
-
-    /// Whether the fax on engine call `call_id` is on T.38.
-    pub(crate) fn fax_switched(&self, call_id: &str) -> bool {
-        self.fax.switched(call_id)
     }
 
     /// Refuse the next `delete`, `conference_leave`, `detach_x3` or `reoffer`

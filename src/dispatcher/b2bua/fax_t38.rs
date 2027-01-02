@@ -365,13 +365,51 @@ impl T38Switch {
             return;
         };
         match self.reinvite(audio).await {
-            Settled::Accepted(_) => {
-                debug!(call_id = %self.sip_call_id, "fax: the party is back on audio after refusing T.38")
+            Settled::Accepted(Some((answer, answered_from))) => {
+                let flags = self.answer_flags(answered_from);
+                match self
+                    .backend
+                    .fax_audio_answer(&self.engine_call_id, &self.from_tag, &answer, &flags)
+                    .await
+                {
+                    Ok(()) => {
+                        debug!(call_id = %self.sip_call_id, fax_id = %self.fax_id, "fax: the party is back on audio after refusing T.38")
+                    }
+                    Err(error) => {
+                        error!(
+                            call_id = %self.sip_call_id,
+                            fax_id = %self.fax_id,
+                            token = error.refusal_token().unwrap_or("none"),
+                            "fax: the media engine refused the party's answer to its audio: {error}"
+                        );
+                        self.end_fax().await;
+                    }
+                }
             }
-            Settled::Glare | Settled::Refused(_) => warn!(
-                call_id = %self.sip_call_id,
-                "fax: the party refused T.38 in a 2xx and did not take its audio back"
-            ),
+            Settled::Accepted(None) => {
+                error!(call_id = %self.sip_call_id, fax_id = %self.fax_id, "fax: the 2xx to the audio offered back carried no answer");
+                self.end_fax().await;
+            }
+            Settled::Glare | Settled::Refused(_) => {
+                error!(
+                    call_id = %self.sip_call_id,
+                    fax_id = %self.fax_id,
+                    "fax: the party refused T.38 in a 2xx and did not take its audio back"
+                );
+                self.end_fax().await;
+            }
+        }
+    }
+
+    /// End a fax that cannot go on, and keep the call: the engine's
+    /// `fax_failed` (reason `stopped`) reports it.
+    async fn end_fax(&self) {
+        if let Err(error) = self
+            .backend
+            .fax_stop(&self.engine_call_id, &self.from_tag, &self.fax_id)
+            .await
+        {
+            error!(call_id = %self.sip_call_id, fax_id = %self.fax_id, "fax: the media engine did not stop the fax: {error}");
         }
     }
 }

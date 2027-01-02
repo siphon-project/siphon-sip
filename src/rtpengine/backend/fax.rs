@@ -91,6 +91,19 @@ impl MediaBackend {
             .await
     }
 
+    /// The peer's answer to the audio the cancel restated.
+    pub async fn fax_audio_answer(
+        &self,
+        call_id: &str,
+        from_tag: &str,
+        sdp: &[u8],
+        flags: &NgFlags,
+    ) -> Result<(), RtpEngineError> {
+        self.fax_engine("answer")?
+            .fax_audio_answer(call_id, from_tag, sdp, flags)
+            .await
+    }
+
     /// Withdraw the engine's T.38 offer; answers the audio as an offer.
     pub async fn fax_t38_cancel(
         &self,

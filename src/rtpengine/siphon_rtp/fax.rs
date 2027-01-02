@@ -155,6 +155,33 @@ impl SiphonRtpClient {
             .await?,
         )
     }
+
+    /// The party's answer to the audio [`Self::fax_t38_cancel`] restated,
+    /// when siphon offered it back after a 2xx that accepted no image
+    /// stream: a plain `answer` sent while that offer is out. The engine
+    /// takes it with no SDP of its own (siphon-rtp 1.16.1); `to_tag` is
+    /// ignored on an engine-terminated call. A refusal carries a
+    /// `fax-audio-` token, or `fax-t38-busy`.
+    pub async fn fax_audio_answer(
+        &self,
+        call_id: &str,
+        from_tag: &str,
+        sdp: &[u8],
+        flags: &NgFlags,
+    ) -> Result<(), RtpEngineError> {
+        require_fax(self).await?;
+        expect_ok(
+            self.request(Command::Answer {
+                call_id: call_id.to_string(),
+                from_tag: from_tag.to_string(),
+                to_tag: String::new(),
+                sdp: String::from_utf8_lossy(sdp).into_owned(),
+                profile: profile_flags_from_ng(flags),
+                association: None,
+            })
+            .await?,
+        )
+    }
 }
 
 /// Whether the engine behind `client` lists `fax_t38`.
@@ -216,6 +243,19 @@ impl SiphonRtpClientSet {
     ) -> Result<(), RtpEngineError> {
         self.select(call_id)
             .fax_t38_answer(call_id, from_tag, sdp, flags)
+            .await
+    }
+
+    /// [`SiphonRtpClient::fax_audio_answer`] on the instance owning `call_id`.
+    pub async fn fax_audio_answer(
+        &self,
+        call_id: &str,
+        from_tag: &str,
+        sdp: &[u8],
+        flags: &NgFlags,
+    ) -> Result<(), RtpEngineError> {
+        self.select(call_id)
+            .fax_audio_answer(call_id, from_tag, sdp, flags)
             .await
     }
 
@@ -337,6 +377,47 @@ mod tests {
             max_rate_bps: Some(9_600),
             sip_call_id: Some("a84b4c76e66710@pc33.example.com".to_string()),
         }
+    }
+
+    fn refuses_the_audio_codec(request: &Value) -> Value {
+        match request["command"].as_str() {
+            Some("answer") => json!({
+                "result": "error",
+                "reason": "answer: fax-audio-codec: no codec of the offer in the answer",
+            }),
+            _ => lists_fax(request),
+        }
+    }
+
+    /// The party's answer to the audio is a plain `answer` with an empty
+    /// `to_tag`, taken with no SDP; a refusal keeps its `fax-audio-` token.
+    #[tokio::test]
+    async fn the_audio_answer_is_a_plain_answer_taken_without_sdp() {
+        let engine = FakeEngine::start(lists_fax, Vec::new()).await;
+        let (taking_client, _events) = client(&engine);
+        taking_client
+            .fax_audio_answer("call-1", "tag-1", b"v=0\r\n", &NgFlags::default())
+            .await
+            .expect("taken with no SDP");
+        assert_eq!(
+            engine.frames("answer"),
+            vec![json!({
+                "command": "answer",
+                "call_id": "call-1",
+                "from_tag": "tag-1",
+                "to_tag": "",
+                "sdp": "v=0\r\n",
+                "profile": {},
+            })]
+        );
+
+        let refusing = FakeEngine::start(refuses_the_audio_codec, Vec::new()).await;
+        let (refused_client, _refused_events) = client(&refusing);
+        let error = refused_client
+            .fax_audio_answer("call-1", "tag-1", b"v=0\r\n", &NgFlags::default())
+            .await
+            .expect_err("refused");
+        assert_eq!(error.refusal_token(), Some("fax-audio-codec"));
     }
 
     /// The frames are the documented ones, written out by hand.

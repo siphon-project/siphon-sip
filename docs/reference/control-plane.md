@@ -854,11 +854,13 @@ offer, sends the re-INVITE, and hands the peer's answer back to the engine.
   The dialog never left its session, so nothing is offered back, and the fax
   stays on audio.
 - A `2xx` with no image stream in it cannot be refused (RFC 3261 §13.2.2.4),
-  so the offer is withdrawn and the engine's audio is re-offered to the peer.
-  **Known gap:** siphon-rtp 1.16.0 has no verb for the peer's answer to that
-  re-offer, so it is not handed to the engine, which stays on the audio it had
-  before the switch. A peer that answers the audio re-offer with a different
-  address or codec is not followed.
+  so the offer is withdrawn, the engine's audio is re-offered to the peer, and
+  the peer's answer to it is handed to the engine (`answer`, siphon-rtp
+  1.16.1). If the engine refuses that answer (`fax-audio-refused`,
+  `fax-audio-codec`, `fax-audio-transport`, `fax-audio-ice`,
+  `fax-audio-undelivered`, `fax-audio-no-offer` or `fax-t38-busy`, logged at
+  `error` with the token), or the peer refuses the audio, the fax is ended:
+  `FaxFailed` with reason `stopped` follows, and the call stays up.
 - A `491` cancels it too, and siphon offers again after the RFC 3261 §14.1
   backoff.
 - A peer that switches first, with an image-only re-INVITE, is answered by the

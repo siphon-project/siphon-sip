@@ -5,7 +5,9 @@
 //! with the engine's T.38 offer; the 2xx's answer goes back to the engine
 //! (`fax_t38_answer`), a refusal withdraws the offer (`fax_t38_cancel`) and
 //! keeps the audio, a `491` is tried again after the §14.1 wait, and a 2xx
-//! that accepts no image stream gets the audio offered back. The caller's
+//! that accepts no image stream gets the audio offered back, the caller's
+//! answer to it handed to the engine (`answer`), and a refusal of either
+//! ending the fax with the call kept up. The caller's
 //! switch: an image-only re-INVITE is answered with the engine's T.38 answer
 //! on an armed call, `488` on an unarmed one, and `491` while the engine's
 //! own switch is in progress. And the fax bookkeeping drains to nothing
@@ -18,7 +20,7 @@ use super::dial_bridge_test_harness::{
     answered_caller, bridging_dispatcher, caller_sends, eventually, in_dialog_response,
     reinvites_to, sent_until, Caller, CALLER,
 };
-use super::originate_test_harness::{drain, phone_sends, socket, Sent};
+use super::originate_test_harness::{drain, phone_sends, requests_to, socket, Sent};
 use super::test_dispatcher::TestDispatcher;
 use super::*;
 use crate::rtpengine::events::RtpEngineEvent;
@@ -325,7 +327,122 @@ async fn an_imageless_2xx_gets_the_audio_offered_back() {
     assert!(!body(&audio).contains("m=image"));
     assert_eq!(call.engine.commands("fax_t38_cancel").len(), 1);
     call.caller_answers(&audio, 200, "OK", Some(CALLER_AUDIO_ANSWER));
+    assert!(
+        eventually(|| call.engine.fax_audio_answer(&call.engine_call_id).is_some()).await,
+        "the caller's answer to the audio goes to the engine"
+    );
+    assert!(call
+        .engine
+        .fax_audio_answer(&call.engine_call_id)
+        .is_some_and(|answer| answer.contains("m=audio 20000 RTP/AVP 0 101")));
     assert!(!call.engine.fax_switched(&call.engine_call_id));
+    assert!(
+        call.engine.armed_fax(&call.engine_call_id).is_some(),
+        "still armed"
+    );
+    assert!(call.engine.commands("fax_stop").is_empty());
+    assert!(eventually(|| fax_reinvites_in_flight() == 0).await);
+}
+
+/// The caller's answer to the audio siphon offers back, declining it.
+const CALLER_AUDIO_DECLINED: &str = concat!(
+    "v=0\r\n",
+    "o=caller 5 8 IN IP4 192.0.2.10\r\n",
+    "s=-\r\n",
+    "c=IN IP4 192.0.2.10\r\n",
+    "t=0 0\r\n",
+    "m=audio 0 RTP/AVP 0\r\n",
+);
+
+/// The same, in a codec the engine did not offer.
+const CALLER_AUDIO_OTHER_CODEC: &str = concat!(
+    "v=0\r\n",
+    "o=caller 5 8 IN IP4 192.0.2.10\r\n",
+    "s=-\r\n",
+    "c=IN IP4 192.0.2.10\r\n",
+    "t=0 0\r\n",
+    "m=audio 20000 RTP/AVP 8\r\n",
+    "a=rtpmap:8 PCMA/8000\r\n",
+);
+
+/// The same, over SRTP.
+const CALLER_AUDIO_SECURE: &str = concat!(
+    "v=0\r\n",
+    "o=caller 5 8 IN IP4 192.0.2.10\r\n",
+    "s=-\r\n",
+    "c=IN IP4 192.0.2.10\r\n",
+    "t=0 0\r\n",
+    "m=audio 20000 RTP/SAVP 0\r\n",
+    "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz\r\n",
+);
+
+/// The same, with ICE.
+const CALLER_AUDIO_ICE: &str = concat!(
+    "v=0\r\n",
+    "o=caller 5 8 IN IP4 192.0.2.10\r\n",
+    "s=-\r\n",
+    "c=IN IP4 192.0.2.10\r\n",
+    "t=0 0\r\n",
+    "m=audio 20000 RTP/AVP 0\r\n",
+    "a=ice-ufrag:abcd\r\n",
+    "a=ice-pwd:abcdefghijklmnopqrstuv\r\n",
+);
+
+/// The engine's refusal of the caller's answer to the audio (`fax-audio-*`)
+/// ends the fax (`fax_stop`, whose `FaxFailed` follows) and keeps the call
+/// up: no BYE.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_audio_answer_ends_the_fax_and_keeps_the_call() {
+    for (round, (answer, forced)) in [
+        (CALLER_AUDIO_DECLINED, None),
+        (CALLER_AUDIO_OTHER_CODEC, None),
+        (CALLER_AUDIO_SECURE, None),
+        (CALLER_AUDIO_ICE, None),
+        (CALLER_AUDIO_ANSWER, Some("audio-undelivered")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let call = fax_call(&format!("fax-audio-refused-{round}@192.0.2.10")).await;
+        if let Some(token) = forced {
+            call.engine
+                .refuse_fax_audio_answer(&call.engine_call_id, token);
+        }
+        call.arm(T38Policy::Prefer).await;
+        let offer = bridge_offer_to(&call.dispatcher.udp, CALLER).await;
+        call.caller_answers(&offer, 200, "OK", Some(CALLER_NO_IMAGE));
+        let audio = bridge_offer_to(&call.dispatcher.udp, CALLER).await;
+        call.caller_answers(&audio, 200, "OK", Some(answer));
+
+        assert!(
+            eventually(|| !call.engine.commands("fax_stop").is_empty()).await,
+            "round {round}: the fax is ended"
+        );
+        assert!(call.engine.armed_fax(&call.engine_call_id).is_none());
+        assert!(call.engine.fax_audio_answer(&call.engine_call_id).is_none());
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(
+            requests_to(&drain(&call.dispatcher.udp), socket(CALLER), Method::Bye).is_empty(),
+            "round {round}: the call stays up"
+        );
+        assert!(stored(call.state(), &call.caller.call_id).is_some());
+        assert!(eventually(|| fax_reinvites_in_flight() == 0).await);
+    }
+}
+
+/// A caller that refuses the audio offered back ends the fax the same way.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_audio_reoffer_ends_the_fax_and_keeps_the_call() {
+    let call = fax_call("fax-audio-488@192.0.2.10").await;
+    call.arm(T38Policy::Prefer).await;
+    let offer = bridge_offer_to(&call.dispatcher.udp, CALLER).await;
+    call.caller_answers(&offer, 200, "OK", Some(CALLER_NO_IMAGE));
+    let audio = bridge_offer_to(&call.dispatcher.udp, CALLER).await;
+    call.caller_answers(&audio, 488, "Not Acceptable Here", None);
+
+    assert!(eventually(|| !call.engine.commands("fax_stop").is_empty()).await);
+    assert!(call.engine.commands("answer").is_empty());
+    assert!(stored(call.state(), &call.caller.call_id).is_some());
     assert!(eventually(|| fax_reinvites_in_flight() == 0).await);
 }
 
