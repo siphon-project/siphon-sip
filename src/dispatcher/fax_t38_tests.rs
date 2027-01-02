@@ -1,13 +1,14 @@
 //! The switch to T.38 on a call the engine answered itself, against the test
-//! engine's documented fax refusals (siphon-rtp 1.16.0).
+//! engine's documented fax refusals (siphon-rtp 1.17.0).
 //!
 //! siphon's own switch: arming with `t38: "prefer"` re-INVITEs the caller
 //! with the engine's T.38 offer; the 2xx's answer goes back to the engine
 //! (`fax_t38_answer`), a refusal withdraws the offer (`fax_t38_cancel`) and
 //! keeps the audio, a `491` is tried again after the §14.1 wait, and a 2xx
 //! that accepts no image stream gets the audio offered back, the caller's
-//! answer to it handed to the engine (`answer`), and a refusal of either
-//! ending the fax with the call kept up. The caller's
+//! answer to it handed to the engine (`answer`). An answer refused
+//! `fax-audio-refused` (the audio still at port 0) ends the call with a BYE;
+//! any other refusal of either ends the fax with the call kept up. The caller's
 //! switch: an image-only re-INVITE is answered with the engine's T.38 answer
 //! on an armed call, `488` on an unarmed one, and `491` while the engine's
 //! own switch is in progress. And the fax bookkeeping drains to nothing
@@ -388,13 +389,54 @@ const CALLER_AUDIO_ICE: &str = concat!(
     "a=ice-pwd:abcdefghijklmnopqrstuv\r\n",
 );
 
-/// The engine's refusal of the caller's answer to the audio (`fax-audio-*`)
+/// A caller that keeps the audio at port 0 in its answer to the audio
+/// offered back is refused `fax-audio-refused`: the call has no media left,
+/// so siphon ends it with a BYE to every leg, not just the fax.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_audio_answer_refused_for_port_0_ends_the_call() {
+    let call = fax_call("fax-audio-port-0@192.0.2.10").await;
+    call.arm(T38Policy::Prefer).await;
+    let offer = bridge_offer_to(&call.dispatcher.udp, CALLER).await;
+    call.caller_answers(&offer, 200, "OK", Some(CALLER_NO_IMAGE));
+    let audio = bridge_offer_to(&call.dispatcher.udp, CALLER).await;
+    call.caller_answers(&audio, 200, "OK", Some(CALLER_AUDIO_DECLINED));
+
+    let bye = sent_until(&call.dispatcher.udp, |sent| {
+        !requests_to(sent, socket(CALLER), Method::Bye).is_empty()
+    })
+    .await;
+    assert_eq!(
+        requests_to(&bye, socket(CALLER), Method::Bye).len(),
+        1,
+        "one BYE to the caller"
+    );
+    assert!(
+        eventually(|| stored(call.state(), &call.caller.call_id).is_none()).await,
+        "the call is torn down"
+    );
+    assert!(call.engine.fax_audio_answer(&call.engine_call_id).is_none());
+    assert!(
+        call.engine.commands("fax_stop").is_empty(),
+        "the teardown ends the fax, not a fax_stop"
+    );
+    assert!(
+        eventually(|| !call.engine.commands("delete").is_empty()).await,
+        "the teardown deletes the engine call"
+    );
+    sweep_ended_faxes(call.state());
+    assert!(
+        crate::rtpengine::fax::armed_on(&call.caller.call_id).is_none(),
+        "the fax record is gone"
+    );
+    assert!(eventually(|| fax_reinvites_in_flight() == 0).await);
+}
+
+/// Every other refusal of the caller's answer to the audio (`fax-audio-*`)
 /// ends the fax (`fax_stop`, whose `FaxFailed` follows) and keeps the call
 /// up: no BYE.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_audio_answer_ends_the_fax_and_keeps_the_call() {
     for (round, (answer, forced)) in [
-        (CALLER_AUDIO_DECLINED, None),
         (CALLER_AUDIO_OTHER_CODEC, None),
         (CALLER_AUDIO_SECURE, None),
         (CALLER_AUDIO_ICE, None),

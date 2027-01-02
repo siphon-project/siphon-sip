@@ -388,7 +388,7 @@ of their own.
 
 ## Fax
 
-siphon-rtp 1.16.0 (`fax_t38` in `node_info`) terminates fax on a call it
+siphon-rtp 1.17.0 (`fax_t38` in `node_info`) terminates fax on a call it
 answered itself: it receives a document to a TIFF Class F file or sends one,
 over G.711 or T.38. siphon owns the SIP half, including the T.38 re-INVITE in
 both directions, so a script arms the fax and waits for the result:
@@ -433,14 +433,16 @@ With `t38="prefer"` siphon switches the armed call to T.38 itself. A refusal
 (488, 606, a failed or unanswered re-INVITE) withdraws the engine's offer and
 nothing else: the fax stays on audio and nothing is offered back. A 491 is
 tried again after the backoff. A 2xx without an image stream gets the engine's
-audio re-offered and the peer's answer handed back to it (siphon-rtp 1.16.1);
-if the engine refuses that answer, or the peer the audio, the fax ends
-(`failed`, reason `stopped`) and the call stays up. A peer that re-INVITEs to T.38 first is answered by
+audio re-offered and the peer's answer handed back to it (siphon-rtp 1.17.0).
+An answer that keeps the audio at port 0 is refused `fax-audio-refused`: the
+call has no media, so siphon ends it with a BYE. Any other refusal of that
+answer, or the peer refusing the audio, ends the fax (`failed`, reason
+`stopped`) and the call stays up. A peer that re-INVITEs to T.38 first is answered by
 the engine when a fax is armed and `488` when none is. `t38="never"` keeps the
 fax on audio and needs `fax_audio` in `node_info`.
 
 On a **relayed** call the engine carries T.38 with no control surface, but in
-siphon-rtp 1.16.0 only when `m=image` is in the call's first offer/answer. A
+siphon-rtp 1.17.0 only when `m=image` is in the call's first offer/answer. A
 switch mid-call is a known engine gap: siphon sends the party's re-INVITE to
 the engine as a `reoffer`, unchanged, and the engine refuses an image-only
 re-offer ("no audio media line") and answers one that keeps the audio at port

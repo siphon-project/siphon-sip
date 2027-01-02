@@ -835,7 +835,7 @@ pub struct NgFlags {
     /// [`NgFlags::beep_detection`].
     pub beep_cadence_guard_ms: Option<u32>,
     /// Listen for a fax machine's tone (CNG or CED) on a call the engine
-    /// terminates and report it as a `fax_detected` event (siphon-rtp 1.16.0).
+    /// terminates and report it as a `fax_detected` event (siphon-rtp 1.17.0).
     /// A native `siphon-rtp` extension.
     pub fax_detection: bool,
     /// Pin the call to opaque relay for a fax: the engine refuses anything

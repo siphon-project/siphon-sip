@@ -1,4 +1,4 @@
-//! Fax termination on the media engine (siphon-rtp 1.16.0): what siphon asks
+//! Fax termination on the media engine (siphon-rtp 1.17.0): what siphon asks
 //! for, what it keeps of an armed fax, and the events the engine reports.
 //!
 //! The engine is the fax terminal (ITU-T T.30 over T.38, UDPTL) of a

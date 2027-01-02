@@ -823,7 +823,7 @@ Arms the media engine as the fax receiver of a call it answered itself
 (`answer {anchor: true}`) and replies `{channel, state: "armed", fax_id,
 direction, t38}`. `fax_send` takes the same arguments and sends the
 TIFF Class F file at `path`. Both need a siphon-rtp that lists `fax_t38`
-(1.16.0); siphon asks first and answers `unsupported_verb` otherwise, with
+(1.17.0); siphon asks first and answers `unsupported_verb` otherwise, with
 nothing sent. rtpengine and rtpproxy answer `unsupported_verb` too.
 
 - `path` is absolute. For a receive its directory must exist (the engine writes
@@ -856,11 +856,13 @@ offer, sends the re-INVITE, and hands the peer's answer back to the engine.
 - A `2xx` with no image stream in it cannot be refused (RFC 3261 §13.2.2.4),
   so the offer is withdrawn, the engine's audio is re-offered to the peer, and
   the peer's answer to it is handed to the engine (`answer`, siphon-rtp
-  1.16.1). If the engine refuses that answer (`fax-audio-refused`,
-  `fax-audio-codec`, `fax-audio-transport`, `fax-audio-ice`,
-  `fax-audio-undelivered`, `fax-audio-no-offer` or `fax-t38-busy`, logged at
-  `error` with the token), or the peer refuses the audio, the fax is ended:
-  `FaxFailed` with reason `stopped` follows, and the call stays up.
+  1.17.0). An answer that keeps the audio at port 0 is refused
+  `fax-audio-refused`: the call has no media, so siphon ends it with a BYE.
+  If the engine refuses the answer otherwise (`fax-audio-codec`,
+  `fax-audio-transport`, `fax-audio-ice`, `fax-audio-undelivered`,
+  `fax-audio-no-offer` or `fax-t38-busy`), or the peer refuses the audio, the
+  fax is ended: `FaxFailed` with reason `stopped` follows, and the call stays
+  up. Every refusal is logged at `error` with its token.
 - A `491` cancels it too, and siphon offers again after the RFC 3261 §14.1
   backoff.
 - A peer that switches first, with an image-only re-INVITE, is answered by the

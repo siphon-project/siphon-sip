@@ -151,6 +151,21 @@ impl OfferLocalModel {
             | Command::AttachX3 { .. }
             | Command::DetachX3 { .. }
             | Command::OfferLocal { .. } => None,
+            // The fax verbs answer in their own token, which their
+            // controller tests for.
+            Command::FaxReceive { .. }
+            | Command::FaxSend { .. }
+            | Command::FaxStop { .. }
+            | Command::FaxT38Offer { .. }
+            | Command::FaxT38Answer { .. }
+            | Command::FaxT38Cancel { .. }
+                if pending =>
+            {
+                Some(format!(
+                    "{}: fax-not-answered: the engine's offer_local waits for its answer",
+                    fax_verb(command)
+                ))
+            }
             _ if pending => {
                 Some("offer-local-pending: the call waits for the answer to its offer_local".into())
             }
@@ -186,5 +201,17 @@ impl OfferLocalModel {
     /// How many calls wait for their answer.
     pub(super) fn pending_calls(&self) -> usize {
         self.pending.lock().map_or(0, |held| held.len())
+    }
+}
+
+/// The wire name of a fax verb.
+fn fax_verb(command: &Command) -> &'static str {
+    match command {
+        Command::FaxReceive { .. } => "fax_receive",
+        Command::FaxSend { .. } => "fax_send",
+        Command::FaxStop { .. } => "fax_stop",
+        Command::FaxT38Offer { .. } => "fax_t38_offer",
+        Command::FaxT38Answer { .. } => "fax_t38_answer",
+        _ => "fax_t38_cancel",
     }
 }

@@ -13,7 +13,11 @@
 //!   tried again after the RFC 3261 §14.1 wait. A 2xx that accepts no image
 //!   stream leaves the party with no media at all (every audio stream was
 //!   offered at port 0), so the audio is offered back with the engine's
-//!   cancel SDP.
+//!   cancel SDP and the party's answer handed to the engine (`answer`). An
+//!   answer that still keeps the audio at port 0 is refused
+//!   `fax-audio-refused`: the call has no media, so it is ended with a BYE.
+//!   Any other refusal, or the party refusing the audio, ends the fax and
+//!   keeps the call.
 //! * **The peer switches**: its image-only re-INVITE is answered by the
 //!   engine like any one-legged re-offer (`answer_local`, or `reoffer` on a
 //!   joined leg); on a call with no fax armed the engine refuses it
@@ -33,6 +37,10 @@ use crate::rtpengine::MediaBackend;
 /// How long a fax re-INVITE may go without a final response: Timer B (64·T1)
 /// with room to spare, after which the switch is given up.
 const FAX_REINVITE_WAIT: std::time::Duration = std::time::Duration::from_secs(40);
+
+/// The engine's refusal of an answer to the audio that keeps it at port 0
+/// (siphon-rtp 1.17.0).
+const AUDIO_REFUSED: &str = "fax-audio-refused";
 
 /// How long the re-INVITE of the call `sip_call_id` is waited for. A test can
 /// shorten it for one call, so the timeout path runs in a test without
@@ -376,13 +384,20 @@ impl T38Switch {
                         debug!(call_id = %self.sip_call_id, fax_id = %self.fax_id, "fax: the party is back on audio after refusing T.38")
                     }
                     Err(error) => {
+                        let token = error.refusal_token().unwrap_or("none");
                         error!(
                             call_id = %self.sip_call_id,
                             fax_id = %self.fax_id,
-                            token = error.refusal_token().unwrap_or("none"),
+                            token = %token,
                             "fax: the media engine refused the party's answer to its audio: {error}"
                         );
-                        self.end_fax().await;
+                        // The audio is still at port 0: the call has no
+                        // media left to keep it up for.
+                        if token == AUDIO_REFUSED {
+                            self.end_call();
+                        } else {
+                            self.end_fax().await;
+                        }
                     }
                 }
             }
@@ -398,6 +413,22 @@ impl T38Switch {
                 );
                 self.end_fax().await;
             }
+        }
+    }
+
+    /// End the call, with a BYE to every leg: the teardown deletes the
+    /// engine call, which ends the fax with it.
+    fn end_call(&self) {
+        let Some(state) = self.dispatcher.state() else {
+            return;
+        };
+        if !b2bua_terminate_call_inner(
+            &self.internal_call_id,
+            Some(super::ack::MEDIA_ANCHOR_FAILED_REASON),
+            "b2bua",
+            state,
+        ) {
+            debug!(call_id = %self.sip_call_id, "fax: the call was already being torn down");
         }
     }
 

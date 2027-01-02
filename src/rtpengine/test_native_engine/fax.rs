@@ -1,4 +1,4 @@
-//! What the test engine does with a fax, as siphon-rtp 1.16.0 documents it
+//! What the test engine does with a fax, as siphon-rtp 1.17.0 documents it
 //! (docs/control/json.md, "Fax"): arming needs an answered call the engine
 //! terminates; while a fax is armed the prompt, recording, join, seat and
 //! WebSocket verbs are refused `fax-active`; the engine's T.38 offer, the
@@ -92,10 +92,17 @@ pub(super) struct FaxModel {
 }
 
 /// Why the engine refuses `sdp` as the party's answer to the audio
-/// `fax_t38_cancel` offered (siphon-rtp 1.16.1): the audio declined
-/// (`audio-refused`), a transport other than plain RTP (`audio-transport`),
-/// ICE (`audio-ice`), or no voice codec of the offer's (`audio-codec`; the
-/// offer is [`NATIVE_ENGINE_AUDIO_REOFFER`], PCMU and telephone-event).
+/// `fax_t38_cancel` offered (siphon-rtp 1.17.0, docs/control/json.md): the
+/// audio kept at port 0, so the call has no media (`audio-refused`); keying
+/// the offer did not state (`audio-transport`, modelled as any profile but
+/// plain RTP/AVP); ICE (`audio-ice`, modelled as any ICE attribute, where the
+/// engine refuses changed credentials or a move on an ICE call); or the
+/// offered format not taken (`audio-codec`; the offer is
+/// [`NATIVE_ENGINE_AUDIO_REOFFER`], PCMU and telephone-event). The engine's
+/// other two, `audio-undelivered` (its media pipeline did not take the
+/// answer) and `audio-no-offer` (the offer voided while the answer was
+/// checked), have no SDP cause: a test forces them with
+/// [`FaxModel::force_audio_refusal`].
 fn audio_answer_refusal(sdp: &str) -> Option<&'static str> {
     let Some(audio) = sdp
         .lines()
@@ -268,16 +275,19 @@ impl FaxModel {
         self.switch_answer(command).or(sdp)
     }
 
-    /// Whether `command` is the party's answer to the audio of an armed
-    /// fax, which the engine takes with no SDP of its own.
-    fn answers_audio(&self, command: &Command, scope: &Option<String>) -> bool {
+    /// Whether `command` is the party's answer to the audio `fax_t38_cancel`
+    /// offered, which the engine routes to the fax ahead of any other
+    /// reading of an `answer` (an `offer_local` answered already included)
+    /// and takes with no SDP of its own.
+    pub(super) fn answers_audio(&self, command: &Command, scope: &Option<String>) -> bool {
         let Command::Answer { call_id, .. } = command else {
             return false;
         };
-        self.armed
-            .lock()
-            .ok()
-            .is_some_and(|armed| armed.contains_key(&(scope.clone(), call_id.clone())))
+        self.armed.lock().ok().is_some_and(|armed| {
+            armed
+                .get(&(scope.clone(), call_id.clone()))
+                .is_some_and(|fax| fax.audio_offer_out)
+        })
     }
 
     fn busy(&self, call_id: &str) -> bool {
@@ -366,11 +376,13 @@ impl FaxModel {
                 Some(armed) if armed.switched => refused("fax_t38_cancel", "t38-switched"),
                 _ => None,
             },
-            // The party's answer to the audio `fax_t38_cancel` restated.
+            // The party's answer to the audio `fax_t38_cancel` restated. Any
+            // other answer is not the fax's. `audio-no-offer` (the offer
+            // voided while the answer is checked) is a race a test forces.
             Command::Answer { call_id, sdp, .. } => match fax(call_id) {
+                Some(armed) if !armed.audio_offer_out => None,
                 None => None,
                 Some(_) if self.busy(call_id) => refused("answer", "t38-busy"),
-                Some(armed) if !armed.audio_offer_out => refused("answer", "audio-no-offer"),
                 Some(_) => self
                     .forced_audio_refusal
                     .lock()
@@ -463,7 +475,10 @@ impl FaxModel {
                 None
             }
             Command::Answer { call_id, sdp, .. } => {
-                if let Some(fax) = armed.get_mut(&key(call_id)) {
+                if let Some(fax) = armed
+                    .get_mut(&key(call_id))
+                    .filter(|fax| fax.audio_offer_out)
+                {
                     fax.audio_offer_out = false;
                     fax.audio_answer = Some(sdp.clone());
                 }
@@ -567,7 +582,7 @@ mod tests {
     }
 
     #[test]
-    fn an_audio_answer_needs_the_offer_out_and_no_switch_in_progress() {
+    fn an_audio_answer_is_the_faxs_only_while_its_offer_is_out() {
         let model = FaxModel::default();
         let local = Mutex::new(HashSet::new());
         let scope = None;
@@ -579,39 +594,98 @@ mod tests {
             profile: Default::default(),
             association: None,
         };
-        // No fax armed: an ordinary answer, nothing to refuse.
+        // No fax armed, or armed with no audio offer out: an ordinary
+        // answer, which the fax does not take or refuse.
         assert_eq!(model.refusal(&answer, &scope, &local), None);
         if let Ok(mut armed) = model.armed.lock() {
             armed.insert((None, "c1".to_string()), ArmedFax::default());
         }
-        let refusal = model.refusal(&answer, &scope, &local).unwrap_or_default();
-        assert!(
-            refusal.starts_with("answer: fax-audio-no-offer:"),
-            "{refusal}"
-        );
+        assert!(!model.answers_audio(&answer, &scope));
+        assert_eq!(model.refusal(&answer, &scope, &local), None);
         let cancel = Command::FaxT38Cancel {
             call_id: "c1".to_string(),
             from_tag: "a".to_string(),
         };
         model.accepted(&cancel, &scope);
+        assert!(model.answers_audio(&answer, &scope));
         model.hold_switch("c1", true);
         let refusal = model.refusal(&answer, &scope, &local).unwrap_or_default();
         assert!(refusal.starts_with("answer: fax-t38-busy:"), "{refusal}");
         model.hold_switch("c1", false);
-        model.force_audio_refusal("c1", "audio-undelivered");
-        let refusal = model.refusal(&answer, &scope, &local).unwrap_or_default();
-        assert!(
-            refusal.starts_with("answer: fax-audio-undelivered:"),
-            "{refusal}"
-        );
+        for token in [
+            "audio-undelivered",
+            // The offer voided while the answer was checked.
+            "audio-no-offer",
+        ] {
+            model.force_audio_refusal("c1", token);
+            let refusal = model.refusal(&answer, &scope, &local).unwrap_or_default();
+            assert!(
+                refusal.starts_with(&format!("answer: fax-{token}:")),
+                "{refusal}"
+            );
+        }
         assert_eq!(model.refusal(&answer, &scope, &local), None);
-        assert!(model.answers_audio(&answer, &scope));
         model.accepted(&answer, &scope);
         assert!(model.audio_answer("c1").is_some());
-        let refusal = model.refusal(&answer, &scope, &local).unwrap_or_default();
-        assert!(
-            refusal.starts_with("answer: fax-audio-no-offer:"),
-            "{refusal}"
+        // Taken once: the next answer is no longer the fax's.
+        assert!(!model.answers_audio(&answer, &scope));
+        assert_eq!(model.refusal(&answer, &scope, &local), None);
+    }
+
+    /// A call whose INVITE had no SDP: while the engine's `offer_local`
+    /// waits for its answer every fax verb is refused `fax-not-answered`,
+    /// and once answered the fax's audio answer is the fax's, not a second
+    /// answer to the `offer_local`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_delayed_offer_call_refuses_fax_until_answered_then_takes_the_audio_answer() {
+        let engine = super::super::NativeTestEngine::start_with_features(&[
+            "relay",
+            "offer_local",
+            "fax_t38",
+        ])
+        .await;
+        let backend = engine.backend();
+        let flags = crate::rtpengine::NgFlags::default();
+        let request = crate::rtpengine::fax::FaxRequest::build(
+            crate::rtpengine::fax::FaxDirection::Receive,
+            "/var/spool/fax/in.tif",
+            None,
+            None,
+            None,
+        )
+        .expect("a good request");
+        let caller_answer = "v=0\r\no=caller 1 1 IN IP4 192.0.2.10\r\ns=-\r\nc=IN IP4 192.0.2.10\r\nt=0 0\r\nm=audio 20000 RTP/AVP 0 101\r\n";
+
+        backend
+            .offer_local("c1", "a", &flags)
+            .await
+            .expect("the engine's offer");
+        let refused = backend
+            .fax_arm("c1", "a", &request)
+            .await
+            .expect_err("no fax before the answer");
+        assert_eq!(
+            refused.refusal_token(),
+            Some("fax-not-answered"),
+            "{refused}"
         );
+        backend
+            .complete_offer_local("c1", "a", "b", caller_answer.as_bytes(), &flags)
+            .await
+            .expect("the caller's answer");
+        backend
+            .fax_arm("c1", "a", &request)
+            .await
+            .expect("armed once answered");
+        backend.fax_t38_offer("c1", "a").await.expect("an offer");
+        backend
+            .fax_t38_cancel("c1", "a")
+            .await
+            .expect("the audio back");
+        backend
+            .fax_audio_answer("c1", "a", caller_answer.as_bytes(), &flags)
+            .await
+            .expect("the fax's audio answer, not a second offer_local answer");
+        assert!(engine.fax_audio_answer("c1").is_some());
     }
 }

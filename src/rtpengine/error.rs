@@ -59,7 +59,7 @@ impl RtpEngineError {
     /// `answer` gets while a held call goes back to its bridge, or the
     /// `join-leg-<reason>` of a `join_leg`, an `unjoin_leg` or a `reoffer` of
     /// a joined call, or the `fax-<reason>` of a fax verb or of a switch to T.38
-    /// (siphon-rtp 1.16.0), so a caller can branch on it without parsing the text. The engine writes a refusal as
+    /// (siphon-rtp 1.17.0), so a caller can branch on it without parsing the text. The engine writes a refusal as
     /// `<verb>: <token>: <text>`; a token is lowercase ASCII words joined by
     /// hyphens.
     pub fn refusal_token(&self) -> Option<&str> {

@@ -1,4 +1,4 @@
-//! Fax termination on siphon-rtp (1.16.0): arming the engine as a fax
+//! Fax termination on siphon-rtp (1.17.0): arming the engine as a fax
 //! receiver or sender on a single-leg call it answered or offered itself,
 //! stopping it, the engine's side of the switch to T.38, and the `fax_*`
 //! events.
@@ -159,7 +159,7 @@ impl SiphonRtpClient {
     /// The party's answer to the audio [`Self::fax_t38_cancel`] restated,
     /// when siphon offered it back after a 2xx that accepted no image
     /// stream: a plain `answer` sent while that offer is out. The engine
-    /// takes it with no SDP of its own (siphon-rtp 1.16.1); `to_tag` is
+    /// takes it with no SDP of its own (siphon-rtp 1.17.0); `to_tag` is
     /// ignored on an engine-terminated call. A refusal carries a
     /// `fax-audio-` token, or `fax-t38-busy`.
     pub async fn fax_audio_answer(
@@ -328,7 +328,7 @@ mod tests {
             "result": "node_info",
             "node": {
                 "node_id": "engine-1",
-                "version": "1.16.0",
+                "version": "1.17.0",
                 "media_addresses": [],
                 "codecs": [],
                 "features": features,

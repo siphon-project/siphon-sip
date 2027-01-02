@@ -880,6 +880,15 @@ async fn held_answer(command: &Command, gates: &mut [tokio::sync::watch::Receive
 
 /// The next request on `stream` and the `scope` its frame carries, or `None`
 /// once the client has gone or sent what is not a request.
+/// Answer `node_info` request `id` on `stream`; `false` when the stream is
+/// gone.
+async fn send_node_info(stream: &mut tokio::net::TcpStream, id: u64, features: &[String]) -> bool {
+    let Ok(bytes) = frame::encode(&node_info_answer(id, features)) else {
+        return false;
+    };
+    stream.write_all(&bytes).await.is_ok()
+}
+
 /// Keep the set of calls the engine is the far side of in step with
 /// `command`: `answer_local` and `offer_local` create one, `offer` and
 /// `delete` end it.
@@ -1086,11 +1095,7 @@ impl NativeTestEngine {
                         };
                         // An engine that keys calls by scope says so.
                         if matches!(request.command, Command::NodeInfo) {
-                            let node_info = node_info_answer(request.id, &features);
-                            let Ok(bytes) = frame::encode(&node_info) else {
-                                return;
-                            };
-                            if stream.write_all(&bytes).await.is_err() {
+                            if !send_node_info(&mut stream, request.id, &features).await {
                                 return;
                             }
                             continue;
@@ -1099,14 +1104,20 @@ impl NativeTestEngine {
                         // What the command is, what SDP an accepted one answers
                         // with, and what it does to the calls the engine holds.
                         let grown_call = grown_call_command(&request.command, &grown);
-                        let refusal = grown_call
-                            .as_ref()
-                            .and_then(|grown| grown.refusal.clone())
-                            .or_else(|| call_refusal(&request.command, &scope, &held))
-                            .or_else(|| x3.refusal(&request.command, &scope, &local, &grown))
-                            .or_else(|| split.refusal(&request.command, &scope))
-                            .or_else(|| offer_local.refusal(&request.command, &scope))
-                            .or_else(|| fax.refusal(&request.command, &scope, &local));
+                        // The engine routes the answer to a fax's audio
+                        // offer to the fax ahead of every other model.
+                        let refusal = if fax.answers_audio(&request.command, &scope) {
+                            fax.refusal(&request.command, &scope, &local)
+                        } else {
+                            grown_call
+                                .as_ref()
+                                .and_then(|grown| grown.refusal.clone())
+                                .or_else(|| call_refusal(&request.command, &scope, &held))
+                                .or_else(|| x3.refusal(&request.command, &scope, &local, &grown))
+                                .or_else(|| split.refusal(&request.command, &scope))
+                                .or_else(|| offer_local.refusal(&request.command, &scope))
+                                .or_else(|| fax.refusal(&request.command, &scope, &local))
+                        };
                         let on_seat = x3.names_seat(&request.command);
                         track_local_call(&request.command, &scope, &local);
                         let (record, sdp, creates, needs_call) = match &request.command {
