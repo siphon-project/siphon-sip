@@ -12,8 +12,8 @@
   The check is on what this side is SENT: a re-offer carrying the callee's own
   address bypasses the engine, and one siphon rebuilt as a fresh offer would
   have torn the relay down (the mock's verb log catches that half).
-  "On the engine" is the mock's media address (203.0.113.1, fax-t38) or the
-  real engine's relay address (172.20.1.30, fax-t38-real).
+  "On the engine" is the mock's media address. siphon-rtp 1.16.0 does not
+  relay a mid-call switch to T.38 yet, so this runs against the mock only.
 -->
 <scenario name="T.38 re-INVITE on a relayed call, caller side">
 
@@ -51,7 +51,7 @@ a=sendrecv
   <recv response="200" rtd="true" crlf="true">
     <action>
       <ereg regexp="m=audio [1-9][0-9]* RTP/AVP" search_in="body" check_it="true" assign_to="answer_audio" />
-      <ereg regexp="c=IN IP4 (203\.0\.113\.1|172\.20\.1\.30)" search_in="body" check_it="true" assign_to="answer_anchored" />
+      <ereg regexp="c=IN IP4 203\.0\.113\.1" search_in="body" check_it="true" assign_to="answer_anchored" />
     </action>
   </recv>
 
@@ -73,7 +73,7 @@ Content-Length: 0
   <recv request="INVITE" crlf="true">
     <action>
       <ereg regexp="m=image [1-9][0-9]* udptl t38" search_in="body" check_it="true" assign_to="t38_stream" />
-      <ereg regexp="c=IN IP4 (203\.0\.113\.1|172\.20\.1\.30)" search_in="body" check_it="true" assign_to="t38_anchored" />
+      <ereg regexp="c=IN IP4 203\.0\.113\.1" search_in="body" check_it="true" assign_to="t38_anchored" />
       <ereg regexp="m=audio [1-9]" search_in="body" check_it_inverse="true" assign_to="t38_no_audio" />
       <ereg regexp="a=T38FaxRateManagement:transferredTCF" search_in="body" check_it="true" assign_to="t38_attributes" />
     </action>

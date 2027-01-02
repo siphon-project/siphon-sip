@@ -13,8 +13,8 @@
   The check is on what this side is SENT: an answer still carrying the
   caller's own address was never anchored, and one with live audio in it
   answers an offer this callee did not make.
-  "On the engine" is the mock's media address (203.0.113.1, fax-t38) or the
-  real engine's relay address (172.20.1.30, fax-t38-real).
+  "On the engine" is the mock's media address. siphon-rtp 1.16.0 does not
+  relay a mid-call switch to T.38 yet, so this runs against the mock only.
 -->
 <scenario name="T.38 re-INVITE on a relayed call, callee side">
 
@@ -90,7 +90,7 @@ a=T38FaxUdpEC:t38UDPRedundancy
   <recv response="200" rtd="true" crlf="true">
     <action>
       <ereg regexp="m=image [1-9][0-9]* udptl t38" search_in="body" check_it="true" assign_to="t38_stream" />
-      <ereg regexp="c=IN IP4 (203\.0\.113\.1|172\.20\.1\.30)" search_in="body" check_it="true" assign_to="t38_anchored" />
+      <ereg regexp="c=IN IP4 203\.0\.113\.1" search_in="body" check_it="true" assign_to="t38_anchored" />
       <ereg regexp="m=audio [1-9]" search_in="body" check_it_inverse="true" assign_to="t38_no_audio" />
       <ereg regexp="a=T38FaxRateManagement:transferredTCF" search_in="body" check_it="true" assign_to="t38_attributes" />
     </action>

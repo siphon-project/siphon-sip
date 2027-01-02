@@ -1,18 +1,15 @@
 """
-Fax against a real siphon-rtp 1.16.0: the two ways a call reaches T.38.
+Fax against a real siphon-rtp 1.16.0, on a call the engine answers itself.
 
-* A call to any user but `fax` is anchored and bridged to the callee, which
-  then switches it to T.38 with an image-only re-INVITE. siphon carries that
-  to the caller as a `reoffer` of the same media session and the engine
-  anchors the UDPTL stream on each leg (no fax is armed: the engine relays
-  T.38 transparently).
-* A call to `fax` is answered by the engine itself, and a fax receiver is
-  armed on it with `t38="prefer"` once the caller has ACKed. siphon then
+A call to `fax` is answered by the engine, and a fax receiver is armed on it
+with `t38="prefer"` once the caller has ACKed. siphon then
   re-INVITEs the caller with the engine's T.38 offer. A 2xx with an image
   stream is handed back (`fax_t38_answer`) and the engine reports the switch
   as `transport_changed`; this script then hangs the call up, so the caller
   only ever sees a BYE if the switch really happened. A refusal withdraws
-  the offer (`fax_t38_cancel`) and the call stays on audio.
+  the offer (`fax_t38_cancel`) and the call stays on audio. Any other user
+is refused: a relayed call's mid-call switch to T.38 is not covered, since
+siphon-rtp 1.16.0 does not relay one yet.
 
 No fax payload flows: the rig proves the signalling and the engine's
 acceptance of it, not T.30.
@@ -21,7 +18,6 @@ import os
 
 from siphon import b2bua, rtpengine, timer, log
 
-CALLEE = os.environ.get("FAX_CALLEE", "sip:bob@172.20.1.32:5060")
 # A directory the engine can write in its own container.
 FAX_DIRECTORY = os.environ.get("FAX_DIRECTORY", "/var/lib/siphon/recordings")
 # Long enough for the caller's ACK to land, so the re-INVITE finds a
@@ -31,15 +27,14 @@ ARM_DELAY_MS = int(os.environ.get("FAX_ARM_DELAY_MS", "500"))
 
 @b2bua.on_invite
 async def new_call(call):
-    if call.ruri.user == "fax":
-        answer = await rtpengine.answer_local(call)
-        if answer is None:
-            return
-        call.answer(200, "OK", body=answer, content_type="application/sdp")
-        timer.set(f"fax:{call.call_id}", ARM_DELAY_MS, arm_fax)
+    if call.ruri.user != "fax":
+        call.reject(404, "Not Found")
         return
-    await rtpengine.offer(call)
-    call.dial(CALLEE, timeout=30)
+    answer = await rtpengine.answer_local(call)
+    if answer is None:
+        return
+    call.answer(200, "OK", body=answer, content_type="application/sdp")
+    timer.set(f"fax:{call.call_id}", ARM_DELAY_MS, arm_fax)
 
 
 async def arm_fax(key):
@@ -59,11 +54,6 @@ def fax_event(call_id, event, details):
     )
     if event == "transport_changed" and details.get("transport") == "t38":
         b2bua.terminate(call_id, "fax switched to T.38")
-
-
-@b2bua.on_answer
-async def answered(call, reply):
-    await rtpengine.answer(reply, call=call)
 
 
 @b2bua.on_bye
