@@ -439,6 +439,39 @@ pub(crate) fn extract_aor_ring(
     })
 }
 
+/// Build the options of `fax_receive` / `fax_send`: `t38` is `"prefer"` or
+/// `"never"`, anything else a `ValueError`.
+pub(crate) fn fax_options(
+    path: String,
+    t38: Option<String>,
+    station_id: Option<String>,
+    ecm: Option<bool>,
+    max_rate: Option<u32>,
+) -> PyResult<siphon_control_client::FaxOptions> {
+    use siphon_control_client::proto::fax::T38Policy;
+    let mut options = siphon_control_client::FaxOptions::new(path);
+    match t38.as_deref() {
+        None => {}
+        Some("prefer") => options = options.t38(T38Policy::Prefer),
+        Some("never") => options = options.t38(T38Policy::Never),
+        Some(other) => {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "t38 must be 'prefer' or 'never', not {other:?}"
+            )))
+        }
+    }
+    if let Some(station_id) = station_id {
+        options = options.station_id(station_id);
+    }
+    if let Some(ecm) = ecm {
+        options = options.ecm(ecm);
+    }
+    if let Some(max_rate) = max_rate {
+        options = options.max_rate(max_rate);
+    }
+    Ok(options)
+}
+
 /// Parse `record_start(direction=...)`.
 pub(crate) fn extract_record_direction(
     direction: Option<String>,

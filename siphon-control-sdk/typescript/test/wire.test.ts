@@ -27,6 +27,8 @@ import {
   dialArgs,
   recordStartArgs,
   recordStopArgs,
+  faxArgs,
+  faxStopArgs,
   recordAddSourceArgs,
 } from "../src/index";
 import type {
@@ -1825,6 +1827,51 @@ describe("dial args map to the target shapes the server parses", () => {
       makeCall(transport).dial([{ aor: "sip:204@pbx.example" }], { ringback: true }),
     ).rejects.toThrow(TypeError);
     expect(transport.calls).toEqual([]);
+  });
+});
+
+describe("fax verbs map to the names the server parses", () => {
+  it("faxReceive / faxSend / faxStop address the channel and read the fax id", async () => {
+    const transport = new RecordingTransport({ channel: "ch1", fax_id: "fax-1" });
+    const call = makeCall(transport);
+    const fax = await call.faxReceive("/var/spool/siphon/fax/in.tif", {
+      t38: "never",
+      stationId: "+00 1 555 0100",
+      ecm: false,
+      maxRate: 9600,
+    });
+    await call.faxSend("/var/spool/siphon/fax/out.tif");
+    await call.faxStop(fax.faxId);
+    await call.faxStop();
+    expect(fax).toEqual({ channel: "ch1", faxId: "fax-1" });
+    expect(transport.calls).toEqual([
+      {
+        module: MODULE_SIP,
+        verb: "fax_receive",
+        target: { channel: "ch1" },
+        args: {
+          path: "/var/spool/siphon/fax/in.tif",
+          t38: "never",
+          station_id: "+00 1 555 0100",
+          ecm: false,
+          max_rate: 9600,
+        },
+      },
+      {
+        module: MODULE_SIP,
+        verb: "fax_send",
+        target: { channel: "ch1" },
+        args: { path: "/var/spool/siphon/fax/out.tif" },
+      },
+      { module: MODULE_SIP, verb: "fax_stop", target: { channel: "ch1" }, args: { fax_id: "fax-1" } },
+      { module: MODULE_SIP, verb: "fax_stop", target: { channel: "ch1" }, args: {} },
+    ]);
+  });
+
+  it("leaves the defaults to the server and refuses an unknown t38 policy", () => {
+    expect(faxArgs("/tmp/in.tif")).toEqual({ path: "/tmp/in.tif" });
+    expect(faxStopArgs()).toEqual({});
+    expect(() => faxArgs("/tmp/in.tif", { t38: "always" as "prefer" })).toThrow(TypeError);
   });
 });
 

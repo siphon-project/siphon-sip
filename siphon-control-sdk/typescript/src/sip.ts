@@ -37,6 +37,7 @@ import type {
   PeerHangupPolicy,
   RegistrationsReply,
   SipEventKind,
+  SipVerbToken,
 } from "./protocol";
 import type { ControlServer, ServerConfig } from "./server";
 import { ControlServer as ControlServerImpl } from "./server";
@@ -1310,6 +1311,30 @@ export interface Recording {
   recordingId?: string;
 }
 
+/** Optional shaping for {@link Call.faxReceive} / {@link Call.faxSend}. */
+export interface FaxOptions {
+  /**
+   * `"prefer"` (the server's default) switches the call to T.38 when the peer
+   * takes it; `"never"` keeps the fax on audio (needs an engine with
+   * `fax_audio`).
+   */
+  t38?: "prefer" | "never";
+  /** The station id (CSI/TSI): digits, `+` and space, at most 20. */
+  stationId?: string;
+  /** Offer error correction mode (on server-side when unset). */
+  ecm?: boolean;
+  /** Cap the rate in bit/s; below 2400 is refused. */
+  maxRate?: number;
+}
+
+/** What the server answers an accepted `fax_receive` / `fax_send` with. */
+export interface Fax {
+  /** The channel the fax runs on. */
+  channel: string;
+  /** The id every fax event and a later {@link Call.faxStop} carry. */
+  faxId?: string;
+}
+
 /**
  * Which channel of a running recording one direction of an added source is
  * summed into. A mono recording has one channel, and `left` and `right` both
@@ -1548,6 +1573,26 @@ export function recordStartArgs(options?: RecordOptions): Record<string, unknown
   if (options.format !== undefined) args.format = options.format;
   if (options.bitrateBps !== undefined) args.bitrate_bps = options.bitrateBps;
   return args;
+}
+
+export function faxArgs(path: string, options?: FaxOptions): Record<string, unknown> {
+  const args: Record<string, unknown> = { path };
+  if (!options) return args;
+  if (options.t38 !== undefined) {
+    if (options.t38 !== "prefer" && options.t38 !== "never") {
+      throw new TypeError(`t38 must be "prefer" or "never", not ${JSON.stringify(options.t38)}`);
+    }
+    args.t38 = options.t38;
+  }
+  if (options.stationId !== undefined) args.station_id = options.stationId;
+  if (options.ecm !== undefined) args.ecm = options.ecm;
+  if (options.maxRate !== undefined) args.max_rate = options.maxRate;
+  return args;
+}
+
+export function faxStopArgs(faxId?: string): Record<string, unknown> {
+  // Absent, not null: the server then stops the fax armed on the call.
+  return faxId === undefined ? {} : { fax_id: faxId };
 }
 
 export function recordStopArgs(recordingId?: string): Record<string, unknown> {
@@ -2619,6 +2664,42 @@ export class Call {
     return {
       channel: text("channel") ?? this.channelId,
       recordingId: text("recording_id"),
+    };
+  }
+
+  /**
+   * Arm the media engine as the **fax receiver** of this call, writing the
+   * TIFF Class F document to `path` (absolute; its directory must exist).
+   *
+   * The reply names the `faxId`; `FaxCompleted` fires once the file is closed,
+   * `FaxFailed` otherwise. With `t38: "prefer"` siphon runs the T.38 re-INVITE
+   * itself. siphon-rtp 1.16.0+ (`fax_t38`) only; a refusal rejects with the
+   * engine's `fax-` token in `details.token`.
+   */
+  async faxReceive(path: string, options?: FaxOptions): Promise<Fax> {
+    return this.faxArm(SipVerb.FaxReceive, path, options);
+  }
+
+  /** Arm the media engine as the **fax sender** of this call; `path` is the TIFF to send. */
+  async faxSend(path: string, options?: FaxOptions): Promise<Fax> {
+    return this.faxArm(SipVerb.FaxSend, path, options);
+  }
+
+  /**
+   * Stop the fax `faxId`, or the one armed on this call when left out.
+   * Resolves on the accept; `FaxFailed` reason `stopped` follows.
+   */
+  async faxStop(faxId?: string): Promise<void> {
+    await this.sip(SipVerb.FaxStop, faxStopArgs(faxId));
+  }
+
+  private async faxArm(verb: SipVerbToken, path: string, options?: FaxOptions): Promise<Fax> {
+    const result = (await this.sip(verb, faxArgs(path, options))) as Record<string, unknown> | null;
+    const channel = result?.channel;
+    const faxId = result?.fax_id;
+    return {
+      channel: typeof channel === "string" ? channel : this.channelId,
+      faxId: typeof faxId === "string" ? faxId : undefined,
     };
   }
 

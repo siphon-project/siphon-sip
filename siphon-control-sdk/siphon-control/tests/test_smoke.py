@@ -256,6 +256,9 @@ def test_module_surface():
         "record_remove_source",
         "drop",
         "cancel_dial",
+        "fax_receive",
+        "fax_send",
+        "fax_stop",
     ):
         assert hasattr(Call, verb), f"Call is missing {verb}"
     assert issubclass(ControlError, Exception)
@@ -1973,6 +1976,80 @@ def test_record_verbs_roundtrip():
             assert frames[3]["args"] == {}
             assert len(refused) == 3, refused
             assert "ogg_opus" in refused[2], refused
+
+            client.shutdown()
+            with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
+                await asyncio.wait_for(run_task, timeout=5)
+
+    asyncio.run(scenario())
+
+
+def test_fax_verbs_roundtrip():
+    """`call.fax_receive(...)` / `fax_send` / `fax_stop` emit the args the server
+    parses, the arm's reply names the fax, and a bad t38 policy is refused locally."""
+
+    async def scenario():
+        frames = []
+        refused = []
+
+        def reply(frame):
+            if frame["verb"] == "fax_stop":
+                return {"channel": "ch1", "state": "stopping"}
+            return {"channel": "ch1", "fax_id": "fax-1"}
+
+        stub = _verb_stub({"fax_receive", "fax_send", "fax_stop"}, reply, frames)
+        async with websockets.serve(
+            stub, "127.0.0.1", 0, subprotocols=[SUBPROTOCOL]
+        ) as server:
+            port = server.sockets[0].getsockname()[1]
+            url = f"ws://127.0.0.1:{port}/control/ws"
+            client = ControlClient(app=APP, token=TOKEN, url=url)
+            done = asyncio.get_event_loop().create_future()
+
+            @client.on_call
+            async def handle(call):
+                armed = await call.fax_receive(
+                    "/var/spool/siphon/fax/in.tif",
+                    t38="never",
+                    station_id="+00 1 555 0100",
+                    ecm=False,
+                    max_rate=9600,
+                )
+                await call.fax_send("/var/spool/siphon/fax/out.tif")
+                await call.fax_stop(fax_id=armed["fax_id"])
+                await call.fax_stop()
+                try:
+                    call.fax_receive("/tmp/x.tif", t38="always")
+                except ValueError as error:
+                    refused.append(str(error))
+                if not done.done():
+                    done.set_result(armed)
+
+            await client.connect()
+            run_task = asyncio.ensure_future(client.run())
+            await asyncio.sleep(0.3)
+            await client.command("test_push_stasis")
+
+            armed = await asyncio.wait_for(done, timeout=5)
+            assert armed == {"channel": "ch1", "fax_id": "fax-1"}
+
+            assert frames[0]["verb"] == "fax_receive"
+            assert frames[0]["target"]["channel"] == "ch1"
+            assert frames[0]["args"] == {
+                "path": "/var/spool/siphon/fax/in.tif",
+                "t38": "never",
+                "station_id": "+00 1 555 0100",
+                "ecm": False,
+                "max_rate": 9600,
+            }
+            # The defaults (t38 prefer, ecm on, no rate cap) stay the server's.
+            assert frames[1]["verb"] == "fax_send"
+            assert frames[1]["args"] == {"path": "/var/spool/siphon/fax/out.tif"}
+            assert frames[2]["verb"] == "fax_stop"
+            assert frames[2]["args"] == {"fax_id": "fax-1"}
+            assert frames[3]["args"] == {}
+            assert len(refused) == 1, refused
+            assert "prefer" in refused[0], refused
 
             client.shutdown()
             with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):

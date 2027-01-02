@@ -218,14 +218,16 @@ fn the_public_surface_is_pinned() {
     // registered device through (the crate-internal `dial_targets_for_aor` gained
     // the selector as its second argument), plus the crate-internal
     // `b2bua_media_party_tags` a control `play` / `dtmf` / `stop` with
-    // `party: "answerer"` finds the answerer's engine tag through.
+    // `party: "answerer"` finds the answerer's engine tag through, plus the 3
+    // crate-internal items the fax verbs (control and script) arm and stop a
+    // fax through: `b2bua_arm_fax`, `b2bua_stop_fax` and `FaxFailure`.
     // All additive, so a minor-compatible change — recorded here because that
     // is the tripwire.
     assert_eq!(
         declared + re_exported,
-        133,
+        136,
         "the dispatcher's public surface is {} items ({declared} declared here, \
-         {re_exported} re-exported), not 133. Adding one is a semver commitment on a \
+         {re_exported} re-exported), not 136. Adding one is a semver commitment on a \
          published crate; removing one breaks embedders. An extraction should move the \
          declaration and add a `pub use`, leaving this total unchanged.",
         declared + re_exported,

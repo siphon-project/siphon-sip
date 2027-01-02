@@ -179,6 +179,17 @@ pub enum SipVerb {
     /// which goes on. The reply is the accept; `RecordingSourceRemoved`
     /// follows with reason `requested`.
     RecordRemoveSource,
+    /// Arm the media engine as the fax receiver of a call it answered itself,
+    /// replying with the `fax_id` every fax event carries (`path`, `t38`,
+    /// `station_id`, `ecm`, `max_rate`; siphon-rtp on an engine that lists
+    /// `fax_t38`). See [`crate::fax`].
+    FaxReceive,
+    /// Arm the media engine as the fax sender of a call it answered or placed
+    /// itself, replying with the `fax_id`.
+    FaxSend,
+    /// Stop the armed or running fax (`fax_id`, or the one on the call);
+    /// `FaxFailed` reason `stopped` follows.
+    FaxStop,
     /// Accept a recording session (`StasisStart` with `kind: "siprec"`): siphon
     /// answers the SRC 200 and records each stream. Its arguments set how
     /// (`profile`, `format`, `bitrate_bps`, `path`). [`SipVerb::Reject`] refuses
@@ -222,6 +233,9 @@ impl SipVerb {
             SipVerb::RecordStop => "record_stop",
             SipVerb::RecordAddSource => "record_add_source",
             SipVerb::RecordRemoveSource => "record_remove_source",
+            SipVerb::FaxReceive => "fax_receive",
+            SipVerb::FaxSend => "fax_send",
+            SipVerb::FaxStop => "fax_stop",
             SipVerb::Accept => "accept",
         }
     }
@@ -311,6 +325,18 @@ pub enum SipEvent {
     /// A source `record_add_source` added came off a recording that goes on
     /// ([`RecordingSourceRemovedPayload`]).
     RecordingSourceRemoved,
+    /// A fax tone on a call with `fax_detection` ([`crate::fax::FaxDetectedPayload`]):
+    /// CNG, a fax calling, or CED, a fax answering. Sent before anything is armed.
+    FaxDetected,
+    /// An armed fax moved to T.38 ([`crate::fax::FaxTransportChangedPayload`]).
+    FaxTransportChanged,
+    /// A page was received or sent ([`crate::fax::FaxPageReport`]).
+    FaxPage,
+    /// The fax ended well ([`crate::fax::FaxCompletedPayload`]); a received
+    /// file is closed before this is sent.
+    FaxCompleted,
+    /// The fax ended without completing ([`crate::fax::FaxFailedPayload`]).
+    FaxFailed,
     /// A WebSocket audio **tee** started streaming a copy of this channel's
     /// audio ([`WsTeeStartedPayload`]). The call relays on regardless — a tee
     /// is additive.
@@ -402,6 +428,11 @@ impl SipEvent {
             SipEvent::ReplaceFailed => "ReplaceFailed",
             SipEvent::PlayFinished => "PlayFinished",
             SipEvent::RecordingSourceRemoved => "RecordingSourceRemoved",
+            SipEvent::FaxDetected => "FaxDetected",
+            SipEvent::FaxTransportChanged => "FaxTransportChanged",
+            SipEvent::FaxPage => "FaxPage",
+            SipEvent::FaxCompleted => "FaxCompleted",
+            SipEvent::FaxFailed => "FaxFailed",
             SipEvent::WsTeeStarted => "WsTeeStarted",
             SipEvent::WsTeeEnded => "WsTeeEnded",
             SipEvent::WsBridgeStarted => "WsBridgeStarted",
@@ -443,6 +474,11 @@ impl From<&str> for SipEvent {
             "ReplaceFailed" => SipEvent::ReplaceFailed,
             "PlayFinished" => SipEvent::PlayFinished,
             "RecordingSourceRemoved" => SipEvent::RecordingSourceRemoved,
+            "FaxDetected" => SipEvent::FaxDetected,
+            "FaxTransportChanged" => SipEvent::FaxTransportChanged,
+            "FaxPage" => SipEvent::FaxPage,
+            "FaxCompleted" => SipEvent::FaxCompleted,
+            "FaxFailed" => SipEvent::FaxFailed,
             "WsTeeStarted" => SipEvent::WsTeeStarted,
             "WsTeeEnded" => SipEvent::WsTeeEnded,
             "WsBridgeStarted" => SipEvent::WsBridgeStarted,
@@ -1491,6 +1527,9 @@ mod tests {
             SipVerb::RecordRemoveSource.to_string(),
             "record_remove_source"
         );
+        assert_eq!(SipVerb::FaxReceive.as_str(), "fax_receive");
+        assert_eq!(SipVerb::FaxSend.as_str(), "fax_send");
+        assert_eq!(SipVerb::FaxStop.to_string(), "fax_stop");
         // The silent teardown, distinct from `reject` and `hangup` — both of
         // those put a final response on the wire.
         assert_eq!(SipVerb::Accept.as_str(), "accept");
@@ -2037,6 +2076,11 @@ mod tests {
         for (wire, expected) in [
             ("PlayFinished", SipEvent::PlayFinished),
             ("RecordingSourceRemoved", SipEvent::RecordingSourceRemoved),
+            ("FaxDetected", SipEvent::FaxDetected),
+            ("FaxTransportChanged", SipEvent::FaxTransportChanged),
+            ("FaxPage", SipEvent::FaxPage),
+            ("FaxCompleted", SipEvent::FaxCompleted),
+            ("FaxFailed", SipEvent::FaxFailed),
             ("WsTeeStarted", SipEvent::WsTeeStarted),
             ("WsTeeEnded", SipEvent::WsTeeEnded),
             ("WsBridgeStarted", SipEvent::WsBridgeStarted),
