@@ -13,7 +13,7 @@
   The check is on what this side is SENT: an answer still carrying the
   caller's own address was never anchored, and one with live audio in it
   answers an offer this callee did not make.
-  "On the engine" is the mock's media address. siphon-rtp 1.16.0 does not
+  "On the engine" is the mock's media address. siphon-rtp 1.17.0 does not
   relay a mid-call switch to T.38 yet, so this runs against the mock only.
 -->
 <scenario name="T.38 re-INVITE on a relayed call, callee side">

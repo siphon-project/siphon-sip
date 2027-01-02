@@ -2737,7 +2737,7 @@ jobs:
 
   # ── T.38 re-INVITE on a bridged (relayed) call ─────────────────────────
   # siphon's half, on the mock: the re-INVITE goes out as a `reoffer` with the
-  # image stream. siphon-rtp 1.16.0 does not relay a mid-call switch to T.38
+  # image stream. siphon-rtp 1.17.0 does not relay a mid-call switch to T.38
   # yet (a known engine gap), so no real-engine job covers this case.
   sipp-fax-t38:
     runs-on: ubuntu-latest
@@ -2790,10 +2790,10 @@ jobs:
             siphon-fax-t38.log
             mock-siphon-rtp-fax-t38.log
 
-  # ── Fax against a real siphon-rtp 1.16.0 ───────────────────────────────
+  # ── Fax against a real siphon-rtp 1.17.0 ───────────────────────────────
   # The engine image is pinned by digest on this profile's own engine service.
   # Engine-terminated calls only. A relayed bridged call's switch to T.38 is
-  # not run here: siphon-rtp 1.16.0 relays T.38 only when m=image is in the
+  # not run here: siphon-rtp 1.17.0 relays T.38 only when m=image is in the
   # call's first offer/answer, and refuses or mis-answers a mid-call re-offer
   # to it (a known engine gap). sipp-fax-t38 proves siphon's half on the mock.
   sipp-fax-t38-real:
@@ -2817,18 +2817,36 @@ jobs:
         # A second re-INVITE during the caller's pause fails it.
         run: docker compose -f sipp/docker-compose.yaml --profile fax-t38-real up --abort-on-container-exit --exit-code-from sipp-fax-t38-refuse-uac sipp-fax-t38-refuse-uac
 
+      - name: Engine-answered call, siphon's switch taken without an image stream
+        # The audio is re-offered and the caller's answer handed to the
+        # engine; a BYE or re-INVITE during the caller's pause fails it.
+        run: docker compose -f sipp/docker-compose.yaml --profile fax-t38-real up --abort-on-container-exit --exit-code-from sipp-fax-t38-imageless-uac sipp-fax-t38-imageless-uac
+
+      - name: Engine-answered call, the audio offered back kept at port 0
+        # The engine refuses the answer fax-audio-refused: the caller passes
+        # only on siphon's BYE.
+        run: docker compose -f sipp/docker-compose.yaml --profile fax-t38-real up --abort-on-container-exit --exit-code-from sipp-fax-t38-audio-refused-uac sipp-fax-t38-audio-refused-uac
+
       - name: Assert the engine verbs and the fax events
         run: |
           engine="$(docker compose -f sipp/docker-compose.yaml --profile fax-t38-real logs --no-log-prefix fax-t38-engine | sed 's/\x1b\[[0-9;]*m//g')"
           siphon="$(docker compose -f sipp/docker-compose.yaml --profile fax-t38-real logs --no-log-prefix siphon-fax-t38-real | sed 's/\x1b\[[0-9;]*m//g')"
           count() { printf '%s\n' "$engine" | grep -c "control command handled verb=\"$1\"" || true; }
+          refused() { printf '%s\n' "$engine" | grep 'control command failed' | grep -c "verb=\"$1\".*reason=\"$1: $2:" || true; }
           failed="$(printf '%s\n' "$engine" | grep -c 'control command failed' || true)"
-          echo "engine: fax_receive=$(count fax_receive) fax_t38_offer=$(count fax_t38_offer) fax_t38_answer=$(count fax_t38_answer) fax_t38_cancel=$(count fax_t38_cancel) failed=$failed"
-          test "$(count fax_receive)" -eq 2 || { echo "::error::expected 2 fax_receive"; exit 1; }
-          test "$(count fax_t38_offer)" -eq 2 || { echo "::error::expected 2 fax_t38_offer (one per armed call, no retry)"; exit 1; }
-          test "$(count fax_t38_answer)" -eq 1 || { echo "::error::expected 1 fax_t38_answer (the accepted switch)"; exit 1; }
-          test "$(count fax_t38_cancel)" -eq 1 || { echo "::error::expected 1 fax_t38_cancel (the 488, cancel only)"; exit 1; }
-          test "$failed" -eq 0 || { echo "::error::the engine refused $failed command(s)"; exit 1; }
+          echo "engine: fax_receive=$(count fax_receive) fax_t38_offer=$(count fax_t38_offer) fax_t38_answer=$(count fax_t38_answer) fax_t38_cancel=$(count fax_t38_cancel) answer=$(count answer) failed=$failed"
+          test "$(count fax_receive)" -eq 4 || { echo "::error::expected 4 fax_receive"; exit 1; }
+          test "$(count fax_t38_offer)" -eq 4 || { echo "::error::expected 4 fax_t38_offer (one per armed call, no retry)"; exit 1; }
+          test "$(count fax_t38_answer)" -eq 1 || { echo "::error::expected 1 fax_t38_answer taken (the accepted switch)"; exit 1; }
+          test "$(count fax_t38_cancel)" -eq 3 || { echo "::error::expected 3 fax_t38_cancel (the 488, the image-less 2xx, the port 0 answer)"; exit 1; }
+          test "$(count answer)" -eq 1 || { echo "::error::expected 1 answer taken (the caller's audio after the image-less 2xx)"; exit 1; }
+          # The only refusals: both image-less 2xx answers offered as T.38
+          # answers, and the port 0 audio answer.
+          test "$(refused fax_t38_answer fax-t38-no-image)" -eq 2 || { echo "::error::expected 2 fax_t38_answer refused fax-t38-no-image"; exit 1; }
+          test "$(refused answer fax-audio-refused)" -eq 1 || { echo "::error::expected 1 answer refused fax-audio-refused"; exit 1; }
+          test "$failed" -eq 3 || { echo "::error::the engine refused $failed command(s), expected 3"; exit 1; }
+          printf '%s\n' "$siphon" | grep 'ERROR' | grep -q 'token=fax-audio-refused' \
+            || { echo "::error::siphon did not log the fax-audio-refused token at error"; exit 1; }
           printf '%s\n' "$siphon" | grep -q 'fax event=transport_changed .* transport=t38' \
             || { echo "::error::no transport_changed t38 reached the script"; exit 1; }
 

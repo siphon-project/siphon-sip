@@ -1,5 +1,5 @@
 """
-Fax against a real siphon-rtp 1.16.0, on a call the engine answers itself.
+Fax against a real siphon-rtp 1.17.0, on a call the engine answers itself.
 
 A call to `fax` is answered by the engine, and a fax receiver is armed on it
 with `t38="prefer"` once the caller has ACKed. siphon then
@@ -7,9 +7,12 @@ with `t38="prefer"` once the caller has ACKed. siphon then
   stream is handed back (`fax_t38_answer`) and the engine reports the switch
   as `transport_changed`; this script then hangs the call up, so the caller
   only ever sees a BYE if the switch really happened. A refusal withdraws
-  the offer (`fax_t38_cancel`) and the call stays on audio. Any other user
+  the offer (`fax_t38_cancel`) and the call stays on audio. A 2xx with no
+  image stream gets the audio offered back and the caller's answer handed to
+  the engine (`answer`); an answer that keeps the audio at port 0 is refused
+  `fax-audio-refused` and siphon itself ends the call. Any other user
 is refused: a relayed call's mid-call switch to T.38 is not covered, since
-siphon-rtp 1.16.0 does not relay one yet.
+siphon-rtp 1.17.0 does not relay one yet.
 
 No fax payload flows: the rig proves the signalling and the engine's
 acceptance of it, not T.30.

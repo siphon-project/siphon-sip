@@ -12,7 +12,7 @@
   The check is on what this side is SENT: a re-offer carrying the callee's own
   address bypasses the engine, and one siphon rebuilt as a fresh offer would
   have torn the relay down (the mock's verb log catches that half).
-  "On the engine" is the mock's media address. siphon-rtp 1.16.0 does not
+  "On the engine" is the mock's media address. siphon-rtp 1.17.0 does not
   relay a mid-call switch to T.38 yet, so this runs against the mock only.
 -->
 <scenario name="T.38 re-INVITE on a relayed call, caller side">
