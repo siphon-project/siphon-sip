@@ -34,6 +34,25 @@ use crate::rtpengine::MediaBackend;
 /// with room to spare, after which the switch is given up.
 const FAX_REINVITE_WAIT: std::time::Duration = std::time::Duration::from_secs(40);
 
+/// How long the re-INVITE of the call `sip_call_id` is waited for. A test can
+/// shorten it for one call, so the timeout path runs in a test without
+/// shortening it for the tests running beside it.
+fn reinvite_wait(sip_call_id: &str) -> std::time::Duration {
+    #[cfg(test)]
+    if let Some(wait) = test_reinvite_waits().get(sip_call_id) {
+        return *wait;
+    }
+    let _ = sip_call_id;
+    FAX_REINVITE_WAIT
+}
+
+#[cfg(test)]
+pub(crate) fn test_reinvite_waits() -> &'static dashmap::DashMap<String, std::time::Duration> {
+    static WAITS: std::sync::OnceLock<dashmap::DashMap<String, std::time::Duration>> =
+        std::sync::OnceLock::new();
+    WAITS.get_or_init(dashmap::DashMap::new)
+}
+
 /// Why a fax verb did nothing.
 #[derive(Debug)]
 pub enum FaxFailure {
@@ -278,7 +297,7 @@ impl T38Switch {
         match sent {
             Ok(Reoffered::Sent { branch, status }) => {
                 fax_answers().insert(branch.clone(), None);
-                let status = tokio::time::timeout(FAX_REINVITE_WAIT, status).await;
+                let status = tokio::time::timeout(reinvite_wait(&self.sip_call_id), status).await;
                 let answer = fax_answers().remove(&branch).and_then(|(_, answer)| answer);
                 match status {
                     Ok(Ok(code)) if (200..300).contains(&code) => Settled::Accepted(answer),

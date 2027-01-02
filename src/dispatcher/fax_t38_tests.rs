@@ -246,6 +246,67 @@ async fn a_refused_reinvite_withdraws_the_offer_and_keeps_the_audio() {
     );
 }
 
+/// The engine's offer withdrawn and nothing offered back: `fax_t38_cancel`
+/// once, its audio discarded (the dialog never left the session it had), no
+/// `fax_t38_answer`, no second re-INVITE, and the fax still armed.
+async fn assert_cancelled_only(call: &FaxCall) {
+    assert!(
+        eventually(|| !call.engine.commands("fax_t38_cancel").is_empty()).await,
+        "the offer is withdrawn"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(call.engine.commands("fax_t38_cancel").len(), 1);
+    assert!(call.engine.commands("fax_t38_answer").is_empty());
+    assert!(!call.engine.fax_switched(&call.engine_call_id));
+    assert!(
+        reinvites_to(&drain(&call.dispatcher.udp), CALLER).is_empty(),
+        "nothing is offered back"
+    );
+    assert!(
+        call.engine.armed_fax(&call.engine_call_id).is_some(),
+        "still armed"
+    );
+    assert!(eventually(|| fax_reinvites_in_flight() == 0).await);
+}
+
+/// A 606 is a refusal like a 488: cancel only.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_606_withdraws_the_offer_and_offers_nothing_back() {
+    let call = fax_call("fax-t38-606@192.0.2.10").await;
+    call.arm(T38Policy::Prefer).await;
+    let offer = bridge_offer_to(&call.dispatcher.udp, CALLER).await;
+    call.caller_answers(&offer, 606, "Not Acceptable", None);
+    assert_cancelled_only(&call).await;
+}
+
+/// A re-INVITE that fails in the transaction (a 408 stands in for Timer B):
+/// cancel only.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_reinvite_withdraws_the_offer_and_offers_nothing_back() {
+    let call = fax_call("fax-t38-408@192.0.2.10").await;
+    call.arm(T38Policy::Prefer).await;
+    let offer = bridge_offer_to(&call.dispatcher.udp, CALLER).await;
+    call.caller_answers(&offer, 408, "Request Timeout", None);
+    assert_cancelled_only(&call).await;
+}
+
+/// A re-INVITE the caller never answers in time: cancel only, and the
+/// late answer changes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unanswered_reinvite_withdraws_the_offer_and_offers_nothing_back() {
+    let call_id = "fax-t38-timeout@192.0.2.10";
+    test_reinvite_waits().insert(call_id.to_string(), std::time::Duration::from_millis(300));
+    let call = fax_call(call_id).await;
+    call.arm(T38Policy::Prefer).await;
+    let offer = bridge_offer_to(&call.dispatcher.udp, CALLER).await;
+    assert_cancelled_only(&call).await;
+    call.caller_answers(&offer, 200, "OK", Some(CALLER_T38_ANSWER));
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(call.engine.commands("fax_t38_answer").is_empty());
+    assert!(!call.engine.fax_switched(&call.engine_call_id));
+    test_reinvite_waits().remove(call_id);
+}
+
 /// A 2xx that accepts no image stream: the engine refuses the answer
 /// (`fax-t38-no-image`), the offer is withdrawn and the audio offered back.
 #[tokio::test(flavor = "multi_thread")]
