@@ -2787,6 +2787,68 @@ jobs:
             siphon-fax-t38.log
             mock-siphon-rtp-fax-t38.log
 
+  # ── Fax against a real siphon-rtp 1.16.0 ───────────────────────────────
+  # The engine image is pinned by digest on this profile's own engine service.
+  # The relayed case runs last, so the two engine-terminated cases report
+  # whatever it does.
+  sipp-fax-t38-real:
+    runs-on: ubuntu-latest
+    needs: build-image
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Load the siphon image
+        uses: ./.github/actions/load-siphon-image
+
+      - name: Start the real engine + siphon
+        run: docker compose -f sipp/docker-compose.yaml --profile fax-t38-real up -d --wait fax-t38-engine siphon-fax-t38-real
+
+      - name: Engine-answered call, siphon's switch to T.38 accepted
+        # The caller only gets its BYE once the engine has reported
+        # transport_changed t38, so a passing caller proves the switch.
+        run: docker compose -f sipp/docker-compose.yaml --profile fax-t38-real up --abort-on-container-exit --exit-code-from sipp-fax-t38-accept-uac sipp-fax-t38-accept-uac
+
+      - name: Engine-answered call, siphon's switch to T.38 refused 488
+        # A second re-INVITE during the caller's pause fails it.
+        run: docker compose -f sipp/docker-compose.yaml --profile fax-t38-real up --abort-on-container-exit --exit-code-from sipp-fax-t38-refuse-uac sipp-fax-t38-refuse-uac
+
+      - name: Assert the engine verbs and the fax events
+        run: |
+          engine="$(docker compose -f sipp/docker-compose.yaml --profile fax-t38-real logs --no-log-prefix fax-t38-engine | sed 's/\x1b\[[0-9;]*m//g')"
+          siphon="$(docker compose -f sipp/docker-compose.yaml --profile fax-t38-real logs --no-log-prefix siphon-fax-t38-real | sed 's/\x1b\[[0-9;]*m//g')"
+          count() { printf '%s\n' "$engine" | grep -c "control command handled verb=\"$1\"" || true; }
+          failed="$(printf '%s\n' "$engine" | grep -c 'control command failed' || true)"
+          echo "engine: fax_receive=$(count fax_receive) fax_t38_offer=$(count fax_t38_offer) fax_t38_answer=$(count fax_t38_answer) fax_t38_cancel=$(count fax_t38_cancel) failed=$failed"
+          test "$(count fax_receive)" -eq 2 || { echo "::error::expected 2 fax_receive"; exit 1; }
+          test "$(count fax_t38_offer)" -eq 2 || { echo "::error::expected 2 fax_t38_offer (one per armed call, no retry)"; exit 1; }
+          test "$(count fax_t38_answer)" -eq 1 || { echo "::error::expected 1 fax_t38_answer (the accepted switch)"; exit 1; }
+          test "$(count fax_t38_cancel)" -eq 1 || { echo "::error::expected 1 fax_t38_cancel (the 488, cancel only)"; exit 1; }
+          test "$failed" -eq 0 || { echo "::error::the engine refused $failed command(s)"; exit 1; }
+          printf '%s\n' "$siphon" | grep -q 'fax event=transport_changed .* transport=t38' \
+            || { echo "::error::no transport_changed t38 reached the script"; exit 1; }
+
+      - name: Relayed bridged call, the callee's switch to T.38
+        run: docker compose -f sipp/docker-compose.yaml --profile fax-t38-real up --abort-on-container-exit --exit-code-from sipp-fax-t38-real-uac sipp-fax-t38-real-uac sipp-fax-t38-real-uas
+
+      - name: Collect logs
+        if: always()
+        run: |
+          docker compose -f sipp/docker-compose.yaml --profile fax-t38-real logs siphon-fax-t38-real > siphon-fax-t38-real.log 2>&1 || true
+          docker compose -f sipp/docker-compose.yaml --profile fax-t38-real logs fax-t38-engine > fax-t38-engine.log 2>&1 || true
+
+      - name: Teardown
+        if: always()
+        run: docker compose -f sipp/docker-compose.yaml --profile fax-t38-real down -v --remove-orphans
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sipp-fax-t38-real-logs
+          path: |
+            siphon-fax-t38-real.log
+            fax-t38-engine.log
+
   # ── Cold transfer off a single-leg answered call ───────────────────────
   sipp-refer-single-leg:
     runs-on: ubuntu-latest

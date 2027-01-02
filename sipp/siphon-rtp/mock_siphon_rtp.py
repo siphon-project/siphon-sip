@@ -67,7 +67,8 @@ def rewrite_sdp(sdp: str, port: int) -> str:
     passes the peer's address through.
     """
     sdp = re.sub(r"c=IN IP4 [\d.]+", f"c=IN IP4 {MOCK_MEDIA_IP}", sdp)
-    sdp = re.sub(r"m=audio \d+", f"m=audio {port}", sdp)
+    # A declined stream (port 0, RFC 3264 §8.2) stays declined.
+    sdp = re.sub(r"m=audio [1-9]\d*", f"m=audio {port}", sdp)
     sdp = re.sub(r"m=image [1-9]\d* udptl", f"m=image {port + 2} udptl", sdp)
     return sdp
 

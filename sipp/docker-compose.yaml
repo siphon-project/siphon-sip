@@ -6986,6 +6986,191 @@ services:
     profiles:
       - fax-t38
 
+  # ── Fax against a real siphon-rtp 1.16.0 ──────────────────────────────────
+  # Requires the "fax-t38-real" profile. The engine image is pinned here, for
+  # this profile alone: the other real-engine profiles keep their own pin.
+  #
+  # Three cases, one after another, each its own caller:
+  #   relayed    a bridged call the callee switches to T.38 with an image-only
+  #              re-INVITE: siphon sends `reoffer`, the engine anchors m=image
+  #   accepted   an engine-answered call with a fax receiver armed (t38
+  #              "prefer"): siphon's re-INVITE carries `fax_t38_offer`, the
+  #              caller's 2xx goes back as `fax_t38_answer`, the engine reports
+  #              transport_changed t38 and the script hangs up
+  #   refused    the same, answered 488: `fax_t38_cancel` only, no second
+  #              re-INVITE
+  #
+  # IP assignments:
+  #   172.20.1.30 — siphon-rtp 1.16.0 (control, relay, metrics)
+  #   172.20.1.31 — siphon (B2BUA, media.backend: siphon-rtp)
+  #   172.20.1.32 — callee UAS of the relayed call
+  #   172.20.1.33 — caller of the relayed call
+  #   172.20.1.34 — caller of the accepted switch
+  #   172.20.1.35 — caller of the refused switch
+
+  fax-t38-engine:
+    image: ghcr.io/siphon-project/siphon-rtp:1.16.0@sha256:5691bae6bf7e818145c975b22bb6d91258e1a8bb9534bc32b343af64c0384498
+    container_name: fax-t38-engine
+    command:
+      - "--control"
+      - "0.0.0.0:8080"
+      # Load-bearing: the UDP backend binds loopback by default, which no RTP
+      # or UDPTL on this network could reach.
+      - "--relay-bind-ip"
+      - "172.20.1.30"
+      - "--port-min"
+      - "30000"
+      - "--port-max"
+      - "30200"
+      - "--metrics-addr"
+      - "0.0.0.0:9091"
+    volumes:
+      # The image's own writable directory; the fax receiver writes its
+      # <path>.partial here as soon as it is armed.
+      - fax-t38-spool:/var/lib/siphon/recordings
+    networks:
+      sipnet:
+        ipv4_address: 172.20.1.30
+    # Distroless image: the binary probes itself.
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/siphon-rtp", "--healthcheck", "127.0.0.1:9091"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+      start_period: 2s
+    profiles:
+      - fax-t38-real
+
+  siphon-fax-t38-real:
+    image: sipp-siphon   # reuse the siphon image (built by the `siphon` service)
+    build:
+      context: ..
+    container_name: siphon-fax-t38-real-test
+    depends_on:
+      fax-t38-engine:
+        condition: service_healthy
+    environment:
+      FAX_CALLEE: "sip:bob@172.20.1.32:5060"
+    volumes:
+      - ./siphon-rtp/siphon-fax-t38-real.yaml:/etc/siphon/siphon.yaml:ro
+      - ./siphon-rtp/b2bua_fax_real.py:/etc/siphon/scripts/b2bua_fax_real.py:ro
+    networks:
+      sipnet:
+        ipv4_address: 172.20.1.31
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(2); s.sendto(b'OPTIONS sip:siphon.test SIP/2.0\\r\\nVia: SIP/2.0/UDP 127.0.0.1:15060;branch=z9hG4bK-hc\\r\\nFrom: <sip:hc@siphon.test>;tag=hc\\r\\nTo: <sip:siphon.test>\\r\\nCall-ID: hc@check\\r\\nCSeq: 1 OPTIONS\\r\\nMax-Forwards: 1\\r\\nContent-Length: 0\\r\\n\\r\\n', ('127.0.0.1',5060)); s.recv(1024); s.close()\""]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+      start_period: 10s
+    profiles:
+      - fax-t38-real
+
+  sipp-fax-t38-real-uas:
+    image: ctaloi/sipp:latest
+    depends_on:
+      siphon-fax-t38-real:
+        condition: service_healthy
+    volumes:
+      - .:/sipp/scenarios:ro
+    networks:
+      sipnet:
+        ipv4_address: 172.20.1.32
+    entrypoint:
+      - sipp
+      - -sf
+      - /sipp/scenarios/b2bua_fax_t38_reoffer_uas.xml
+      - -p
+      - "5060"
+      - "-m"
+      - "1"
+      - -timeout
+      - "30"
+      - -timeout_error
+      - -trace_err
+    profiles:
+      - fax-t38-real
+
+  sipp-fax-t38-real-uac:
+    image: ctaloi/sipp:latest
+    depends_on:
+      siphon-fax-t38-real:
+        condition: service_healthy
+      sipp-fax-t38-real-uas:
+        condition: service_started
+    volumes:
+      - .:/sipp/scenarios:ro
+    networks:
+      sipnet:
+        ipv4_address: 172.20.1.33
+    entrypoint:
+      - sipp
+      - "172.20.1.31:5060"
+      - -sf
+      - /sipp/scenarios/b2bua_fax_t38_reoffer_uac.xml
+      - -m
+      - "1"
+      - -l
+      - "1"
+      - -timeout
+      - "30"
+      - -timeout_error
+      - -trace_err
+    profiles:
+      - fax-t38-real
+
+  sipp-fax-t38-accept-uac:
+    image: ctaloi/sipp:latest
+    depends_on:
+      siphon-fax-t38-real:
+        condition: service_healthy
+    volumes:
+      - .:/sipp/scenarios:ro
+    networks:
+      sipnet:
+        ipv4_address: 172.20.1.34
+    entrypoint:
+      - sipp
+      - "172.20.1.31:5060"
+      - -sf
+      - /sipp/scenarios/fax_t38_prefer_accept_uac.xml
+      - -m
+      - "1"
+      - -l
+      - "1"
+      - -timeout
+      - "30"
+      - -timeout_error
+      - -trace_err
+    profiles:
+      - fax-t38-real
+
+  sipp-fax-t38-refuse-uac:
+    image: ctaloi/sipp:latest
+    depends_on:
+      siphon-fax-t38-real:
+        condition: service_healthy
+    volumes:
+      - .:/sipp/scenarios:ro
+    networks:
+      sipnet:
+        ipv4_address: 172.20.1.35
+    entrypoint:
+      - sipp
+      - "172.20.1.31:5060"
+      - -sf
+      - /sipp/scenarios/fax_t38_prefer_488_uac.xml
+      - -m
+      - "1"
+      - -l
+      - "1"
+      - -timeout
+      - "30"
+      - -timeout_error
+      - -trace_err
+    profiles:
+      - fax-t38-real
+
   # ── WebSocket takeover-bridge lifecycle ───────────────────────────────────
   # Attach, re-point, detach on a live call. The re-point is the reason the
   # mode exists: moving a party between media servers must be one attach, not a
@@ -10919,6 +11104,8 @@ services:
 
 # ── Volumes ────────────────────────────────────────────────────────────────
 volumes:
+  # The real engine's fax spool for the fax-t38-real profile.
+  fax-t38-spool:
   # siphon's CDR file, shared with the assertion one-shot. Removed by
   # `down -v` between runs so a stale record from an earlier run can never be
   # what makes the assertion pass.

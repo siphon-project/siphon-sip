@@ -849,9 +849,16 @@ reason `stopped` follows with the pages kept. With no fax armed it is
 switches the call itself once the fax is armed: it takes the engine's T.38
 offer, sends the re-INVITE, and hands the peer's answer back to the engine.
 
-- A `488` or `606`, or a `2xx` with no image stream in it, cancels the switch:
-  the fax stays on audio and the engine's audio description is re-offered to
-  the peer.
+- A `488` or `606`, a re-INVITE that fails, or one with no final response in
+  40 s withdraws the engine's offer (`fax_t38_cancel`) and does nothing else.
+  The dialog never left its session, so nothing is offered back, and the fax
+  stays on audio.
+- A `2xx` with no image stream in it cannot be refused (RFC 3261 §13.2.2.4),
+  so the offer is withdrawn and the engine's audio is re-offered to the peer.
+  **Known gap:** siphon-rtp 1.16.0 has no verb for the peer's answer to that
+  re-offer, so it is not handed to the engine, which stays on the audio it had
+  before the switch. A peer that answers the audio re-offer with a different
+  address or codec is not followed.
 - A `491` cancels it too, and siphon offers again after the RFC 3261 §14.1
   backoff.
 - A peer that switches first, with an image-only re-INVITE, is answered by the

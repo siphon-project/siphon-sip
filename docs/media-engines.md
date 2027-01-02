@@ -429,15 +429,21 @@ max_rate=None)` and `fax_send(...)` return the `fax_id`;
 `ValueError`; an engine refusal raises `RuntimeError` whose `token` is the
 engine's `fax-` token.
 
-With `t38="prefer"` siphon switches the armed call to T.38 itself and falls back
-to audio when the peer refuses (488, 606, or a 2xx without an image stream),
-offering again after a 491. A peer that re-INVITEs to T.38 first is answered by
+With `t38="prefer"` siphon switches the armed call to T.38 itself. A refusal
+(488, 606, a failed or unanswered re-INVITE) withdraws the engine's offer and
+nothing else: the fax stays on audio and nothing is offered back. A 491 is
+tried again after the backoff. A 2xx without an image stream gets the engine's
+audio re-offered, but siphon-rtp 1.16.0 has no verb for the peer's answer to
+that re-offer, so the engine is not told of it (a known gap). A peer that re-INVITEs to T.38 first is answered by
 the engine when a fax is armed and `488` when none is. `t38="never"` keeps the
 fax on audio and needs `fax_audio` in `node_info`.
 
-On a **relayed** call the engine carries T.38 with no control surface: an
-image-only re-INVITE goes through as a re-offer, and the engine anchors the
-UDPTL stream on each leg. For a fax that stays on G.711 end to end, set
+On a **relayed** call the engine is meant to carry T.38 with no control
+surface: siphon sends an image-only re-INVITE to it as a `reoffer`, unchanged,
+for the engine to anchor the UDPTL stream on each leg. siphon-rtp 1.16.0 does
+not do that yet: it refuses an image-only re-offer ("no audio media line"),
+and for one that keeps the audio at port 0 it answers with the audio live and
+the image declined. So a relayed T.38 switch needs a later engine. For a fax that stays on G.711 end to end, set
 `fax_passthrough: true` on both halves of the profile; the engine then refuses
 anything that would decode or transcode the audio (a µ-law to A-law transcode
 included), rather than damage the modem signal quietly.
